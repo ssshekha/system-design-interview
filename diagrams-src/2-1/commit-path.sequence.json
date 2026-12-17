@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "What happens when you COMMIT, and after a crash",
+    "output": "commit-path.html",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    {
+      "id": "client",
+      "type": "external",
+      "label": "Client",
+      "sublabel": "your app",
+      "explanation": "Sends UPDATE then COMMIT. It treats the COMMIT acknowledgement as a promise: this change survives a power cut."
+    },
+    {
+      "id": "exec",
+      "type": "backend",
+      "label": "Executor",
+      "sublabel": "parses + runs SQL",
+      "explanation": "Finds the row through an index, changes the page in memory, and writes a log record describing the change before anything touches the data file."
+    },
+    {
+      "id": "pool",
+      "type": "backend",
+      "label": "Buffer pool",
+      "sublabel": "8 KB pages in RAM",
+      "explanation": "A cache of disk pages in memory. A changed page is marked dirty and stays in RAM; it is written back to disk later, in bulk, by the checkpointer or background writer."
+    },
+    {
+      "id": "wal",
+      "type": "database",
+      "label": "WAL file",
+      "sublabel": "append-only log",
+      "explanation": "The write-ahead log. Every change is appended here and fsynced before COMMIT returns. Group commit lets many transactions share one fsync. This file, not the data file, is what makes the commit durable."
+    },
+    {
+      "id": "data",
+      "type": "database",
+      "label": "Data files",
+      "sublabel": "heap + index pages",
+      "explanation": "The tables and indexes on disk. They are allowed to lag behind the WAL. After a crash they may be stale or even hold a torn page, which is why recovery replays the WAL over them."
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 306,
+      "label": "Commit: log first, ack, pages stay dirty"
+    },
+    {
+      "from": 314,
+      "to": 408,
+      "label": "Later: checkpoint flushes pages"
+    },
+    {
+      "from": 418,
+      "to": 545,
+      "label": "Crash recovery: redo from checkpoint"
+    }
+  ],
+  "messages": [
+    {
+      "id": "upd",
+      "from": "client",
+      "to": "exec",
+      "y": 165,
+      "label": "UPDATE + COMMIT",
+      "variant": "emphasis"
+    },
+    {
+      "id": "dirty",
+      "from": "exec",
+      "to": "pool",
+      "y": 190,
+      "label": "modify page",
+      "note": "page marked dirty, still only in RAM"
+    },
+    {
+      "id": "log",
+      "from": "exec",
+      "to": "wal",
+      "y": 250,
+      "label": "append WAL record + fsync",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ack",
+      "from": "exec",
+      "to": "client",
+      "y": 288,
+      "label": "COMMIT OK",
+      "variant": "return"
+    },
+    {
+      "id": "ckpt",
+      "from": "pool",
+      "to": "data",
+      "y": 330,
+      "label": "checkpoint: write dirty pages",
+      "variant": "dashed",
+      "note": "batched, sorted, off the commit path"
+    },
+    {
+      "id": "trunc",
+      "from": "pool",
+      "to": "wal",
+      "y": 392,
+      "label": "old WAL can be recycled",
+      "variant": "dashed"
+    },
+    {
+      "id": "replay",
+      "from": "wal",
+      "to": "exec",
+      "y": 440,
+      "label": "read records after checkpoint",
+      "variant": "emphasis"
+    },
+    {
+      "id": "redo",
+      "from": "exec",
+      "to": "data",
+      "y": 474,
+      "label": "redo each change",
+      "note": "full-page images repair torn pages"
+    },
+    {
+      "id": "open",
+      "from": "exec",
+      "to": "client",
+      "y": 530,
+      "label": "accept connections",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "exec",
+      "from": 165,
+      "to": 288,
+      "type": "backend"
+    },
+    {
+      "participant": "wal",
+      "from": 250,
+      "to": 272,
+      "type": "database"
+    },
+    {
+      "participant": "exec",
+      "from": 440,
+      "to": 530,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Why it is fast",
+      "items": [
+        "Commit waits only for one log append + fsync",
+        "Random page writes are deferred and batched"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Why it is safe",
+      "items": [
+        "If it is in the WAL, recovery can redo it",
+        "Pages may lag; the log never does"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,153 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Raft: a 2 | 3 partition elects a new leader; the old one cannot commit",
+  "output": "raft-election.html",
+  "quality_profile": "showcase"
+ },
+ "participants": [
+  {
+   "id": "a",
+   "type": "backend",
+   "label": "A",
+   "sublabel": "old leader, term 5",
+   "explanation": "Cut off with B. It still believes it is leader, but it can only reach 2 of 5 nodes, so nothing it accepts can be committed. Without ReadIndex or CheckQuorum it could still serve stale reads."
+  },
+  {
+   "id": "b",
+   "type": "backend",
+   "label": "B",
+   "sublabel": "minority side"
+  },
+  {
+   "id": "c",
+   "type": "backend",
+   "label": "C",
+   "sublabel": "timer fires first",
+   "explanation": "Its randomised election timeout (for example 150 to 300 ms) expires first, so it becomes a candidate, increments the term to 6 and votes for itself."
+  },
+  {
+   "id": "d",
+   "type": "backend",
+   "label": "D",
+   "sublabel": "majority side"
+  },
+  {
+   "id": "e",
+   "type": "backend",
+   "label": "E",
+   "sublabel": "majority side",
+   "explanation": "Grants its vote because it has not voted in term 6 yet and C's log is at least as up to date as its own (the election restriction)."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 290,
+   "label": "Partition {A,B} | {C,D,E}"
+  },
+  {
+   "from": 300,
+   "to": 420,
+   "label": "Old leader tries to write"
+  },
+  {
+   "from": 430,
+   "to": 520,
+   "label": "Partition heals"
+  }
+ ],
+ "messages": [
+  {
+   "id": "rv1",
+   "from": "c",
+   "to": "d",
+   "y": 170,
+   "label": "RequestVote term 6",
+   "variant": "emphasis",
+   "note": "no heartbeat from A for 1 timeout"
+  },
+  {
+   "id": "rv2",
+   "from": "c",
+   "to": "e",
+   "y": 220,
+   "label": "RequestVote term 6",
+   "variant": "emphasis"
+  },
+  {
+   "id": "g1",
+   "from": "e",
+   "to": "c",
+   "y": 250,
+   "label": "vote granted (3 of 5)",
+   "variant": "return"
+  },
+  {
+   "id": "hb",
+   "from": "c",
+   "to": "d",
+   "y": 278,
+   "label": "leader of term 6",
+   "variant": "emphasis"
+  },
+  {
+   "id": "ae",
+   "from": "a",
+   "to": "b",
+   "y": 320,
+   "label": "AppendEntries term 5",
+   "note": "client write waits; it can never commit"
+  },
+  {
+   "id": "rej",
+   "from": "b",
+   "to": "a",
+   "y": 380,
+   "label": "ack: 2 of 5, no commit",
+   "variant": "return"
+  },
+  {
+   "id": "heal",
+   "from": "c",
+   "to": "a",
+   "y": 450,
+   "label": "AppendEntries term 6",
+   "variant": "emphasis",
+   "note": "6 > 5: A steps down to follower"
+  },
+  {
+   "id": "trunc",
+   "from": "c",
+   "to": "b",
+   "y": 505,
+   "label": "overwrite uncommitted entries",
+   "variant": "dashed"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "c",
+   "from": 170,
+   "to": 510,
+   "type": "backend"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "emerald",
+   "title": "Safety",
+   "items": [
+    "At most one leader per term; any two majorities of 5 share a node"
+   ]
+  },
+  {
+   "dot": "amber",
+   "title": "Liveness",
+   "items": [
+    "Failover takes about 1 to 2 election timeouts; split votes just retry with a higher term"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,343 @@
+{
+  "id": "2.5",
+  "stage": 2,
+  "slug": "non-relational-databases",
+  "title": "Non-relational Databases",
+  "summary": "Key-value, document, wide-column, graph and search stores: what each gives up, the LSM engine behind many of them, and what quorums do and do not promise.",
+  "readingMinutes": 24,
+  "level": "core",
+  "prerequisites": [
+    "2.1",
+    "2.4"
+  ],
+  "learningGoals": [
+    "Describe each non-relational family by the access pattern it is built for and what it gives up",
+    "Trace an LSM tree's write path and read path, and explain compaction, tombstones and Bloom filters",
+    "Model a wide-column table from its queries, keeping partitions bounded",
+    "Explain N, W and R in leaderless replication and why W + R > N does not make reads linearizable",
+    "Calculate DynamoDB capacity units and Bloom filter savings for a concrete workload"
+  ],
+  "hook": "<p>A chat product stores every message in one Postgres table. At 1 billion messages it is fine. At 100 billion, the indexes no longer fit in memory, every insert updates a B+Tree page somewhere random on disk, and at peak the system ingests 50,000 new messages per second. You shard (2.4), and then you notice that your queries were never relational anyway: nearly all of them are \"the latest 50 messages in channel X\", and \"messages before this one\".</p>\n<p>Discord faced a version of this problem. They moved messages first to Cassandra, a wide-column store built on an LSM tree (a write-optimized storage engine), and later to ScyllaDB, which cut the cluster from 177 nodes to 72 and dropped p99 read latency from 40 to 125 ms down to about 15 ms.</p>\n<p>Non-relational databases are not \"faster SQL\". Each family keeps a few operations cheap by giving up others, and many are built on a storage engine with different physics from the B+Tree. This chapter shows what those trades are, so you can recognise when one fits.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>A filing cabinet versus a diary</strong><p>A relational B+Tree is a well-organised filing cabinet: to update a customer's record you walk to the right drawer, pull the folder and edit the page in place. Lookups are fast, but each edit means a trip to a random drawer. An LSM tree is a diary: you just write the new fact on the next empty line, which is fast no matter what the fact is. Reading means flipping backwards from today until you find the most recent mention, so every so often you rewrite the diary into a tidy, sorted summary and throw the old pages away.</p></div>\n<p>The families of \"NoSQL\" databases are like specialised tools in a workshop. A key-value store is a coat check: hand over a ticket, get your coat, nothing else. A document store keeps a whole customer file in one folder. A wide-column store is a set of ledgers, one per account, each kept in date order. A graph database is a map of who knows whom, and a search engine is the index at the back of a book. Each is excellent at its job and awkward at the others'.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting the non-relational database. Modern Postgres stores JSON documents in <code>JSONB</code> columns with GIN indexes (inverted indexes over keys and values), does full-text search with <code>tsvector</code>, partitions tables and handles tens of thousands of writes per second on one good machine. For most products a single relational database, plus a cache, covers every access pattern for years, and each extra database adds a backup path, an on-call rotation and a sync pipeline.</p>\n<p>A non-relational store comes back when a measured workload breaks relational physics: sustained write ingest beyond what one primary and its B+Tree indexes can absorb (time series, messages, events), simple key-based access at a scale where you want partitioning built in, traversals many hops deep, or relevance-ranked text search over large corpora.</p>",
+    "essence": "<p>No single data structure is best for every access pattern. B+Trees update in place and favour reads; LSM trees append and favour writes; inverted indexes favour text search; adjacency lists favour traversals. Non-relational databases package one of these structures with built-in partitioning and replication, by giving up joins, a global schema or multi-row transactions.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"NoSQL is schemaless\": the schema still exists; it moves from the database into application code (schema-on-read), and migrations become your problem.",
+        "\"NoSQL is faster\": each store is faster only for the access pattern it was designed around, and often slower for everything else.",
+        "\"Document databases have no transactions\": MongoDB has supported multi-document ACID transactions since 4.0 (replica sets) and 4.2 (sharded clusters); they cost more than single-document writes, which is why models still favour single-document atomicity.",
+        "\"W + R > N gives strong consistency\": overlapping quorums make stale reads less likely but do not by themselves give linearizability."
+      ],
+      "kept": [
+        "Sequential writes in large batches are the cheapest way to put bytes on any storage medium.",
+        "RAM costs roughly 10 to 50 times more per gigabyte than SSD, so the full dataset usually cannot live in memory.",
+        "During a network partition a replicated system must choose between answering (and possibly being stale) and refusing (staying consistent)."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "A Bloom filter with about 10 bits per key has roughly a 1% false-positive rate (RocksDB's default is 10 bits per key).",
+        "why": "It lets an LSM read skip about 99% of files that do not contain the key, which is what makes many-file reads affordable."
+      },
+      {
+        "fact": "A DynamoDB partition supports up to 3,000 read capacity units and 1,000 write capacity units per second; one WCU is one write of up to 1 KB per second.",
+        "why": "Throughput scales by spreading keys across partitions, so the partition key's distribution sets your real ceiling."
+      },
+      {
+        "fact": "Discord's move from Cassandra to ScyllaDB went from 177 nodes to 72, and p99 historical-message reads from 40-125 ms to 15 ms.",
+        "why": "The same data model on a better-tuned LSM engine changed cost and tail latency dramatically; engine physics matter."
+      },
+      {
+        "fact": "An inverted index maps each term to a sorted list of document IDs (a posting list).",
+        "why": "A query for two words becomes an intersection of two sorted lists instead of a scan of every document."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: Postgres for everything",
+        "text": "<p>Messages in a table with a B+Tree index on <code>(channel_id, message_id)</code>, JSONB for flexible fields, full-text search via <code>tsvector</code>. One system, real transactions, ad-hoc queries.</p>",
+        "breaks": "At tens of billions of rows the indexes outgrow RAM and every insert dirties a random B+Tree page; write throughput hits the primary's I/O ceiling."
+      },
+      {
+        "title": "v1: append-only log plus an in-memory hash index (Bitcask)",
+        "text": "<p>Every write appends to a log file; a hash table in RAM maps each key to its latest offset. Writes are purely sequential and reads cost one disk seek.</p>",
+        "breaks": "Every key must fit in RAM, and there are no range queries: \"messages before X\" is impossible without scanning everything."
+      },
+      {
+        "title": "v2: memtable plus sorted files (LSM tree)",
+        "text": "<p>Buffer writes in a sorted in-memory table backed by a commit log; when it fills, write it out as an immutable sorted file (SSTable). Keys are sorted on disk, so range scans work and memory holds only a sparse index.</p>",
+        "breaks": "Files accumulate. A read for one key may check dozens of files, and old versions and deleted keys waste disk."
+      },
+      {
+        "title": "v3: Bloom filters plus compaction",
+        "text": "<p>A Bloom filter per file skips files that cannot contain the key. Background compaction merges files, keeps only the newest version of each key and purges tombstones.</p>",
+        "breaks": "Compaction competes with foreground traffic for disk I/O; when it falls behind, reads slow down and p99 latency spikes."
+      },
+      {
+        "title": "v4: partition and replicate the LSM across many nodes",
+        "text": "<p>Hash each partition key onto a ring of nodes, replicate each partition to N=3 nodes, and let reads and writes succeed on a quorum (Cassandra, Dynamo-style). Capacity grows by adding nodes; one node failing does not stop writes.</p>",
+        "breaks": "Hot partitions (a huge channel) overload their replicas, consistency is tunable but never free, and JVM garbage-collection pauses hurt tail latency. Discord answered with ScyllaDB, request coalescing and bounded partitions."
+      }
+    ],
+    "validate": "<p>Validate the choice against the access patterns, not benchmarks of the database in general. List every query the feature needs and confirm each one is served by a single partition key lookup or a bounded range within one partition. Load-test with production-shaped skew (the top 1% of keys) and watch p99, compaction backlog (pending compaction bytes), tombstones scanned per read and partition sizes.</p>\n<p>What breaks it: a new query that needs a filter on a non-key column (it becomes a full-cluster scan), unbounded partitions that grow forever, delete-heavy workloads that pile up tombstones, and assuming quorum settings give stronger guarantees than they do.</p>"
+  },
+  "sections": [
+    {
+      "id": "what-nosql-gives-up",
+      "heading": "What \"NoSQL\" actually trades away",
+      "body": "<p>\"NoSQL\" is not one technology; it is a family of databases defined by what they give up. Relational databases offer joins across any tables, a schema enforced by the database, and transactions across any rows. These features are wonderful on one machine and hard to keep across many, because a join or transaction may need rows that live on different nodes (2.4).</p>\n<p>Non-relational databases drop some of those features in exchange for one of three things: <strong>built-in horizontal partitioning</strong> (data spread across nodes by key, automatically), <strong>a flexible data shape</strong> (documents of varying fields), or <strong>a specialised access path</strong> (text search, graph traversal) that a B+Tree does poorly.</p>\n<p>The phrase \"schemaless\" deserves care. Your data still has a structure, because your code reads specific fields. The difference is where the schema is enforced: on write by the database (schema-on-write), or on read by every piece of code that touches the data (schema-on-read). Schema-on-read makes adding fields painless, but old and new shapes now coexist forever, and every reader must handle both.</p>\n<p>The families, by the access pattern each is built for:</p>\n<ul><li><strong>Key-value</strong> (Redis, DynamoDB, Riak): get and put a value by its key.</li>\n<li><strong>Document</strong> (MongoDB, Couchbase, Firestore): store a whole aggregate, such as an order with its line items, as one JSON-like document and query by fields inside it.</li>\n<li><strong>Wide-column</strong> (Cassandra, ScyllaDB, Bigtable, HBase): rows grouped by a partition key and sorted by a clustering key inside each partition; tables designed per query.</li>\n<li><strong>Graph</strong> (Neo4j, Amazon Neptune): nodes and edges, for multi-hop traversals.</li>\n<li><strong>Search</strong> (Elasticsearch, OpenSearch): inverted indexes for full-text and faceted search.</li>\n<li><strong>Time-series</strong> (InfluxDB, TimescaleDB, Prometheus storage): append-heavy timestamped measurements with downsampling and retention.</li></ul>"
+    },
+    {
+      "id": "kv-and-document",
+      "heading": "Key-value and document stores",
+      "body": "<p>A <strong>key-value store</strong> is a giant distributed hash map. Because the only question it answers is \"what is the value for this key?\", it can partition by hashing the key and scale nearly linearly. Redis keeps everything in memory for sub-millisecond access and adds data structures (lists, sorted sets, counters). DynamoDB is a managed, partitioned store whose items have a partition key and an optional sort key, so it can also return a sorted range of items that share a partition key.</p>\n<p><strong>Worked calculation: DynamoDB capacity.</strong> One write capacity unit (WCU) is one write per second of an item up to 1 KB; one read capacity unit (RCU) is one strongly consistent read per second of up to 4 KB, or two eventually consistent ones. Writing 5,000 items per second at 3 KB each costs 5,000 × 3 = 15,000 WCU. Since one partition serves at most 1,000 WCU, the table needs at least 15 partitions' worth of write capacity, and that only works if writes spread evenly over many partition keys. If 20% of the writes share one key, that key alone needs 3,000 WCU and will be throttled, however large the table is.</p>\n<p>A <strong>document store</strong> stores an aggregate as one document. An order document might embed its line items, shipping address and payment status. The point is locality: the page that shows an order needs one read, and an update to the order is atomic because it touches one document. MongoDB documents can be up to 16 MB and can be indexed on any field, including fields inside arrays.</p>\n<p>The central modeling decision is <strong>embed or reference</strong>. Embed data that is read together and owned by the parent (line items in an order). Reference data that is shared or grows without bound (a product referenced by many orders; comments on a viral post). Embedding a growing array is a classic mistake: the document gets larger with every append until it hits the size limit or makes every read slow.</p>\n<div class=\"callout note\"><strong>Transactions exist, but design so you rarely need them</strong><p>MongoDB supports multi-document ACID transactions since version 4.0 for replica sets and 4.2 for sharded clusters. They involve more coordination and are slower than single-document writes, so good document models still put data that must change atomically into one document and use multi-document transactions for the exceptions.</p></div>"
+    },
+    {
+      "id": "lsm-trees",
+      "heading": "Inside the engine: LSM trees",
+      "diagram": "lsm-paths",
+      "body": "<p>Many write-heavy stores (Cassandra, ScyllaDB, HBase, Bigtable, RocksDB, LevelDB, and DynamoDB-like systems) use a <strong>log-structured merge tree</strong> (LSM tree) instead of a B+Tree. The idea, from O'Neil and colleagues in 1996: never update data in place on disk. Buffer writes in memory and write them out in large sorted batches.</p>\n<p><strong>Write path.</strong> A write is appended to a <strong>commit log</strong> (for durability) and inserted into a <strong>memtable</strong>, a sorted structure in RAM. That is all, so writes are fast. When the memtable reaches a size threshold (tens of MB), it is written to disk as an immutable, sorted file called an <strong>SSTable</strong> (sorted string table), and a fresh memtable takes over. A delete is just another write: a marker called a <strong>tombstone</strong> that says \"this key is gone as of now\".</p>\n<p><strong>Read path.</strong> A key may have versions in the memtable and in many SSTables, and the newest wins. So a read checks the memtable first, then SSTables from newest to oldest, stopping at the first hit or tombstone. To avoid opening every file, each SSTable has a <strong>Bloom filter</strong>: a compact bit array that answers \"definitely not here\" or \"maybe here\".</p>\n<p><strong>Worked calculation: what Bloom filters save.</strong> Suppose a key lives in the oldest of 20 SSTables, or a read asks for a key that does not exist at all. Without filters, that read touches up to 20 files on disk. With 10 bits per key the false-positive rate is about 1%, so the 20 files cost 20 × 0.01 = 0.2 unnecessary file reads on average. Memory cost: for 1 billion keys, 10 bits each is 10 billion bits, about 1.25 GB of RAM, which is a good deal for removing almost all wasted disk reads.</p>\n<p><strong>Compaction</strong> runs in the background, merge-sorting several SSTables into fewer, larger ones, keeping only the newest version of each key and eventually dropping tombstones. Two common strategies:</p>\n<ul><li><strong>Size-tiered</strong>: merge files of similar size. Writes are cheap, but a key can exist in many files, so reads and disk space suffer (temporary space during a merge can approach double the data).</li>\n<li><strong>Leveled</strong>: organise files into levels, each about 10 times larger than the one above, with non-overlapping key ranges within a level. Reads check at most one file per level and space overhead is small, but each byte gets rewritten many times as it moves down the levels.</li></ul>\n<p>This is the <strong>RUM trade-off</strong>: you can optimise for any two of read cost, update (write) cost and memory/space overhead, but not all three. B+Trees pick cheap reads; LSM trees pick cheap writes and pay with <em>read amplification</em> (files checked per read), <em>write amplification</em> (bytes rewritten by compaction per byte written) and <em>space amplification</em> (stale versions on disk). Meta replaced InnoDB with RocksDB under MySQL (MyRocks) because, for their workload, the LSM engine used much less space and wrote much less to flash.</p>"
+    },
+    {
+      "id": "wide-column-modeling",
+      "heading": "Wide-column stores: design the table from the query",
+      "body": "<p>A wide-column store such as Cassandra organises a table by two parts of its primary key. The <strong>partition key</strong> decides which nodes hold the row (it is hashed onto the cluster, as in 2.4). The <strong>clustering key</strong> sorts rows inside the partition on disk. A query is efficient when it names one partition and reads a contiguous slice of it; anything else is either rejected or becomes a scan of the whole cluster.</p>\n<p>That forces a different modeling habit: <strong>start from the queries, not the entities</strong>. For \"latest 50 messages in a channel, and older ones on scroll\", the table is:</p>\n<pre><code>CREATE TABLE messages (\n  channel_id  bigint,\n  bucket      int,        -- time window, keeps partitions bounded\n  message_id  bigint,     -- time-sortable ID (Snowflake-style)\n  author_id   bigint,\n  content     text,\n  PRIMARY KEY ((channel_id, bucket), message_id)\n) WITH CLUSTERING ORDER BY (message_id DESC);</code></pre>\n<p>Reading the latest messages is one partition, one contiguous slice, newest first. If you also need \"all messages by a user\", you do not add an index and hope; you create a second table, <code>messages_by_author</code>, keyed by <code>author_id</code>, and write to both (denormalisation). Disk is cheap; scatter-gather queries are not.</p>\n<p><strong>Why the bucket?</strong> Without it, a channel's partition grows forever. <em>Worked calculation:</em> a busy channel posting 20 messages per minute at about 1 KB each produces 20 × 1,440 × 1 KB ≈ 29 MB per day, or about 10 GB per year in a single partition, all on the same 3 replicas. Huge partitions are slow to read, repair and compact. Bucketing by a fixed time window (Discord used static 10-day buckets) caps each partition; with a 10-day bucket that busy channel's partition is about 290 MB, and a typical quiet channel's is tiny. Pick the window from your busiest realistic key, not the average.</p>\n<p>Deletes deserve special respect. Because deletes are tombstones, a workload that inserts and deletes many rows in the same partition (a queue, for instance) leaves reads scanning past thousands of tombstones until compaction removes them, which is a classic Cassandra performance trap.</p>"
+    },
+    {
+      "id": "graph-and-search",
+      "heading": "Graph and search stores",
+      "body": "<p><strong>Graph databases</strong> store nodes (people, products) and edges (follows, bought) as first-class data, so following an edge is a pointer hop rather than a join. That matters for queries several hops deep: \"friends of friends who live in Berlin and like jazz\" is a three-way self-join in SQL whose intermediate results explode with each hop, but a traversal in a graph engine touches only the neighbourhoods it walks. Use one when traversals of variable depth are the main workload (fraud rings, recommendations, network dependencies). Many \"graph\" workloads at scale are actually one or two hops; Meta's TAO serves the social graph as a cache and data model over sharded MySQL rather than a dedicated graph database.</p>\n<p><strong>Search engines</strong> such as Elasticsearch and OpenSearch build an <strong>inverted index</strong>: for every term, a sorted posting list of the documents that contain it. A query for \"red shoes\" intersects the posting lists for \"red\" and \"shoes\" and then ranks the results by relevance (for example with the BM25 scoring function). That is orders of magnitude faster than scanning every document with <code>LIKE '%red%'</code>, which cannot use a B+Tree index at all. Search engines also do tokenisation, stemming (so \"running\" matches \"run\"), typo tolerance and faceted counts.</p>\n<p>Both are usually <strong>derived stores</strong>: the source of truth stays in a transactional database, and the search index or graph is fed from its change stream. That keeps their weaker guarantees (search indexes are typically refreshed about once per second and are not transactional with your primary database) from becoming correctness problems. Chapter 2.6 shows how to feed them safely.</p>"
+    },
+    {
+      "id": "quorums",
+      "heading": "Replication without a leader: quorums and what they promise",
+      "diagram": "quorum-ring",
+      "body": "<p>Relational replication (2.3) usually has one leader per shard that orders all writes. Amazon's Dynamo paper (2007) popularised a different design, used by Cassandra, ScyllaDB and Riak: <strong>leaderless replication</strong>. Each key is stored on N replicas, any replica can accept a write, and the client (or a coordinator node acting for it) talks to several replicas at once.</p>\n<p>Three numbers describe it. <strong>N</strong> is the number of replicas per key. <strong>W</strong> is how many must acknowledge a write before it counts as successful. <strong>R</strong> is how many must answer a read; the reader takes the newest version among the answers. With N = 3, W = 2, R = 2, the system tolerates one replica being down for both reads and writes. And because W + R = 4 is greater than N = 3, the set of replicas that acknowledged a write and the set a later read contacts must overlap in at least one replica, so the read usually sees the latest write.</p>\n<p><strong>Usually is the key word.</strong> W + R > N makes stale reads much less likely, but it does not make the system <em>linearizable</em> (behaving as if there were a single copy that each operation updates at one instant). Stale or surprising results still happen when:</p>\n<ul><li><strong>Sloppy quorums</strong> are on: if home replicas are unreachable, a stand-in node accepts the write and later passes it on (<strong>hinted handoff</strong>). A read of the home replicas may not overlap with it yet.</li>\n<li><strong>A write partially fails</strong>: it reached one replica but not W. The client sees an error, yet the value exists on one replica and may be returned by later reads, or may not.</li>\n<li><strong>Concurrent writes are resolved by last-write-wins</strong> using timestamps; with clock skew between machines, the \"later\" write can lose and data is silently dropped.</li>\n<li><strong>A read races with a write</strong> in progress: one read may see the new value and a later read the old one.</li></ul>\n<p>Replicas converge through <strong>read repair</strong> (a read that sees an old version writes the new one back) and <strong>anti-entropy</strong> (background comparison of Merkle trees, hash trees that let two replicas find differing ranges without comparing every key). Dynamo itself used vector clocks to detect concurrent versions and let the application merge them; Cassandra uses last-write-wins per column.</p>\n<p><strong>CAP and PACELC, stated carefully.</strong> The CAP theorem says that during a network <em>partition</em>, a replicated system must choose between answering every request (availability) and never returning stale data (consistency). It says nothing about normal operation, which is why labelling whole databases \"CP\" or \"AP\" is too coarse, as Martin Kleppmann argues. PACELC adds the everyday half: <em>else</em>, when there is no partition, you still trade latency against consistency, because waiting for more replicas takes longer. Quorum settings are exactly that dial: W = 1, R = 1 is fast and loose; W = 3 is consistent-leaning but fails writes when any replica is down.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "lsm-paths",
+      "type": "dataflow",
+      "title": "The LSM write and read paths",
+      "caption": "Writes only append to a log and insert into memory; files are flushed and merged later in bulk. Reads go from newest to oldest and use Bloom filters to skip files."
+    },
+    {
+      "id": "quorum-ring",
+      "type": "architecture",
+      "title": "A leaderless write with N=3, W=2",
+      "caption": "Two replicas acknowledge, so the write succeeds while Replica 3 is down. A stand-in node keeps a hint for it: this keeps writes available but is one reason W + R > N does not guarantee a fresh read."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Discord messages: MongoDB to Cassandra to ScyllaDB",
+      "scenario": "Billions, then trillions, of chat messages, read mostly as \"recent messages in this channel\".",
+      "how": "<p>In 2017 Discord moved from MongoDB to Cassandra with messages partitioned by <code>(channel_id, bucket)</code> and clustered by a time-ordered message ID. Hot partitions, compaction and JVM garbage-collection pauses later hurt tail latency, so in 2022 they migrated to ScyllaDB (a C++ reimplementation compatible with Cassandra) and added Rust data services that coalesce identical concurrent requests. Nodes went from 177 to 72 and p99 reads from 40-125 ms to 15 ms. The accepted trade-off: no ad-hoc queries; every access pattern needs a designed table.</p>"
+    },
+    {
+      "name": "Amazon DynamoDB",
+      "scenario": "Amazon needed key-value storage with predictable single-digit-millisecond latency at any scale, without teams operating databases.",
+      "how": "<p>DynamoDB partitions tables by partition key, replicates each partition across three availability zones, and splits partitions automatically as they grow. Its 2022 USENIX paper describes how it moved from the leaderless Dynamo design to leader-based replication per partition (using Paxos) for simpler consistency, and how adaptive capacity shifts throughput to hot partitions. The trade-off: you must design around the partition key and per-partition limits.</p>"
+    },
+    {
+      "name": "Meta MyRocks",
+      "scenario": "Meta's MySQL fleet stored huge amounts of social data on flash, where InnoDB's B+Tree wasted space and wrote heavily.",
+      "how": "<p>They built MyRocks, which keeps MySQL but replaces InnoDB with RocksDB, an LSM engine. Compressed, compacted SSTables used much less storage and caused far fewer flash writes. The trade-off is the usual LSM one: reads may consult several levels, and compaction must be tuned.</p>"
+    },
+    {
+      "name": "Meta TAO",
+      "scenario": "The social graph (users, posts, likes, friendships) is read billions of times per second, mostly one or two hops at a time.",
+      "how": "<p>Rather than a general graph database, TAO offers a simple objects-and-associations API backed by a large, geographically distributed cache over sharded MySQL. It shows that graph-shaped data does not always need a graph engine: when queries are shallow and read-heavy, a graph data model on a cache plus a relational store works at enormous scale.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Non-relational families by access pattern",
+    "headers": [
+      "Family",
+      "Built for",
+      "Gives up",
+      "Examples"
+    ],
+    "rows": [
+      [
+        "Key-value",
+        "Get/put by key at huge scale and low latency",
+        "Queries by anything other than the key",
+        "Redis, DynamoDB"
+      ],
+      [
+        "Document",
+        "Reading and atomically updating one aggregate",
+        "Joins; cheap cross-document transactions",
+        "MongoDB, Firestore"
+      ],
+      [
+        "Wide-column (LSM)",
+        "Heavy writes; key + sorted range reads",
+        "Ad-hoc filters, joins; deletes are costly",
+        "Cassandra, ScyllaDB, Bigtable"
+      ],
+      [
+        "Graph",
+        "Variable-depth traversals",
+        "Bulk scans and aggregations; easy sharding",
+        "Neo4j, Neptune"
+      ],
+      [
+        "Search",
+        "Full-text relevance, facets, fuzzy matching",
+        "Transactions; usually not a source of truth",
+        "Elasticsearch, OpenSearch"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Bloom filter at 10 bits per key",
+      "value": "≈ 1% false positives",
+      "note": "1 billion keys need about 1.25 GB of RAM"
+    },
+    {
+      "label": "DynamoDB per-partition limits",
+      "value": "3,000 RCU / 1,000 WCU",
+      "note": "1 WCU = one 1 KB write/s; 1 RCU = one 4 KB strong read/s"
+    },
+    {
+      "label": "Discord on ScyllaDB",
+      "value": "177 → 72 nodes; p99 read 15 ms",
+      "note": "down from 40-125 ms on Cassandra"
+    },
+    {
+      "label": "MongoDB maximum document size",
+      "value": "16 MB",
+      "note": "unbounded embedded arrays will hit it"
+    },
+    {
+      "label": "Typical quorum setup",
+      "value": "N=3, W=2, R=2",
+      "note": "tolerates one replica down; stale reads less likely, not impossible"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Choosing a NoSQL store before listing the queries",
+      "fix": "Write down every access pattern first. If you need ad-hoc filters and joins, a relational database will serve you better."
+    },
+    {
+      "mistake": "Unbounded partitions in a wide-column store",
+      "fix": "Add a time bucket or other component to the partition key, sized from the busiest realistic key."
+    },
+    {
+      "mistake": "Treating W + R > N as strong consistency",
+      "fix": "Assume occasional stale reads. For operations that need linearizability, use a leader-based or consensus-based store, or lightweight transactions where offered."
+    },
+    {
+      "mistake": "Using Cassandra as a queue (insert then delete)",
+      "fix": "Tombstones pile up and reads slow down. Use a log or queue system built for it."
+    },
+    {
+      "mistake": "Embedding ever-growing arrays in documents",
+      "fix": "Reference unbounded collections (comments, events) in their own documents or collection."
+    }
+  ],
+  "interview": "<p>When an interviewer asks \"SQL or NoSQL?\", do not answer with a brand. List the access patterns, the write rate and the consistency needs, then pick. A strong answer for a write-heavy feed or chat sounds like: \"a wide-column store partitioned by channel and time bucket, clustered by a time-ordered ID; reads are one partition slice; I would keep users and billing in Postgres.\" If you mention quorums, say what they do not guarantee.</p>",
+  "quiz": [
+    {
+      "q": "Walk through what happens on disk when an LSM tree handles put(k, v), and why it is cheaper than a B+Tree update.",
+      "a": "<p>The write is appended to the commit log (a sequential write) and inserted into the in-memory memtable. Nothing else touches disk at that moment. Later, the full memtable is written out as one sorted SSTable in a single sequential pass, and compaction merges SSTables in bulk. A B+Tree must find the leaf page for k, which is somewhere random on disk, modify it in place and eventually write the whole page back, plus its write-ahead log entry. The LSM tree replaces many small random writes with a few large sequential ones, at the cost of extra work on reads and in compaction.</p>"
+    },
+    {
+      "q": "A read asks for a key that does not exist. The LSM has a memtable and 30 SSTables with Bloom filters at 1% false-positive rate. How many SSTables will it read from disk on average, and why does the answer matter?",
+      "a": "<p>It checks the memtable (in memory), then consults the Bloom filter of each SSTable, also in memory. Each filter wrongly says \"maybe\" with probability 1%, so on average 30 × 0.01 = 0.3 SSTables are read from disk. Without filters, all 30 would be. Missing-key lookups are common (checking whether a username is taken, inserting new keys with read-before-write), so filters are what make LSM reads affordable.</p>"
+    },
+    {
+      "q": "With N = 3, W = 2, R = 2, describe two ways a read can still return a stale value.",
+      "a": "<p>(1) Sloppy quorum: while two home replicas were unreachable, the write was accepted by stand-in nodes holding hints; a read that reaches two home replicas may see neither copy until hinted handoff completes. (2) Last-write-wins with clock skew: two clients write concurrently, and the replica clocks disagree, so the write that actually happened later carries an earlier timestamp and loses everywhere. Other answers: a write that reached only one replica and failed, then gets read later by one reader and not another; or a read concurrent with an in-flight write.</p>"
+    },
+    {
+      "q": "Design a Cassandra table for \"show a user's last 20 orders, newest first\" and explain how you keep partitions bounded.",
+      "a": "<p>Partition by user and cluster by a time-sortable order ID descending: <code>PRIMARY KEY ((user_id), order_id) WITH CLUSTERING ORDER BY (order_id DESC)</code>. The query reads one partition's first 20 rows. Most users place few orders, so partitions stay small, but if some accounts (resellers, bots) place millions, add a bucket such as the year to the partition key, <code>((user_id, year), order_id)</code>, and read the current year first, then the previous one if fewer than 20 rows come back.</p>"
+    },
+    {
+      "q": "Your team says \"we need MongoDB because our schema changes often.\" What do you ask before agreeing?",
+      "a": "<p>Ask what the access patterns are and whether data is aggregate-shaped (read and updated as a unit). Schema change alone is weak evidence: Postgres JSONB with GIN indexes stores flexible fields while keeping joins and transactions, and schema-on-read moves migration work into every reader. If the data is naturally one document per aggregate, read by ID or a few indexed fields, a document store fits. If you need joins across many entities and many-row transactions, it does not, even though MongoDB supports multi-document transactions since 4.0, because they are slower and should be the exception.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a mini LSM-tree storage engine",
+    "lang": "Python or Go",
+    "goal": "<p>Implement the core of an LSM engine (commit log, memtable, SSTable flush, tombstones, Bloom filters and compaction) and measure read, write and space amplification yourself.</p>",
+    "steps": [
+      "Write a <code>Memtable</code> as a dict plus a sorted list of keys (or use a sorted container). Every <code>put</code> and <code>delete</code> first appends a JSON line to <code>commit.log</code> and calls <code>flush()</code> and <code>os.fsync()</code>; deletes store a tombstone value such as <code>None</code>.",
+      "When the memtable exceeds 1,000 entries, write it to <code>sst-&lt;seq&gt;.jsonl</code> as sorted lines, record a sparse index (every 100th key with its byte offset) in memory, truncate the commit log and start a new memtable.",
+      "Implement <code>get(k)</code>: memtable first, then SSTables newest to oldest using the sparse index to seek near the key; stop at the first match, and return not-found on a tombstone. Count file reads per <code>get</code>.",
+      "Add a Bloom filter per SSTable (a bit array with k hash functions derived from two hashes, about 10 bits per key). Measure file reads for 10,000 lookups of missing keys with and without filters.",
+      "Implement compaction: merge all SSTables in one sorted pass, keep only the newest value per key, drop tombstones, write one new file and delete the old ones. Count bytes written by compaction.",
+      "Run 50,000 writes over 5,000 keys (many overwrites and some deletes). Report write amplification (total bytes written to disk divided by bytes of user data), space amplification before and after compaction, and average file reads per <code>get</code>.",
+      "Crash test: kill the process after some writes without flushing the memtable, restart, replay <code>commit.log</code> and verify no acknowledged write was lost."
+    ],
+    "checks": [
+      "Several SSTables appear during the write run, and reads always return the newest value or not-found for deleted keys.",
+      "Bloom filters cut disk reads for missing keys by roughly 99%.",
+      "After compaction there is one SSTable, space amplification is near 1, and all reads still return correct values.",
+      "Replaying the commit log after a simulated crash restores every acknowledged write."
+    ]
+  },
+  "keyTakeaways": [
+    "Non-relational databases are defined by what they give up (joins, global schema, multi-row transactions) to get partitioning, flexible shape or a specialised access path.",
+    "LSM trees make writes sequential and cheap, and pay with read, write and space amplification managed by Bloom filters and compaction.",
+    "Wide-column and key-value models are designed from the queries: one partition per request, bounded in size.",
+    "W + R > N makes stale reads less likely; it does not make a leaderless store linearizable.",
+    "Start with one relational database, and add a specialised store when a measured access pattern breaks it."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "The Secret Sauce Behind NoSQL: LSM Tree",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=I6jB0nM9SKU",
+        "note": "A short visual tour of memtables, SSTables and compaction."
+      },
+      {
+        "title": "Amazon DynamoDB - Paper Explained",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=LnqKfLcszEg",
+        "note": "How a production key-value store handles partitioning, replication and hot partitions."
+      },
+      {
+        "title": "How Discord Migrated Trillions of Messages from Cassandra to ScyllaDB",
+        "channel": "ScyllaDB",
+        "url": "https://www.youtube.com/watch?v=S2xmFOAUhsk",
+        "note": "The engineers explain hot partitions, data services and the migration."
+      }
+    ],
+    "read": [
+      {
+        "title": "How Discord Stores Trillions of Messages",
+        "source": "Discord",
+        "url": "https://discord.com/blog/how-discord-stores-trillions-of-messages",
+        "note": "Wide-column modeling, hot partitions and request coalescing with hard numbers."
+      },
+      {
+        "title": "How Writes Work in Apache Cassandra",
+        "source": "arpitbhayani.me",
+        "url": "https://arpitbhayani.me/blogs/cassandra-writes",
+        "note": "The commit log, memtable and SSTable write path step by step."
+      },
+      {
+        "title": "Please stop calling databases CP or AP",
+        "source": "Martin Kleppmann",
+        "url": "https://martin.kleppmann.com/2015/05/11/please-stop-calling-databases-cp-or-ap.html",
+        "note": "Why CAP labels mislead and what to reason about instead."
+      },
+      {
+        "title": "Dynamo: Amazon's Highly Available Key-value Store",
+        "source": "SOSP 2007",
+        "url": "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf",
+        "note": "The origin of N/W/R quorums, hinted handoff and vector clocks."
+      }
+    ]
+  }
+}

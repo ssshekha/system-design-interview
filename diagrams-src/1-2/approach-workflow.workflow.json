@@ -1,0 +1,46 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "A repeatable way to approach any design",
+    "output": "approach-workflow.html",
+    "quality_profile": "showcase",
+    "legend": { "mode": "hidden" }
+  },
+  "lanes": [
+    { "id": "understand", "label": "Understand" },
+    { "id": "design", "label": "Design" },
+    { "id": "stress", "label": "Break it", "variant": "exception" }
+  ],
+  "phases": [
+    { "id": "p-scope", "label": "Scope (5 min)", "fromCol": 0, "toCol": 1 },
+    { "id": "p-shape", "label": "Shape", "fromCol": 2, "toCol": 3, "variant": "emphasis" },
+    { "id": "p-deep", "label": "Deepen + defend", "fromCol": 4, "toCol": 5, "variant": "dashed" }
+  ],
+  "mainPath": ["clarify", "estimate", "api", "day0", "stresstest", "deepdive", "tradeoffs"],
+  "nodes": [
+    { "id": "clarify", "lane": "understand", "col": 0, "type": "external", "label": "Clarify", "sublabel": "FRs, NFRs, out of scope",
+      "explanation": "Ask who the users are, what they must be able to do (functional requirements) and how well it must work (non-functional requirements: latency, availability, consistency, scale). Write down what you will NOT build." },
+    { "id": "estimate", "lane": "understand", "col": 1, "type": "backend", "label": "Estimate", "sublabel": "QPS, storage, bandwidth",
+      "explanation": "Back-of-the-envelope math. Turn DAU and actions per user into average and peak QPS, bytes per day, and bytes per second. The goal is the order of magnitude: one box, one rack, or many." },
+    { "id": "api", "lane": "design", "col": 2, "type": "frontend", "label": "API + data", "sublabel": "endpoints, entities, keys",
+      "explanation": "List the endpoints and the core entities, and for each read say which key it looks up by. Access patterns pick the database, not the other way round." },
+    { "id": "day0", "lane": "design", "col": 3, "type": "backend", "label": "Day-0 design", "sublabel": "simplest thing that works",
+      "explanation": "Draw the naive version that meets the functional requirements with no scaling tricks: often one app and one database." },
+    { "id": "stresstest", "lane": "stress", "col": 4, "type": "security", "label": "Stress it", "sublabel": "load, crash, partition",
+      "explanation": "Push each component against the numbers from the estimate step and against failures: 10x traffic, a node crash, a slow network. Note which box breaks first." },
+    { "id": "deepdive", "lane": "design", "col": 4, "type": "backend", "label": "Deep-dive", "sublabel": "only the bottleneck",
+      "explanation": "Spend your remaining time on the one or two components that the stress test showed to be the real bottleneck, not on everything." },
+    { "id": "tradeoffs", "lane": "design", "col": 5, "type": "external", "label": "Trade-offs", "sublabel": "X buys A, costs B",
+      "explanation": "State each choice as: X buys A, costs B, and I accept B because requirement R. Then list what you would revisit at 10x scale." }
+  ],
+  "edges": [
+    { "id": "e1", "from": "clarify", "to": "estimate", "label": "numbers" },
+    { "id": "e2", "from": "estimate", "to": "api", "variant": "emphasis" },
+    { "id": "e3", "from": "api", "to": "day0" },
+    { "id": "e4", "from": "day0", "to": "stresstest", "label": "attack it", "variant": "security" },
+    { "id": "e5", "from": "stresstest", "to": "deepdive", "label": "bottleneck found", "variant": "emphasis" },
+    { "id": "e6", "from": "deepdive", "to": "tradeoffs" },
+    { "id": "e7", "from": "stresstest", "to": "day0", "label": "redesign", "variant": "dashed", "role": "return" }
+  ]
+}

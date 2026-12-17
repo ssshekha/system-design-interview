@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Stage 2 map: from one durable node to many stores", "output": "stage-map.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "app", "type": "backend", "label": "App servers", "sublabel": "stateless (Stage 1)",
+      "explanation": "Everything in Stage 2 happens behind this box. The app chooses which store owns each entity and how it routes queries." },
+    { "id": "pool", "type": "cloud", "label": "Pooler", "sublabel": "PgBouncer (2.3)",
+      "explanation": "Pools connections only. It does not route by shard key or replication position." },
+    { "id": "router", "type": "backend", "label": "Shard router", "sublabel": "Vitess, Citus or app (2.4)",
+      "explanation": "Maps a shard key such as workspace_id to a logical shard and then to a physical host. Queries without the key become scatter-gather." },
+    { "id": "shardA", "type": "database", "label": "Shard A primary", "sublabel": "WAL, B+tree, MVCC (2.1-2.2)",
+      "explanation": "Each shard is a complete relational database: pages, write-ahead log, B+tree indexes (2.1) and MVCC isolation (2.2). Transactions stay fast when they stay inside one shard." },
+    { "id": "repA", "type": "database", "label": "Shard A replica", "sublabel": "async WAL stream (2.3)",
+      "explanation": "Scales reads and stands by for failover. Lags the primary, so read-your-writes needs care." },
+    { "id": "shardB", "type": "database", "label": "Shard B primary", "sublabel": "independent write domain (2.4)",
+      "explanation": "A second primary with its own slice of the rows. Writes now scale with the number of shards, at the cost of cross-shard joins and transactions." },
+    { "id": "repB", "type": "database", "label": "Shard B replica", "sublabel": "async WAL stream (2.3)",
+      "explanation": "Same role as Shard A's replica, for Shard B's rows." },
+    { "id": "kv", "type": "database", "label": "Wide-column / KV", "sublabel": "LSM, quorums (2.5)",
+      "explanation": "For a write-heavy entity with a simple key, such as chat messages or events: a log-structured engine replicated with quorums. Chosen per entity in 2.6, not for the whole app." },
+    { "id": "cdc", "type": "messagebus", "label": "CDC stream", "sublabel": "outbox / Debezium (2.6)",
+      "explanation": "Change data capture reads the database's log and publishes each change, so derived stores stay in sync without fragile dual writes." },
+    { "id": "search", "type": "database", "label": "Search index", "sublabel": "derived, rebuildable (2.6)",
+      "explanation": "A derived store for full-text queries. It is never the source of truth and can be rebuilt from the CDC stream." }
+  ],
+  "connections": [
+    { "id": "a-p", "from": "app", "to": "pool", "label": "SQL", "variant": "emphasis" },
+    { "id": "p-r", "from": "pool", "to": "router", "label": "pooled conns" },
+    { "id": "r-a", "from": "router", "to": "shardA", "label": "key in A", "variant": "emphasis" },
+    { "id": "r-b", "from": "router", "to": "shardB", "label": "key in B" },
+    { "id": "a-ra", "from": "shardA", "to": "repA", "label": "WAL", "variant": "dashed" },
+    { "id": "b-rb", "from": "shardB", "to": "repB", "label": "WAL", "variant": "dashed" },
+    { "id": "a-kv", "from": "app", "to": "kv", "label": "messages, events" },
+    { "id": "a-cdc", "from": "shardA", "to": "cdc", "label": "change log", "variant": "dashed" },
+    { "id": "cdc-s", "from": "cdc", "to": "search", "label": "index docs", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Order of escalation", "items": ["Index and tune one node (2.1)", "Pick isolation per invariant (2.2)", "Replicas + pooler for reads (2.3)", "Shard only when writes outgrow one primary (2.4)"] },
+    { "dot": "amber", "title": "Different physics", "items": ["LSM stores trade reads for writes (2.5)", "Choose per entity; sync derived stores via CDC (2.6)"] }
+  ]
+}

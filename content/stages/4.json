@@ -1,0 +1,21 @@
+{
+  "n": 4,
+  "slug": "asynchronous-systems",
+  "badge": "Stage 4 · Decoupling & Streams",
+  "title": "Asynchronous Systems",
+  "question": "How do we keep user APIs fast and reliable when downstream work is slow, bursty, or temporarily offline?",
+  "summary": "Queues take slow work off the request path, logs make events durable and replayable for many readers, and pub/sub pushes them to users in real time.",
+  "overview": "<p>Until now, every request did all its work before answering. That is easy to reason about, but it ties the user's latency and availability to the slowest, flakiest thing you call. This stage breaks that tie. The API's job shrinks to <em>recording what should happen</em>, durably and quickly, and other machines make it happen afterwards.</p>\n<p>The three topics build on each other. <strong>4.1 Message Queues</strong> puts slow work behind a buffer with leases, acks, retries and dead-letter queues, and introduces the outbox pattern so events are never lost or invented. <strong>4.2 Message Streams and Kafka Essentials</strong> turns the buffer into a retained, partitioned log that many consumer groups read at their own offsets and can replay. <strong>4.3 Real-time PubSub</strong> carries events the last mile, to users' devices over SSE or WebSockets, through stateful gateways and a pub/sub backplane.</p>\n<p>One idea runs through all three: <strong>delivery is at-least-once</strong>, because an acknowledgement can always be lost after the work is done. So every consumer, from an email worker to a phone rendering chat messages, must be idempotent, and every buffer needs a health signal (age of oldest message, consumer lag, missed sequence numbers).</p>\n<p>After this stage you can take a synchronous design and decide which parts should become asynchronous, size the queues, partitions and gateway fleets with simple arithmetic, and explain exactly what happens to a message when a machine crashes halfway through.</p>",
+  "diagram": {
+    "id": "stage-map",
+    "type": "architecture",
+    "title": "Stage 4 map: queues, logs and push around one order",
+    "caption": "One order, three asynchronous paths: a work queue for the email (4.1), a retained event log read by independent consumer groups (4.2), and push gateways that tell the user it shipped (4.3). All of them start from the same outbox commit."
+  },
+  "topics": [
+    "4.1",
+    "4.2",
+    "4.3"
+  ],
+  "bridge": "<p>Asynchronous systems hide many failures from users, but they do not make failures go away: a dependency still slows down, a retry loop can amplify an outage into a storm, and a backlog can grow faster than it drains. Stage 5 (Resiliency) tackles that directly, with timeouts, retries with backoff and jitter, circuit breakers, bulkheads, load shedding and graceful degradation, so the system keeps its promises even while parts of it are failing.</p>"
+}

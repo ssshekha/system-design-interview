@@ -1,0 +1,37 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "The error-budget loop: when to ship and when to fix",
+    "output": "error-budget-loop.html",
+    "quality_profile": "showcase"
+  },
+  "mainPath": ["define", "target", "measure", "healthy"],
+  "states": [
+    { "id": "define", "type": "start", "label": "Define SLI", "sublabel": "good / valid requests", "step": "01",
+      "explanation": "Pick a user-centric measurement, e.g. the fraction of checkout requests that return 2xx in under 300 ms." },
+    { "id": "target", "type": "active", "label": "Set SLO", "sublabel": "99.9% over 28 days", "step": "02",
+      "explanation": "Agree a target with product. The error budget is 1 minus the SLO: 0.1% of requests may fail, about 40 minutes of full outage per 28 days." },
+    { "id": "measure", "type": "decision", "label": "Measure burn", "sublabel": "budget left?", "step": "03",
+      "explanation": "Continuously compare actual failures with the budget. Burn rate = observed error rate / allowed error rate. A burn rate of 1 uses the budget exactly over the window." },
+    { "id": "healthy", "type": "success", "label": "Ship features", "sublabel": "budget remaining", "tag": "normal", "step": "04",
+      "explanation": "Budget remains, so the team may take risks: deploy, run experiments, migrate." },
+    { "id": "burning", "type": "waiting", "label": "Fast burn alert", "sublabel": "page on-call", "tag": "burn rate > 14",
+      "explanation": "Spending budget fast enough to exhaust a 28-day budget in about two days. Someone is paged now, not after the month is over." },
+    { "id": "frozen", "type": "failure", "label": "Feature freeze", "sublabel": "budget exhausted", "tag": "policy",
+      "explanation": "Per the agreed error-budget policy, only reliability fixes and security patches ship until the budget recovers." },
+    { "id": "postmortem", "type": "active", "label": "Postmortem", "sublabel": "fix root cause",
+      "explanation": "Blameless write-up of what happened and why, with action items that make the same failure less likely or less damaging." }
+  ],
+  "transitions": [
+    { "id": "t1", "from": "define", "to": "target", "label": "agree target" },
+    { "id": "t2", "from": "target", "to": "measure", "label": "instrument" },
+    { "id": "t3", "from": "measure", "to": "healthy", "label": "within budget" },
+    { "id": "t4", "from": "healthy", "to": "measure", "label": "keep measuring" },
+    { "id": "t5", "from": "measure", "to": "burning", "label": "fast burn", "variant": "dashed" },
+    { "id": "t6", "from": "burning", "to": "postmortem", "label": "mitigated" },
+    { "id": "t7", "from": "burning", "to": "frozen", "label": "budget gone", "variant": "security" },
+    { "id": "t8", "from": "frozen", "to": "postmortem", "label": "reliability work" },
+    { "id": "t9", "from": "postmortem", "to": "measure", "label": "fixes shipped", "variant": "emphasis" }
+  ]
+}

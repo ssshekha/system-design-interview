@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": { "title": "One request through a token-bucket rate limiter", "output": "limit-decision.html", "quality_profile": "showcase" },
+  "lanes": [
+    { "id": "client", "label": "Caller" },
+    { "id": "gw", "label": "Gateway limiter" },
+    { "id": "redis", "label": "Redis (Lua)" },
+    { "id": "fail", "label": "Failure policy", "variant": "exception" },
+    { "id": "api", "label": "Upstream API" }
+  ],
+  "mainPath": ["req", "ident", "policy", "lua", "forward", "ok"],
+  "nodes": [
+    { "id": "req", "lane": "client", "col": 0, "type": "external", "label": "API request", "sublabel": "POST /charges",
+      "explanation": "Every request, allowed or not, pays the limiter's cost. That is why the check must be about a millisecond or less." },
+    { "id": "ident", "lane": "gw", "col": 1, "type": "security", "label": "Identify caller", "sublabel": "API key > user > IP",
+      "explanation": "The bucket key. An API key or user ID is best. IP is weak: thousands of phones can share one carrier NAT address, and one botnet can use thousands of IPs." },
+    { "id": "policy", "lane": "gw", "col": 2, "type": "backend", "label": "Look up policy", "sublabel": "rate r, burst b, cost c",
+      "explanation": "Policies are cached in process memory: for example 100 requests per second refill, 200 burst, and an expensive endpoint costing 5 tokens." },
+    { "id": "lua", "lane": "redis", "col": 3, "type": "database", "label": "Refill + take", "sublabel": "one atomic EVAL",
+      "explanation": "The Lua script reads tokens and last-refill time, adds (now - last) x r tokens capped at b, subtracts c if possible, writes back and sets a TTL. Redis runs a script without interleaving other commands, so two servers can never both spend the last token." },
+    { "id": "timeout", "lane": "fail", "col": 4, "type": "backend", "label": "Redis slow or down?", "sublabel": "timeout about 5 ms",
+      "explanation": "Fail open for ordinary endpoints (Stripe's default: a broken limiter should not take the API down). Fail closed for login, OTP or password reset, where letting attackers through is worse than an outage." },
+    { "id": "deny", "lane": "client", "col": 4, "type": "frontend", "label": "429 Too Many", "sublabel": "Retry-After header",
+      "explanation": "RFC 6585 status 429. Retry-After = (c - tokens) / r seconds tells the client exactly how long to wait. Well-behaved clients back off with jitter." },
+    { "id": "forward", "lane": "api", "col": 4, "type": "backend", "label": "Forward request", "sublabel": "plus RateLimit headers",
+      "explanation": "Allowed requests continue upstream. The response carries remaining-quota headers so clients can slow down before they hit the wall." },
+    { "id": "ok", "lane": "client", "col": 5, "type": "frontend", "label": "200 OK", "sublabel": "remaining = tokens" }
+  ],
+  "edges": [
+    { "id": "e1", "from": "req", "to": "ident" },
+    { "id": "e2", "from": "ident", "to": "policy" },
+    { "id": "e3", "from": "policy", "to": "lua", "label": "EVALSHA", "variant": "emphasis" },
+    { "id": "e4", "from": "lua", "to": "forward", "label": "allowed", "variant": "emphasis" },
+    { "id": "e5", "from": "lua", "to": "deny", "label": "empty", "role": "branch" },
+    { "id": "e6", "from": "lua", "to": "timeout", "label": "error", "role": "error" },
+    { "id": "e7", "from": "timeout", "to": "forward", "label": "fail open", "variant": "dashed" },
+    { "id": "e8", "from": "forward", "to": "ok", "variant": "emphasis" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Why Lua", "items": ["Read, refill, spend, write in one atomic step", "One round trip instead of four"] },
+    { "dot": "rose", "title": "Failure policy is a product decision", "items": ["Fail open: availability first", "Fail closed: login and OTP"] }
+  ]
+}

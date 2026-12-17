@@ -1,0 +1,202 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Why in-memory sessions break a second server",
+    "output": "lost-session.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "failure"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "User",
+      "sublabel": "browser",
+      "explanation": "Holds only a cookie with a session ID. The cookie means nothing unless the server that receives it can look the ID up."
+    },
+    {
+      "id": "lb",
+      "type": "cloud",
+      "label": "Load balancer",
+      "sublabel": "round robin",
+      "explanation": "Sends each request to the next server in turn. It has no idea which server remembers this user."
+    },
+    {
+      "id": "app1",
+      "type": "backend",
+      "label": "App 1",
+      "sublabel": "session in RAM",
+      "explanation": "Stored the session in its own process memory at login. That data dies with the process and is invisible to App 2."
+    },
+    {
+      "id": "app2",
+      "type": "backend",
+      "label": "App 2",
+      "sublabel": "empty RAM",
+      "explanation": "Receives the next request carrying the cookie, finds no matching session in its own memory, and treats the user as logged out."
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Session store",
+      "sublabel": "shared Redis / DB",
+      "explanation": "The fix: every server reads and writes sessions here, so the servers themselves hold no user state."
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 266,
+      "label": "Login lands on App 1"
+    },
+    {
+      "from": 274,
+      "to": 384,
+      "label": "Next click lands on App 2"
+    },
+    {
+      "from": 394,
+      "to": 530,
+      "label": "Fix: shared session store"
+    }
+  ],
+  "messages": [
+    {
+      "id": "login",
+      "from": "user",
+      "to": "lb",
+      "y": 165,
+      "label": "POST /login",
+      "variant": "emphasis"
+    },
+    {
+      "id": "login-fwd",
+      "from": "lb",
+      "to": "app1",
+      "y": 190,
+      "label": "forward",
+      "note": "App 1 saves session S42 in its own memory"
+    },
+    {
+      "id": "login-ok",
+      "from": "app1",
+      "to": "user",
+      "y": 248,
+      "label": "cookie sid=S42",
+      "variant": "return"
+    },
+    {
+      "id": "cart",
+      "from": "user",
+      "to": "lb",
+      "y": 285,
+      "label": "GET /cart (sid=S42)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cart-fwd",
+      "from": "lb",
+      "to": "app2",
+      "y": 310,
+      "label": "forward",
+      "note": "App 2 has never heard of S42"
+    },
+    {
+      "id": "cart-fail",
+      "from": "app2",
+      "to": "user",
+      "y": 362,
+      "label": "302 to /login",
+      "variant": "security"
+    },
+    {
+      "id": "fix-req",
+      "from": "user",
+      "to": "lb",
+      "y": 410,
+      "label": "GET /cart (sid=S42)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "fix-fwd",
+      "from": "lb",
+      "to": "app2",
+      "y": 435,
+      "label": "forward"
+    },
+    {
+      "id": "fix-lookup",
+      "from": "app2",
+      "to": "store",
+      "y": 460,
+      "label": "GET session S42"
+    },
+    {
+      "id": "fix-found",
+      "from": "store",
+      "to": "app2",
+      "y": 490,
+      "label": "user 7, cart 3 items",
+      "variant": "return"
+    },
+    {
+      "id": "fix-ok",
+      "from": "app2",
+      "to": "user",
+      "y": 518,
+      "label": "200 cart page",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "app1",
+      "from": 190,
+      "to": 248,
+      "type": "backend"
+    },
+    {
+      "participant": "app2",
+      "from": 310,
+      "to": 362,
+      "type": "backend"
+    },
+    {
+      "participant": "app2",
+      "from": 435,
+      "to": 518,
+      "type": "backend"
+    },
+    {
+      "participant": "store",
+      "from": 460,
+      "to": 490,
+      "type": "database"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "The bug",
+      "items": [
+        "State in one server's RAM ties the user to that server",
+        "Any reroute (round robin, crash, deploy) logs them out"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "The fix",
+      "items": [
+        "Move the session to a shared store",
+        "Sticky sessions only hide the bug until that server dies"
+      ]
+    }
+  ]
+}

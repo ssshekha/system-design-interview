@@ -1,0 +1,346 @@
+{
+ "id": "5.1",
+ "stage": 5,
+ "slug": "load-balancers",
+ "title": "Load Balancers",
+ "summary": "How one stable address spreads traffic over many servers, routes around dead ones, and avoids becoming the single point of failure itself.",
+ "readingMinutes": 22,
+ "level": "core",
+ "prerequisites": [
+  "1.1"
+ ],
+ "learningGoals": [
+  "Explain what a load balancer does for capacity and for resiliency, and what L4 and L7 balancers can and cannot see",
+  "Choose a balancing algorithm (round robin, least outstanding requests, power of two choices, consistent hashing) from the shape of the traffic",
+  "Calculate failure-detection time and N+1 headroom for a health-checked pool",
+  "Design health checks, draining and slow start that do not take down the whole fleet",
+  "Describe how large systems remove the load balancer itself as a single point of failure with ECMP, anycast and layered tiers"
+ ],
+ "hook": "<p>Friday, 18:00. Your shop runs on three app servers behind one NGINX box, round robin, about 2,400 requests per second at peak. One server's disk fills up and its process starts hanging instead of crashing. NGINX keeps sending it every third request. For the next 30 seconds, a third of your customers stare at a spinner, until the health check finally gives up on it.</p><p>Then someone restarts NGINX to apply a config fix, and for 4 seconds <em>nobody</em> can reach the shop at all, because every request on the planet went through that one box.</p><p>Both failures are about the same component. A load balancer is what lets a fleet of fragile machines look like one reliable service. Configured carelessly, it is also the single thing that can take the whole fleet down. This chapter is about getting the first effect without the second.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>The host at a busy restaurant</strong><p>Guests do not walk into the kitchen and pick a cook. They talk to one host at the door. The host knows which tables are free, which waiter is swamped and which section is closed for cleaning, and seats each party accordingly. If a waiter goes home sick, guests never notice: the host simply stops seating people in that section.</p></div><p>A load balancer (LB) is that host. Clients know one stable address, often a <strong>VIP</strong> (virtual IP, an address that is not tied to any single machine). Behind it is a <strong>pool</strong> of interchangeable servers, called backends or targets. The LB decides, for each connection or each request, which backend gets it, and it keeps checking which backends are alive.</p><p>Two consequences follow. First, capacity becomes additive: three servers of 1,000 requests per second (RPS) act like one of 3,000. Second, and more important for this stage, a dead server turns into <em>slightly less capacity</em> instead of an outage. That only holds if the host is itself never the reason the restaurant is closed.</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting it. If one server comfortably handles your peak, you can tolerate a few minutes of downtime per deploy, and a crash at 3 a.m. can wait for a human, then DNS pointing straight at that server is simpler, cheaper and has one less hop to fail. Plenty of internal tools and early-stage products live happily like this.</p><p>The LB comes back the moment any of these is true: you need a <strong>second server</strong> (for capacity or for redundancy), you need <strong>zero-downtime deploys</strong>, or you need failover faster than DNS can give you. DNS answers are cached by resolvers and clients for their TTL (time to live) and often longer, so changing a DNS record to dodge a dead server takes minutes, not seconds.</p>",
+  "essence": "<p>One machine has finite capacity and fails independently, but clients need one stable name. The load balancer separates <em>the name clients use</em> from <em>the set of machines that are healthy right now</em>, and keeps that mapping correct as machines come and go.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"Round robin spreads load evenly.\" It spreads <em>requests</em> evenly; when request costs differ by 100x, it spreads <em>work</em> very unevenly.",
+    "\"L4 is always faster than L7 because it runs in the kernel.\" Speed depends on the implementation: Katran and Unimog use XDP in the kernel, but HAProxy in TCP mode is a user-space L4 proxy.",
+    "\"A deeper health check is a safer health check.\" A check that tests a shared database can mark every server unhealthy at once and take the whole fleet out of rotation.",
+    "\"Adding a load balancer removes the single point of failure.\" It moves it. One LB box is now the thing everything depends on."
+   ],
+   "kept": [
+    "Health information is always stale by at least one probe interval; the LB can only react after the fact.",
+    "Backends must be interchangeable (stateless), or failover loses user state.",
+    "Every LB node has a finite NIC and CPU budget, so the LB tier must scale out too."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "Detection time is about probe interval x unhealthy threshold, e.g. 10 s x 3 = up to 30 s",
+    "why": "During that window the LB keeps sending a share of traffic to a dead server. Passive ejection on real errors closes most of the gap."
+   },
+   {
+    "fact": "Request cost varies by 10 to 1,000x (a cache hit vs a report query)",
+    "why": "Any algorithm that ignores current load will eventually pile slow requests onto the same busy server."
+   },
+   {
+    "fact": "Little's Law: requests in flight = throughput x latency",
+    "why": "A backend that slows from 50 ms to 1 s at the same RPS holds 20x more in-flight requests. Least-outstanding-requests balancing sees this directly."
+   },
+   {
+    "fact": "One Google Maglev machine can saturate a 10 Gbps link with small packets",
+    "why": "Even a very efficient software LB is bounded, so serious deployments run many LB nodes behind ECMP."
+   },
+   {
+    "fact": "To survive losing 1 of N backends at peak, run at most (N-1)/N utilisation",
+    "why": "3 backends at 1,000 RPS each can safely carry only 2,000 RPS at peak. This N+1 headroom is what makes ejection harmless."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: DNS points at one server",
+    "text": "<p><code>shop.example.com</code> has one A record. Simple, no extra hop, nothing to configure.</p>",
+    "breaks": "Every deploy is downtime, a crash is a full outage, and moving to a new server takes minutes because resolvers cache the old IP for its TTL."
+   },
+   {
+    "title": "v1: DNS round robin over 3 servers",
+    "text": "<p>Publish three A records. Clients pick one, so load spreads roughly evenly and capacity triples.</p>",
+    "breaks": "Nothing checks health. Clients keep using a cached dead IP, so a third of users fail until a human edits DNS and caches expire."
+   },
+   {
+    "title": "v2: one L7 proxy with health checks",
+    "text": "<p>Put NGINX or HAProxy in front with round robin and an active <code>/healthz</code> probe. Dead servers drop out in seconds and deploys can drain one server at a time.</p>",
+    "breaks": "The proxy is now the single point of failure (a restart is a full outage), and round robin piles slow requests onto busy servers so p99 latency explodes under mixed traffic."
+   },
+   {
+    "title": "v3: redundant proxies, smarter balancing",
+    "text": "<p>Run an active/passive pair sharing a floating IP (VRRP via keepalived), switch to least-outstanding-requests or power-of-two-choices, and add passive outlier ejection, connection draining and slow start.</p>",
+    "breaks": "Only one box is active, so throughput caps at what one node can push (on the order of 10 Gbps), and failover between the pair still drops its open connections."
+   },
+   {
+    "title": "v4: layered tiers, all active",
+    "text": "<p>DNS or anycast picks a region. Several stateless L4 nodes announce the same VIP over BGP and the router spreads flows across them with ECMP. Consistent hashing plus connection tracking keeps each flow on the same L7 proxy. A scaled-out L7 tier does TLS, routing and per-request balancing.</p>",
+    "breaks": "Adding or removing L4 nodes rehashes some flows and can reset connections. Production designs fix this with connection tables and second-chance forwarding (GitHub GLB) or daisy-chaining (Cloudflare Unimog)."
+   }
+  ],
+  "validate": "<p>Prove it with three experiments. <strong>Algorithm:</strong> load-test with a heavy-tailed request mix (say 95% at 10 ms, 5% at 2 s) and compare p99 under round robin, least-outstanding-requests and power-of-two-choices. <strong>Backend failure:</strong> kill a backend mid-test; the error rate should only blip for about one probe interval x threshold, or less with passive ejection. <strong>LB failure:</strong> kill an LB node; only the connections on that node should be affected and no new request should fail.</p><p>What breaks the design: a deep health check that fails on a shared dependency (the whole fleet is ejected at once), sticky sessions that overload one server, and an LB tier sized with no N+1 headroom of its own.</p>"
+ },
+ "sections": [
+  {
+   "id": "what-it-does",
+   "heading": "What a load balancer actually does",
+   "body": "<p>Strip away the products and a load balancer does four jobs. It gives clients <strong>one stable address</strong>. It <strong>picks a backend</strong> for each connection or request. It <strong>tracks health</strong> so that dead backends stop receiving traffic. And it <strong>hides churn</strong>: deploys, crashes and autoscaling change the pool behind the address without clients noticing.</p><p>The first two are about capacity. The last two are why this chapter opens the resiliency stage. Without health checking, a pool of 10 servers where one is dead fails 10% of requests forever. With it, the same pool loses 10% of capacity and 0% of requests, once the LB has noticed. Resiliency here comes from <em>redundancy plus detection plus rerouting</em>, and the LB is the component that does the detecting and rerouting.</p><p>There is a precondition: the backends must be <strong>interchangeable</strong>. If server 2 holds the only copy of a user's session in its memory, routing around server 2 logs that user out. That is why Stage 1 pushed state into shared stores. Sticky sessions (always sending a user to the same backend, usually via a cookie) are sometimes useful for cache warmth, but they make balancing uneven and failover lossy. Treat them as an optimisation, never as the place state lives.</p><div class=\"callout note\"><strong>Where load balancing happens</strong><p>It is not always a separate box. <strong>Client-side load balancing</strong> (gRPC clients, service-mesh sidecars such as Envoy) puts the backend list and the algorithm inside each caller, removing a network hop. The trade-off is that every client needs fresh membership data and a correct algorithm. Internal service-to-service traffic often uses this; internet-facing traffic almost always enters through a dedicated LB tier.</p></div>"
+  },
+  {
+   "id": "l4-vs-l7",
+   "heading": "L4 vs L7: what the balancer can see",
+   "body": "<p>The names come from the OSI network model. An <strong>L4</strong> (transport layer) balancer sees TCP or UDP: source and destination IP and port, plus the protocol. This is called the <em>5-tuple</em>. It picks a backend once per <em>connection</em> (or flow) and then forwards packets. It never decrypts TLS or reads HTTP, so it cannot route by URL or retry a failed request.</p><p>An <strong>L7</strong> (application layer) balancer terminates TLS, parses each HTTP or gRPC request and can route by path, host, header or cookie: <code>/api/*</code> to one pool, <code>/images/*</code> to another. Because it sees individual requests, it can balance per request, so a single long-lived HTTP/2 connection carrying thousands of streams can be spread across many backends. It can also retry, add headers, rate-limit and record per-request metrics. All of that costs CPU per request.</p><p>How an L4 balancer forwards packets varies by design: <strong>NAT</strong> (rewrite the destination address; replies come back through the LB), <strong>DSR</strong> (direct server return: the backend replies straight to the client, so the LB only handles the small inbound half), or <strong>encapsulation</strong> (IP-in-IP or GUE: wrap the packet and send it to the backend, used by Katran and GLB). Performance depends on the implementation, not the layer. Katran and Cloudflare's Unimog process packets in the kernel with XDP (eXpress Data Path, a hook that runs code before the normal network stack), GitHub's GLB uses DPDK (user-space packet processing that bypasses the kernel), and HAProxy or NGINX in TCP mode are ordinary user-space proxies.</p><div class=\"callout tip\"><strong>Rule of thumb</strong><p>Use L7 wherever you need to understand requests: HTTP routing, per-request balancing, retries, auth at the edge. Use L4 where you need raw scale and protocol independence: in front of the L7 tier, or for non-HTTP protocols such as databases, MQTT or game traffic.</p></div>",
+   "diagram": "layered-lb"
+  },
+  {
+   "id": "algorithms",
+   "heading": "Choosing a balancing algorithm",
+   "body": "<p>The algorithm answers one question: <em>given this request, which healthy backend?</em> Each answer works well for a particular shape of traffic and fails in a predictable way outside it.</p><ul><li><strong>Round robin</strong> (and <strong>weighted round robin</strong> for unequal servers): take turns. Perfect when every request costs about the same. Breaks when costs vary: if 1 in 20 requests is a 2-second report, round robin keeps sending new work to the server that is already stuck on three of them.</li><li><strong>Least connections / least outstanding requests</strong>: send to the backend with the fewest requests in flight. By Little's Law, a slow backend accumulates in-flight requests, so this algorithm automatically sends it less. AWS ALB offers it as <code>least_outstanding_requests</code>. Good for mixed costs and long-lived WebSockets.</li><li><strong>Latency-aware (EWMA)</strong>: keep an exponentially weighted moving average of each backend's response time and prefer the fastest. Reacts to gradual slowdowns, such as a noisy neighbour.</li><li><strong>Power of two random choices (P2C)</strong>: pick two backends at random and send to the less loaded of the two. Michael Mitzenmacher showed that this tiny change makes the maximum load drop exponentially compared with one random choice. It is cheap, needs no global sort, and avoids the herd effect described below.</li><li><strong>Consistent or rendezvous hashing</strong>: hash a key (user ID, cache key, connection 5-tuple) to a backend, so the same key keeps landing on the same server and only about 1/N of keys move when a server is added or removed. Used for cache affinity and, critically, inside L4 tiers.</li></ul><p><strong>The distributed-LB problem.</strong> At scale you do not have one LB, you have dozens of LB instances. Each one only sees its own connections, so \"least connections\" is computed from a partial view. Worse, if all instances read the same slightly stale load report, they all pick the same \"least loaded\" backend at once and stampede it: the <em>herd effect</em>. P2C's randomness breaks the tie, which is why Envoy, NGINX and many meshes offer it. Dropbox went further and had backends report their real-time load in response headers so the LB tier could balance on actual work.</p><div class=\"callout tip\"><strong>Worked example: why round robin hurts p99</strong><p>Three backends, 8 worker threads each (24 total). 95% of requests take 10 ms, 5% take 2 s. At 150 RPS, 7.5 RPS are slow, and by Little's Law they hold 7.5 x 2 = 15 threads on average; fast requests hold about 1.5 more. So about 16 of 24 threads are busy: 69% utilisation, comfortably below capacity on average. But slow requests arrive randomly, and round robin assigns them blindly, so every few seconds one backend gets 8 slow requests at once while another holds only 2. Every fast request sent to the full backend now waits up to 2 s in its queue. Least-outstanding-requests sees the 8 in-flight requests and steers fast requests to the idle server. In tests like this, p99 commonly drops several-fold with no extra hardware.</p></div>"
+  },
+  {
+   "id": "health-checks",
+   "heading": "Health checks, draining and slow start",
+   "body": "<p>An LB is only as good as its idea of who is healthy. There are two ways to know.</p><p><strong>Active health checks</strong> probe each backend on a schedule, for example <code>GET /healthz</code> every 10 s; mark it down after 3 consecutive failures, up after 2 successes. Simple and independent of traffic, but slow: <strong>detection time is up to interval x unhealthy threshold</strong>, here 30 s. At 2,400 RPS over 3 backends, that is up to 24,000 failed requests before the LB reacts.</p><p><strong>Passive health checks</strong> (outlier detection) watch real traffic and eject a backend after, say, 5 consecutive 5xx responses or timeouts (Envoy's <code>consecutive_5xx</code>). They react within milliseconds at high traffic. Ejection is temporary, and the ejected host is retried later. Use both: passive for speed, active to detect recovery and to cover low-traffic periods.</p><p><strong>Shallow vs deep.</strong> A <em>shallow</em> (liveness) check asks \"is the process up and able to serve?\". A <em>deep</em> check also tests dependencies: \"can I reach the database?\". Deep checks are tempting and dangerous. If the shared database blips, <em>every</em> backend fails its deep check at the same moment, and the LB removes the entire fleet, turning a partial dependency problem into a total outage. The Amazon Builders' Library recommends keeping LB checks mostly about the host itself, and making the LB <strong>fail open</strong>: if every backend looks unhealthy, keep sending traffic to all of them, because the health check is more likely wrong than the whole fleet.</p><p><strong>Draining (deregistration delay).</strong> For planned removals, such as a deploy or scale-in, stop sending <em>new</em> requests to the backend but let in-flight ones finish before removal. AWS ALB waits up to 300 s by default. Without draining, every deploy throws errors at whoever was mid-request.</p><p><strong>Slow start.</strong> A freshly started backend has cold caches, an unwarmed JIT compiler and an empty connection pool. Least-connections sees zero load and floods it. Slow start ramps its share of traffic up over, say, 30 to 60 s.</p>",
+   "diagram": "eject-and-drain"
+  },
+  {
+   "id": "lb-spof",
+   "heading": "The load balancer as a single point of failure",
+   "body": "<p>Putting one LB in front of ten servers trades ten single points of failure for one. Real systems remove it in layers, each covering a different failure domain.</p><ol><li><strong>Active/passive pair with a floating IP.</strong> Two LB nodes run VRRP (Virtual Router Redundancy Protocol, e.g. via keepalived). The active one owns the VIP; if its heartbeats stop, the passive one claims the IP within a second or two. Cheap and common on-premises. Limits: half your LB capacity sits idle, and connections on the failed node are dropped.</li><li><strong>ECMP: many active L4 nodes.</strong> Each L4 node announces the same VIP to the upstream routers over BGP (Border Gateway Protocol). The routers see several equal-cost paths and hash each flow to one of them: equal-cost multi-path routing. If a node dies, it stops announcing and its flows rehash to the rest. Capacity now scales with the number of nodes.</li><li><strong>Consistent hashing in the L4 tier.</strong> When the set of L4 nodes changes, the router's hash changes and some flows land on a <em>different</em> L4 node. If that node picked backends with plain modulo hashing, it would send the packets of an established TCP connection to a different L7 proxy, which resets it. Maglev, Katran and GLB therefore use consistent or rendezvous hashing so any L4 node maps a given flow to the same proxy, plus a connection table for flows already in progress.</li><li><strong>Anycast and GSLB across sites.</strong> Announce the same IP from many data centres (anycast), so internet routing delivers each user to the nearest healthy site, or use DNS-based global server load balancing to steer users between regions. This covers losing a whole site.</li></ol><p>The standard result is the layered design in the diagram above: <strong>DNS/anycast, then an ECMP-fed L4 tier, then a scaled-out L7 tier, then services</strong>. Each layer is redundant on its own and reduces the blast radius of the one above.</p><div class=\"callout warn\"><strong>The LB tier needs N+1 too</strong><p>Three L7 proxies at 70% CPU look fine until one dies and the other two need 105%. Capacity-plan the LB tier with the same headroom rule as the backends.</p></div>"
+  },
+  {
+   "id": "capacity-math",
+   "heading": "Worked numbers: headroom and detection",
+   "body": "<p><strong>N+1 headroom.</strong> You have 3 backends that each handle 1,000 RPS before latency degrades. Total capacity is 3,000 RPS, but if you plan for losing one, the survivors carry the load: at most 2 x 1,000 = 2,000 RPS at peak, i.e. 67% utilisation per backend. With 10 backends the same rule allows 90%. That is one reason bigger pools are more efficient: the spare is a smaller fraction.</p><p><strong>Errors during detection.</strong> Peak 2,400 RPS over 3 backends; one hangs. With active checks only (10 s interval, threshold 3), about 800 RPS go to the dead host for up to 30 s: up to 24,000 failed or timed-out requests. With passive ejection after 5 consecutive 5xx, the LB ejects it after a handful of requests, well under a second at that rate. Faster probes help too, but a 1 s interval across 500 backends from 20 LB nodes is 10,000 probes per second of pure overhead.</p><p><strong>Availability of the LB layer.</strong> If one LB node is 99.9% available, a single node gives you 99.9% for the whole service at best (about 43 minutes of downtime a month). Two independent nodes where either suffices fail together only 0.1% x 0.1% = 0.0001% of the time, in theory 99.9999%. In practice shared config pushes and shared power make failures correlated, which is why config rollouts are staged and nodes span zones.</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "layered-lb",
+   "type": "architecture",
+   "title": "Layered load balancing",
+   "caption": "Follow a request from DNS through ECMP, a consistently hashed L4 tier and an L7 proxy tier to stateless backends. Backend 3 has been ejected by health checks; open each node for why the layer exists."
+  },
+  {
+   "id": "eject-and-drain",
+   "type": "sequence",
+   "title": "Health-check ejection and graceful draining",
+   "caption": "Top: an unplanned failure is detected only after three failed probes. Bottom: a planned removal drains in-flight requests first, then the new version ramps up with slow start."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "Google Maglev",
+   "scenario": "Google needed to balance traffic for its services without expensive hardware appliances that come in active/passive pairs and scale only vertically.",
+   "how": "<p>Maglev is a software L4 load balancer on commodity Linux machines, in production since 2008. Routers spread packets over Maglev machines with ECMP; each machine uses its own consistent-hashing scheme plus connection tracking so packets of one flow reach the same backend even when Maglev machines come and go. The trade-off is engineering complexity: they had to build their own packet processing, bypassing the kernel, to reach about 10 Gbps per machine.</p>"
+  },
+  {
+   "name": "Meta Katran",
+   "scenario": "Meta's first-generation L4 LB used the Linux IPVS kernel module on dedicated hosts for over four years, and they wanted more throughput and to run the LB on the same hosts as services.",
+   "how": "<p>Katran uses XDP and eBPF to forward packets inside the kernel's earliest hook. VIPs are announced via BGP for ECMP, and packets are encapsulated (IP-in-IP) to backends, which reply directly to clients. The speed comes from that specific design choice, not from being L4.</p>"
+  },
+  {
+   "name": "GitHub GLB Director",
+   "scenario": "GitHub needed to drain and replace L7 proxy hosts without breaking long-lived Git connections.",
+   "how": "<p>A stateless director tier (built on DPDK) uses rendezvous hashing to pick a primary and secondary proxy for every flow. If the primary does not recognise a packet's connection, for example because it is draining, it forwards the packet to the secondary: a \"second chance\". Directors need no shared connection state, at the cost of a slightly more complex forwarding path.</p>"
+  },
+  {
+   "name": "Dropbox Bandaid",
+   "scenario": "Dropbox found that round robin and least-connections mis-balanced its traffic because request costs varied widely and many LB instances each saw only part of the load.",
+   "how": "<p>Backends report their real-time load to the proxy tier, which uses it to pick backends. This fixes the partial-view problem at the cost of a feedback loop that must be fast and robust to stale data.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Picking the algorithm",
+  "headers": [
+   "Algorithm",
+   "Great for",
+   "Hurts when",
+   "Example"
+  ],
+  "rows": [
+   [
+    "Round robin / weighted",
+    "Uniform request cost, simple setups",
+    "Costs vary; slow requests pile up on one server",
+    "NGINX default, AWS ALB default"
+   ],
+   [
+    "Least outstanding requests",
+    "Mixed latencies, WebSockets",
+    "Many LB instances with partial views; new servers get flooded without slow start",
+    "ALB least_outstanding_requests"
+   ],
+   [
+    "Power of two choices",
+    "Many LBs, stale load data, large pools",
+    "Very small pools (2 to 3 backends) where it adds little",
+    "Envoy, NGINX random two"
+   ],
+   [
+    "Consistent / rendezvous hash",
+    "Cache affinity, keeping TCP flows on one proxy",
+    "Hot keys overload one backend; uneven unless virtual nodes are used",
+    "Maglev, Katran, GLB"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "Detection time with active checks",
+   "value": "interval x threshold, e.g. 10 s x 3 = 30 s",
+   "note": "add passive outlier ejection to react within requests, not seconds"
+  },
+  {
+   "label": "AWS ALB default deregistration delay",
+   "value": "300 s",
+   "note": "time allowed for in-flight requests to finish during draining"
+  },
+  {
+   "label": "One Maglev machine",
+   "value": "about 10 Gbps of small packets",
+   "note": "even efficient software LBs need many nodes behind ECMP"
+  },
+  {
+   "label": "Safe peak with N+1",
+   "value": "(N-1)/N of capacity",
+   "note": "3 x 1,000 RPS backends: plan for 2,000 RPS peak"
+  },
+  {
+   "label": "Envoy default per-cluster connection limit",
+   "value": "1,024",
+   "note": "LBs also protect backends by capping concurrency"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "A health check that queries the database",
+   "fix": "Every backend fails together when the database blips and the LB ejects the whole fleet. Keep LB checks shallow (host and process), fail open when all hosts look unhealthy, and surface dependency health through metrics and alarms instead."
+  },
+  {
+   "mistake": "Sticky sessions holding the real session state",
+   "fix": "One server ends up overloaded and its users are logged out when it dies. Store sessions in Redis or the database; use stickiness only as a cache-warmth optimisation."
+  },
+  {
+   "mistake": "No draining or slow start",
+   "fix": "Each deploy kills in-flight requests and floods the fresh instance. Configure a deregistration delay longer than your slowest normal request, and a slow-start ramp."
+  },
+  {
+   "mistake": "Round robin for traffic with wildly different request costs",
+   "fix": "Switch to least-outstanding-requests or P2C, and consider separate pools for heavy endpoints such as reports or exports."
+  },
+  {
+   "mistake": "A single LB instance (or a pair with no spare capacity)",
+   "fix": "Run LB nodes across zones with ECMP or at least VRRP, and capacity-plan the LB tier for losing a node."
+  }
+ ],
+ "interview": "<p>In almost every design interview you will draw a load balancer; the strong answer says <em>which kind and why</em>. Mention L7 at the edge for TLS and path routing, an algorithm matched to traffic (least outstanding requests or P2C for mixed costs), active plus passive health checks with a shallow check and fail-open, draining for deploys, and how the LB itself is made redundant (multiple nodes across zones, ECMP or a managed LB). Bonus points for N+1 capacity math and for noting that backends must be stateless.</p>",
+ "quiz": [
+  {
+   "q": "Your health check runs every 5 s with an unhealthy threshold of 4. A backend that receives 500 RPS hangs. Roughly how many requests can fail before the LB stops routing to it, and how would you reduce that?",
+   "a": "<p>Detection takes up to 5 s x 4 = 20 s, so up to 500 x 20 = 10,000 requests can hit the hung backend. Reduce it with <strong>passive outlier detection</strong> (eject after, say, 5 consecutive errors or timeouts, which takes milliseconds at 500 RPS), plus a short request timeout so each failure is quick. Shorter probe intervals help but cost probe traffic across a large fleet.</p>"
+  },
+  {
+   "q": "Why can an L7 balancer spread one HTTP/2 connection across many backends while an L4 balancer cannot?",
+   "a": "<p>An L4 balancer only sees the TCP connection (the 5-tuple), so it picks one backend per connection and every byte of that connection goes there. HTTP/2 multiplexes many requests (streams) over one connection. An L7 balancer terminates the connection, parses each stream as a separate request and can send each one to a different backend.</p>"
+  },
+  {
+   "q": "All 20 of your backends suddenly fail their health check because the shared Redis cluster is slow. What happens with a deep check, and what should the LB do?",
+   "a": "<p>With a deep check that includes Redis, all 20 are marked unhealthy and removed, so the LB has nowhere to send traffic: a total outage, even though many requests (those not needing Redis) could have succeeded. Better: keep the check shallow so Redis trouble does not eject hosts, and configure the LB to <strong>fail open</strong>: when every host looks unhealthy, assume the check is wrong and keep routing to all of them.</p>"
+  },
+  {
+   "q": "Why do L4 load balancer tiers such as Maglev use consistent hashing instead of hash(5-tuple) mod N?",
+   "a": "<p>When an L4 node is added or removed, the upstream ECMP hash moves some flows to different L4 nodes. Those nodes must send each existing flow to the <em>same</em> backend proxy, or established TCP connections break. With mod N, changing N remaps almost every flow; with consistent or rendezvous hashing, every L4 node computes the same mapping and only about 1/N of flows move when the backend set changes. Connection tracking covers the rest.</p>"
+  },
+  {
+   "q": "You have 4 backends, each good for 800 RPS, and a peak of 2,700 RPS. Can you lose one backend at peak? What is the smallest pool that can?",
+   "a": "<p>With 4 x 800 = 3,200 RPS you are fine normally, but losing one leaves 3 x 800 = 2,400 RPS, below the 2,700 peak, so the survivors overload. You need N - 1 backends to carry 2,700 RPS: N - 1 >= 2,700 / 800 = 3.4, so N - 1 = 4 and <strong>N = 5</strong>.</p>"
+  }
+ ],
+ "lab": {
+  "title": "Build an L7 load balancer with health checks and three algorithms",
+  "lang": "Python (asyncio + aiohttp) / Go (net/http/httputil) / Node",
+  "goal": "<p>Write a small HTTP reverse proxy that balances across three local backends, then measure, rather than take on faith, how the algorithm and the health-checking strategy change tail latency and error counts.</p>",
+  "steps": [
+   "Write a backend server that takes <code>--port</code> and responds to <code>/work</code> in 10 ms 95% of the time and 2 s 5% of the time, plus a <code>/healthz</code> endpoint. Start three of them on ports 9001 to 9003, each limited to 8 concurrent requests (a semaphore).",
+   "Write the proxy: accept requests on port 8080, pick a backend, forward the request, return the response. Implement <code>round_robin</code>, <code>least_outstanding</code> (track in-flight count per backend) and <code>p2c</code> (pick two at random, use the one with fewer in-flight). Select with a flag.",
+   "Add active health checks: probe <code>/healthz</code> every 2 s, mark down after 3 failures and up after 2 successes. Never pick a down backend; if all are down, fail open and use all of them.",
+   "Add passive ejection: after 5 consecutive errors or timeouts (set a 3 s upstream timeout) eject a backend for 10 s.",
+   "Load-test with <code>hey</code>, <code>wrk</code> or <code>k6</code> at about 150 RPS for 60 s, once per algorithm, and record p50, p99 and error count.",
+   "During a run, <code>kill -STOP</code> one backend (it hangs, not crashes). Count failed requests with active checks only, then with passive ejection enabled. Then <code>kill -CONT</code> it and watch it come back.",
+   "Add draining: on <code>SIGUSR1</code> mark a backend as draining (no new requests) and remove it once its in-flight count is 0. Restart it during a load test and confirm zero errors."
+  ],
+  "checks": [
+   "p99 under least_outstanding or p2c is clearly lower than under round_robin for the heavy-tailed mix (record the numbers).",
+   "With a hung backend, errors stop within about 6 s with active checks only and within a second with passive ejection.",
+   "A drained restart produces zero failed requests in the load-test report.",
+   "Making /healthz depend on a shared fake dependency and breaking it ejects all backends unless fail-open is enabled."
+  ]
+ },
+ "keyTakeaways": [
+  "A load balancer turns a dead server into lost capacity instead of an outage, but only if backends are stateless and health is checked.",
+  "L4 balances connections and is protocol-agnostic; L7 understands requests and can route, retry and balance per request. Speed depends on the implementation, not the layer.",
+  "Match the algorithm to the traffic: round robin for uniform costs, least outstanding requests or power of two choices for mixed costs and many LB instances.",
+  "Keep health checks shallow, combine active probes with passive ejection, fail open, and drain plus slow-start on every deploy.",
+  "The LB must not become the new single point of failure: layer DNS/anycast, an ECMP-fed L4 tier with consistent hashing, and a scaled-out L7 tier, each with N+1 headroom."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "What are L4 Load Balancers and how do they work?",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=RcarDmgWezY",
+    "note": "How an L4 balancer forwards packets without understanding HTTP."
+   },
+   {
+    "title": "Load balancing in Layer 4 vs Layer 7 with HAPROXY Examples",
+    "channel": "Hussein Nasser",
+    "url": "https://www.youtube.com/watch?v=aKMLgFVxZYk",
+    "note": "Hands-on contrast of the two layers using a real proxy."
+   },
+   {
+    "title": "Top 6 Load Balancing Algorithms Every Developer Should Know",
+    "channel": "ByteByteGo",
+    "url": "https://www.youtube.com/watch?v=dBmxNsS3BGE",
+    "note": "Quick visual tour of the algorithms in this chapter."
+   },
+   {
+    "title": "How Google designed their Highly Available Load Balancers using Anycast",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=WjT253DBlXk",
+    "note": "Removing the load balancer as a single point of failure, at Google scale."
+   }
+  ],
+  "read": [
+   {
+    "title": "Implementing health checks",
+    "source": "Amazon Builders' Library",
+    "url": "https://aws.amazon.com/builders-library/implementing-health-checks/",
+    "note": "Shallow vs deep checks and why load balancers should fail open."
+   },
+   {
+    "title": "Load Balancing in the Datacenter",
+    "source": "Google SRE book",
+    "url": "https://sre.google/sre-book/load-balancing-datacenter/",
+    "note": "Subsetting, weighted round robin and lame-duck draining at Google."
+   },
+   {
+    "title": "The power of two random choices",
+    "source": "Marc Brooker",
+    "url": "https://brooker.co.za/blog/2012/01/17/two-random.html",
+    "note": "Simulations showing why P2C beats \"pick the least loaded\" with stale data."
+   },
+   {
+    "title": "Maglev: A Fast and Reliable Software Network Load Balancer",
+    "source": "Google Research (NSDI 2016)",
+    "url": "https://research.google/pubs/maglev-a-fast-and-reliable-software-network-load-balancer/",
+    "note": "ECMP plus consistent hashing for a highly available L4 tier."
+   }
+  ]
+ }
+}

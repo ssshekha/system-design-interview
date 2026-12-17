@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Outbox to CDC to Kafka to independent consumer groups",
+    "output": "outbox-to-groups.html",
+    "quality_profile": "showcase"
+  },
+  "stages": [
+    {
+      "label": "Service"
+    },
+    {
+      "label": "One local txn"
+    },
+    {
+      "label": "Relay (CDC)"
+    },
+    {
+      "label": "Durable log"
+    },
+    {
+      "label": "Consumer groups"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Order API",
+      "sublabel": "place order",
+      "stage": 0,
+      "row": 1,
+      "explanation": "Handles the user's request. It never calls the broker directly, so there is no window where the database commit succeeds and the publish fails (the dual-write problem)."
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "Postgres",
+      "sublabel": "orders + outbox rows",
+      "tag": "atomic",
+      "stage": 1,
+      "row": 1,
+      "explanation": "INSERT INTO orders and INSERT INTO outbox happen in the same transaction. Either both rows exist or neither does. The commit is also written to the write-ahead log (WAL)."
+    },
+    {
+      "id": "cdc",
+      "type": "backend",
+      "label": "Debezium",
+      "sublabel": "tails the WAL",
+      "tag": "at-least-once",
+      "stage": 2,
+      "row": 1,
+      "explanation": "Change data capture: reads committed outbox rows from the WAL and produces them to Kafka. If it crashes after producing but before saving its position, it re-sends a few events, so consumers must dedupe by event_id."
+    },
+    {
+      "id": "topic",
+      "type": "messagebus",
+      "label": "orders topic",
+      "sublabel": "3 partitions, RF=3",
+      "tag": "key = order_id",
+      "stage": 3,
+      "row": 1,
+      "explanation": "Events are retained for 7 days by default, not deleted on read. The key order_id hashes (murmur2 mod 3) to one partition, so all events for one order stay in order."
+    },
+    {
+      "id": "billing",
+      "type": "backend",
+      "label": "billing group",
+      "sublabel": "3 consumers",
+      "tag": "lag 120",
+      "stage": 4,
+      "row": 2,
+      "explanation": "One consumer per partition. Its committed offsets are three integers. It charges cards idempotently using event_id as the payment idempotency key."
+    },
+    {
+      "id": "search",
+      "type": "backend",
+      "label": "search group",
+      "sublabel": "1 consumer",
+      "tag": "lag 9,400",
+      "stage": 4,
+      "row": 1,
+      "explanation": "A single consumer reads all three partitions at its own pace. Being behind does not slow billing down at all, because each group keeps its own offsets."
+    },
+    {
+      "id": "warehouse",
+      "type": "backend",
+      "label": "warehouse group",
+      "sublabel": "replays from day 0",
+      "tag": "new",
+      "stage": 4,
+      "row": 0,
+      "explanation": "Added months later. It starts at the oldest retained offset and rebuilds history without the producer, or the other groups, noticing."
+    },
+    {
+      "id": "dlq",
+      "type": "messagebus",
+      "label": "orders.dlq",
+      "sublabel": "app-made DLQ topic",
+      "tag": "not built in",
+      "stage": 3,
+      "row": 2,
+      "explanation": "Kafka has no native dead-letter queue. The billing consumer itself publishes a poison event here after N failed retries, then commits past it so the partition keeps moving."
+    }
+  ],
+  "flows": [
+    {
+      "id": "f1",
+      "from": "api",
+      "to": "db",
+      "label": "1 txn: 2 rows",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f2",
+      "from": "db",
+      "to": "cdc",
+      "label": "WAL stream"
+    },
+    {
+      "id": "f3",
+      "from": "cdc",
+      "to": "topic",
+      "label": "produce event",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f4",
+      "from": "topic",
+      "to": "billing",
+      "label": "own offsets",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f5",
+      "from": "topic",
+      "to": "search",
+      "label": "own offsets"
+    },
+    {
+      "id": "f6",
+      "from": "topic",
+      "to": "warehouse",
+      "label": "replay",
+      "variant": "dashed"
+    },
+    {
+      "id": "f7",
+      "from": "billing",
+      "to": "dlq",
+      "label": "poison event",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "No dual write",
+      "items": [
+        "The service writes only to its own database",
+        "The relay publishes after commit"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "One log, many readers",
+      "items": [
+        "Each group tracks one offset per partition",
+        "Lag is per group: log end minus committed"
+      ]
+    }
+  ]
+}

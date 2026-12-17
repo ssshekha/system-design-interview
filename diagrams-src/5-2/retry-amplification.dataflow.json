@@ -1,0 +1,194 @@
+{
+ "schema_version": 1,
+ "diagram_type": "dataflow",
+ "meta": {
+  "title": "Retry amplification: retry at every layer vs at one layer",
+  "output": "retry-amplification.html",
+  "quality_profile": "showcase"
+ },
+ "stages": [
+  {
+   "label": "Client"
+  },
+  {
+   "label": "API"
+  },
+  {
+   "label": "Order svc"
+  },
+  {
+   "label": "Inventory svc"
+  },
+  {
+   "label": "Database"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "c1",
+   "type": "external",
+   "label": "Client",
+   "sublabel": "retries 3x",
+   "stage": 0,
+   "row": 0,
+   "tag": "1x"
+  },
+  {
+   "id": "a1",
+   "type": "backend",
+   "label": "API",
+   "sublabel": "retries 3x",
+   "stage": 1,
+   "row": 0,
+   "tag": "3x"
+  },
+  {
+   "id": "o1",
+   "type": "backend",
+   "label": "Order",
+   "sublabel": "retries 3x",
+   "stage": 2,
+   "row": 0,
+   "tag": "9x"
+  },
+  {
+   "id": "i1",
+   "type": "backend",
+   "label": "Inventory",
+   "sublabel": "retries 3x",
+   "stage": 3,
+   "row": 0,
+   "tag": "27x"
+  },
+  {
+   "id": "d1",
+   "type": "database",
+   "label": "DB",
+   "sublabel": "already struggling",
+   "stage": 4,
+   "row": 0,
+   "tag": "81x",
+   "explanation": "Every layer makes up to 3 attempts (1 try + 2 retries), so attempts multiply: 3 x 3 x 3 x 3 = 81 queries for one user click. Add one more retrying layer and it becomes 3^5 = 243. The database was failing because it was overloaded; layered retries make it up to 81 times worse."
+  },
+  {
+   "id": "c2",
+   "type": "external",
+   "label": "Client",
+   "sublabel": "only retrying layer",
+   "stage": 0,
+   "row": 1,
+   "tag": "1x",
+   "explanation": "Retries happen at one layer only, with capped exponential backoff, full jitter and a retry budget (retries <= 10% of calls). Inner layers fail fast and pass the error up instead of retrying."
+  },
+  {
+   "id": "a2",
+   "type": "backend",
+   "label": "API",
+   "sublabel": "no retry",
+   "stage": 1,
+   "row": 1,
+   "tag": "<=3x"
+  },
+  {
+   "id": "o2",
+   "type": "backend",
+   "label": "Order",
+   "sublabel": "no retry",
+   "stage": 2,
+   "row": 1,
+   "tag": "<=3x"
+  },
+  {
+   "id": "i2",
+   "type": "backend",
+   "label": "Inventory",
+   "sublabel": "no retry",
+   "stage": 3,
+   "row": 1,
+   "tag": "<=3x"
+  },
+  {
+   "id": "d2",
+   "type": "database",
+   "label": "DB",
+   "sublabel": "gets room to recover",
+   "stage": 4,
+   "row": 1,
+   "tag": "<=3x"
+  }
+ ],
+ "flows": [
+  {
+   "id": "f1",
+   "from": "c1",
+   "to": "a1",
+   "label": "3 attempts",
+   "variant": "security"
+  },
+  {
+   "id": "f2",
+   "from": "a1",
+   "to": "o1",
+   "label": "9 calls",
+   "variant": "security"
+  },
+  {
+   "id": "f3",
+   "from": "o1",
+   "to": "i1",
+   "label": "27 calls",
+   "variant": "security"
+  },
+  {
+   "id": "f4",
+   "from": "i1",
+   "to": "d1",
+   "label": "81 queries",
+   "variant": "security"
+  },
+  {
+   "id": "g1",
+   "from": "c2",
+   "to": "a2",
+   "label": "<= 3, jittered",
+   "variant": "emphasis"
+  },
+  {
+   "id": "g2",
+   "from": "a2",
+   "to": "o2",
+   "label": "<= 3",
+   "variant": "emphasis"
+  },
+  {
+   "id": "g3",
+   "from": "o2",
+   "to": "i2",
+   "label": "<= 3",
+   "variant": "emphasis"
+  },
+  {
+   "id": "g4",
+   "from": "i2",
+   "to": "d2",
+   "label": "<= 3",
+   "variant": "emphasis"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Every layer retries",
+   "items": [
+    "Load multiplies: 3^layers (81x here, 243x with 5 layers)"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "One layer retries",
+   "items": [
+    "Load adds: at most 3x, spread out by jitter, capped by a budget"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Polyglot persistence with one source of truth",
+    "output": "outbox-cdc.html",
+    "quality_profile": "showcase"
+  },
+  "stages": [
+    { "label": "Write" },
+    { "label": "Source of truth" },
+    { "label": "Capture" },
+    { "label": "Derived stores" }
+  ],
+  "nodes": [
+    { "id": "app", "type": "backend", "label": "Order service", "sublabel": "one DB transaction", "stage": 0, "row": 1,
+      "explanation": "The service writes the business row and an event row in the same local transaction. It never writes to the search index or cache directly, so there is no window where one write succeeded and the other failed." },
+    { "id": "pg", "type": "database", "label": "Postgres", "sublabel": "orders + outbox table", "stage": 1, "row": 1,
+      "explanation": "The single source of truth for orders. The outbox table holds 'OrderPlaced' events committed atomically with the order. The write-ahead log records both." },
+    { "id": "cdc", "type": "messagebus", "label": "CDC connector", "sublabel": "e.g. Debezium", "stage": 2, "row": 0,
+      "explanation": "Change data capture reads the database's write-ahead log (Postgres logical replication) and publishes each committed change. It tracks its position, so after a crash it resumes instead of skipping events." },
+    { "id": "kafka", "type": "messagebus", "label": "Event log", "sublabel": "Kafka topic per entity", "stage": 2, "row": 2,
+      "explanation": "A durable, replayable log. Consumers can fall behind or be rebuilt from scratch by replaying. Delivery is at-least-once, so every consumer must be idempotent." },
+    { "id": "search", "type": "database", "label": "Search index", "sublabel": "OpenSearch", "stage": 3, "row": 0,
+      "explanation": "Derived and disposable: if it is corrupted, rebuild it from the log or a fresh snapshot. It lags the source by consumer lag (usually under a second to a few seconds)." },
+    { "id": "cache", "type": "backend", "label": "Cache invalidator", "sublabel": "deletes Redis keys", "stage": 3, "row": 1,
+      "explanation": "Deletes cached entries when the underlying row changes, so cache staleness is bounded by consumer lag rather than by a TTL guess." },
+    { "id": "dw", "type": "database", "label": "Warehouse", "sublabel": "column store", "stage": 3, "row": 2,
+      "explanation": "Analytics queries scan and aggregate here instead of on the OLTP primary." }
+  ],
+  "flows": [
+    { "id": "f1", "from": "app", "to": "pg", "label": "row + event", "variant": "emphasis" },
+    { "id": "f2", "from": "pg", "to": "cdc", "label": "WAL stream", "variant": "emphasis" },
+    { "id": "f3", "from": "cdc", "to": "kafka", "label": "publish", "variant": "emphasis" },
+    { "id": "f4", "from": "kafka", "to": "search", "label": "index docs", "variant": "dashed" },
+    { "id": "f5", "from": "kafka", "to": "cache", "label": "invalidate", "variant": "dashed" },
+    { "id": "f6", "from": "kafka", "to": "dw", "label": "load batches", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Atomic at the source", "items": ["Business row and event commit together", "No app-level dual write"] },
+    { "dot": "amber", "title": "Cost", "items": ["Derived stores lag; monitor consumer lag", "Consumers must be idempotent"] }
+  ]
+}

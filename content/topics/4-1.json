@@ -1,0 +1,356 @@
+{
+  "id": "4.1",
+  "stage": 4,
+  "slug": "message-queues",
+  "title": "Message Queues",
+  "summary": "Take slow, flaky work off the request path: leases and acks, at-least-once delivery, idempotent consumers, retries, DLQs, backpressure and the outbox.",
+  "readingMinutes": 25,
+  "level": "core",
+  "prerequisites": [],
+  "learningGoals": [
+    "Explain why a queue turns 'must succeed now' into 'must be recorded now', and when a plain synchronous call is still the better choice",
+    "Trace a message through visible, in-flight, acked and dead-lettered states and explain why that lifecycle produces duplicates",
+    "Build an idempotent consumer with a dedupe table or idempotency key so at-least-once delivery has an effectively-once effect",
+    "Calculate worker count, backlog size and drain time with Little's law, and pick the right health metric (age of oldest message)",
+    "Use the transactional outbox to publish events without the dual-write bug"
+  ],
+  "hook": "<p>It is 9:00 a.m. on Black Friday. Your checkout endpoint does four things in a row: charge the card, write the order, send a receipt email and notify the warehouse. Normally the email provider answers in 80 ms. Today it is overloaded and takes 8 seconds, then starts timing out. Checkout calls it synchronously, so every checkout now takes 8 seconds, request threads pile up, and at 9:04 your checkout service falls over. Nobody can buy anything, <em>because an email could not be sent</em>.</p>\n<p>The numbers were against you before the spike, too. If checkout calls three services in series and each is 99.9% available, checkout can be at most 0.999 × 0.999 × 0.999 ≈ <strong>99.7%</strong> available. That is roughly 26 hours of failure a year instead of 9. Its latency is the <em>sum</em> of theirs.</p>\n<p>The fix most large systems reach for is a message queue: checkout <em>records</em> “send receipt for order 81” in a durable buffer and returns in 50 ms. A separate pool of workers sends the email when the provider recovers. This chapter is about doing that without losing, duplicating or silently expiring work.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>The restaurant ticket rail</strong><p>A waiter does not stand in the kitchen until your soup is ready. They clip a ticket to the rail and go back to the floor. Cooks take tickets at their own pace. If dinner rush brings 40 orders in five minutes, the rail gets long, but the waiters keep working. If a cook burns a dish, the ticket goes back on the rail. If a ticket is unreadable (“soup of the day?” on a day with no soup), the head chef pulls it off the rail into a tray so it stops confusing everyone.</p></div>\n<p>A message queue is that ticket rail. The <strong>producer</strong> (the waiter: your API) puts a <strong>message</strong> (a small, self-contained description of work, like <code>{\"type\":\"send_receipt\",\"order_id\":81}</code>) into the <strong>queue</strong> (a durable buffer run by a <strong>broker</strong>, the server software that stores and hands out messages). <strong>Consumers</strong> or <strong>workers</strong> (the cooks) take messages, do the work and then <strong>acknowledge</strong> (“ack”) them so the broker can delete them.</p>\n<p>Keep three ideas in your head for the rest of the chapter. First, the queue separates the <em>rate</em> of producing from the rate of consuming. Second, it separates their <em>availability</em>: the consumer can be down while the producer keeps working. Third, because a cook can drop a ticket after starting it, work is sometimes done <em>twice</em>, and your design must make that harmless.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting the queue first. A synchronous call is simpler to build, trace and debug: you get the answer or an error, right now, in one log line. Keep it synchronous when <strong>the caller needs the result to answer the user</strong> (checking a password, reading a balance, getting a price quote) <em>and</em> the downstream is as available as the caller. Adding a queue there only moves the wait into a polling loop.</p>\n<p>The queue comes back when one of these is true: the work is slow (seconds, not milliseconds), the downstream is flaky or rate-limited (email, SMS, a payment partner), traffic is bursty (10× peaks), or several independent things must happen after one event. A useful test: <em>“If this downstream were down for 10 minutes, should the user's request fail?”</em> If the answer is no, the work belongs behind a queue.</p>",
+    "essence": "<p>The producer and the consumer differ in <strong>rate</strong> and in <strong>availability</strong>. A synchronous chain forces the user to wait for, and fail with, its slowest and least available member. A queue lets the producer finish once the work is durably recorded, and lets the consumer do it later, at its own pace, as many times as needed until it succeeds.</p>",
+    "assumptions": {
+      "dropped": [
+        "“The right broker gives exactly-once delivery.” No broker can: an ack can be lost after the work is done, so the broker must choose between maybe-lost and maybe-duplicated.",
+        "“A queue makes the system more reliable by itself.” A queue without age alarms can turn a 10-minute outage into hours of stale, pointless work.",
+        "“Messages come out in the order they went in.” Standard SQS is best-effort ordered, and any retry reorders work. Order only where you need it, per key.",
+        "“If I publish right after my database commit, the event is safe.” The process can die between the two calls; you need an outbox."
+      ],
+      "kept": [
+        "Networks lose and duplicate packets, and a crashed process cannot tell anyone what it finished.",
+        "Disk writes (fsync) cost real time, about 0.1–10 ms, so durable brokers batch.",
+        "Backlog equals arrival rate times waiting time (Little's law), whether you measure it or not.",
+        "The business needs each side effect (a charge, an email) to happen once from the customer's point of view."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "Serial availability multiplies: three 99.9% dependencies in a row give ≤ 99.7%",
+        "why": "Moving non-essential calls behind a queue removes them from the product and from the request's availability."
+      },
+      {
+        "fact": "An ack can be lost after the side effect has already happened",
+        "why": "This is why delivery is at-least-once and why every consumer must be idempotent."
+      },
+      {
+        "fact": "Little's law: items in system = arrival rate × time in system",
+        "why": "500 msgs/s that take 0.2 s each means about 100 messages are always being worked on, so you need about 100 concurrent workers."
+      },
+      {
+        "fact": "SQS: visibility timeout default 30 s (max 12 h), retention default 4 days (max 14), message ≤ 1 MiB",
+        "why": "The lease length decides when a slow worker causes a duplicate, and retention decides when an ignored backlog silently disappears."
+      },
+      {
+        "fact": "Drain time = backlog ÷ (capacity − arrival rate)",
+        "why": "Spare capacity, not total capacity, decides how fast you recover after an outage."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: do everything inline in the request",
+        "text": "<p>Checkout charges the card, writes the order, sends the email and calls the warehouse before replying. Simple, and every failure is visible to the user immediately.</p>",
+        "breaks": "Latency is the sum of all calls and availability is their product. On a 10× spike the email provider slows down, request threads fill up and checkout dies with it."
+      },
+      {
+        "title": "v1: an in-memory background queue",
+        "text": "<p>Push the email job onto an in-process list and let a background thread send it. The request returns in 50 ms.</p>",
+        "breaks": "Every deploy or crash loses whatever is in memory. With 200 jobs/s and a 30 s restart, about 6,000 receipts vanish, with no record they ever existed."
+      },
+      {
+        "title": "v2: a database table as the queue",
+        "text": "<p>Insert a row into a <code>jobs</code> table in the same transaction as the order. Workers claim rows with <code>SELECT … FOR UPDATE SKIP LOCKED</code>, so two workers never grab the same row. This is a legitimate design that job libraries use in production.</p>",
+        "breaks": "At roughly 1,000+ jobs/s, polling load, dead-row bloat and vacuum pressure hurt the primary database, and the queue now shares fate (and outages) with your most important datastore."
+      },
+      {
+        "title": "v3: a managed broker with leases and acks",
+        "text": "<p>Move jobs to SQS or RabbitMQ. Workers receive a message, which hides it for a visibility timeout, do the work and then delete (ack) it. A crashed worker's message reappears automatically.</p>",
+        "breaks": "A worker that crashes after sending the email but before the ack causes a second email. A malformed message fails forever and burns workers. Publishing after the DB commit occasionally loses events."
+      },
+      {
+        "title": "v4: idempotent consumers, backoff, DLQ and outbox",
+        "text": "<p>Consumers record the message ID with the side effect so a repeat is a no-op. Retries use exponential backoff with jitter. After 5 failed receives, the broker moves the message to a dead-letter queue (DLQ) with an alarm and an owner. The API writes events to an outbox table in its own transaction, and a relay publishes them.</p>",
+        "breaks": "A long outage still builds a backlog that takes longer to drain than the outage lasted, and one noisy customer can starve others. Fix that with age-of-oldest-message alarms, per-tenant queues or shuffle-sharding, and policies that drop or deprioritise stale work."
+      }
+    ],
+    "validate": "<p>Prove it with experiments, not diagrams:</p>\n<ul><li><strong>Kill a worker mid-message.</strong> The message must reappear after the visibility timeout and be completed by another worker, with exactly one side effect.</li>\n<li><strong>Replay the same message ID twice.</strong> The second run must be a no-op (one row, one email).</li>\n<li><strong>Inject a poison pill.</strong> It must land in the DLQ after N attempts while healthy messages keep flowing, and the DLQ alarm must fire.</li>\n<li><strong>Simulate a 10-minute consumer outage</strong> and graph <em>age of oldest message</em>. Compare the measured drain time with backlog ÷ (capacity − arrival).</li></ul>\n<p>What would break it: a visibility timeout shorter than real processing time (constant duplicates), a non-idempotent side effect like <code>balance = balance + 10</code>, a DLQ nobody watches, or retention shorter than your worst plausible outage.</p>"
+  },
+  "sections": [
+    {
+      "id": "why-async",
+      "heading": "From “must succeed now” to “must be recorded now”",
+      "body": "<p>When checkout calls the email service directly, it is making a promise it cannot keep: “I will finish only when every one of my dependencies finishes.” The user waits for the slowest call and fails if any call fails. That is <strong>temporal coupling</strong>: both sides must be up and fast at the same moment.</p>\n<p>A queue breaks that coupling. The API's job shrinks to <em>recording the intent durably</em>, a write that takes a few milliseconds and depends only on the broker. The worker's job is to make the intent true eventually. You get four things from this one change:</p>\n<ol><li><strong>Load leveling.</strong> A burst of 5,000 orders per second can be absorbed and drained by workers sized for 1,000/s. The queue is a shock absorber.</li>\n<li><strong>Failure isolation.</strong> If the email provider is down for 10 minutes, you get a backlog instead of 10 minutes of checkout errors.</li>\n<li><strong>Independent scaling.</strong> You add workers without touching the API, and vice versa.</li>\n<li><strong>Retries for free.</strong> A message that fails goes back on the queue; nobody writes retry loops inside request handlers.</li></ol>\n<p>The price is that the user no longer gets the final answer in the response. The usual pattern is to return <code>202 Accepted</code> with a job ID (“we have your request”), and then let the client poll <code>GET /jobs/{id}</code>, receive a webhook, or get a push notification (Topic 4.3). Design the UI for that: “Order placed, receipt on its way” is honest and fast.</p>\n<div class=\"callout tip\"><strong>Worked example: availability</strong><p>Checkout depends on payment (99.95%), inventory (99.9%) and email (99.5%) in series: 0.9995 × 0.999 × 0.995 ≈ 0.9935, or about <strong>57 hours</strong> of failure per year. Move email behind a queue whose broker is 99.99% available, and the chain becomes 0.9995 × 0.999 × 0.9999 ≈ 0.9984, about <strong>14 hours</strong>. The email provider is just as flaky as before; it simply no longer matters to the checkout button.</p></div>"
+    },
+    {
+      "id": "lifecycle",
+      "heading": "A message's life: lease, ack and the visibility timeout",
+      "body": "<p>The cleanest model to learn is Amazon SQS's, because every broker does a version of it. Follow one message:</p>\n<ol><li><strong>Send.</strong> The producer calls <code>SendMessage</code>. The call returns only after the broker has stored the message redundantly, so from now on it survives a broker machine dying.</li>\n<li><strong>Receive = lease.</strong> A worker calls <code>ReceiveMessage</code>. The broker does <em>not</em> delete the message. It hides it from other workers for the <strong>visibility timeout</strong> (default 30 s, maximum 12 hours). Think of it as a lease: “you have 30 seconds of exclusive ownership.”</li>\n<li><strong>Ack.</strong> When the work is done, the worker calls <code>DeleteMessage</code>. That is the acknowledgement. Only now is the message gone.</li>\n<li><strong>Or: lease expires.</strong> If the worker crashes, hangs or is just slow, no delete arrives. When the timeout ends the message becomes visible again and another worker gets it. Its <em>receive count</em> goes up by one.</li></ol>\n<p>RabbitMQ does the same thing with different words: a consumer receives a delivery on a channel, and if the channel or connection closes before it sends <code>basic.ack</code>, the broker requeues the message. Kafka (Topic 4.2) does it with offsets instead of per-message leases.</p>\n<p><strong>Why a lease and not “delete on receive”?</strong> Because the broker cannot see inside the worker. Delete-on-receive means a crash loses the job. The lease is the broker saying, “I will assume you died if I do not hear from you.” That one assumption is the source of every duplicate in this chapter: the broker cannot tell a dead worker from a slow one.</p>\n<div class=\"callout warn\"><strong>The visibility-timeout trap</strong><p>If processing sometimes takes 45 s and the timeout is 30 s, the message reappears while worker A is still working, and worker B starts the same job. You get duplicates on every slow message, and under load (when everything is slower) duplicates multiply and slow things further. Set the timeout to several times your p99 processing time. For long jobs, have the worker <em>heartbeat</em> by calling <code>ChangeMessageVisibility</code> every so often to extend its lease. For Lambda consumers, AWS recommends a queue visibility timeout of at least six times the function timeout.</p></div>\n<p>Two more states matter. If a message fails too many times, a <strong>redrive policy</strong> moves it to a dead-letter queue (next sections). And if nobody processes it before the <strong>retention period</strong> ends (default 4 days, up to 14), SQS deletes it without raising any error. That second path is how an unwatched backlog silently loses work.</p>",
+      "diagram": "message-lifecycle"
+    },
+    {
+      "id": "delivery-semantics",
+      "heading": "At-most-once, at-least-once and effectively-once",
+      "body": "<p>Every consumer has to decide <em>when to ack</em> relative to doing the work. There are only two choices, and each fails differently when the process crashes in between:</p>\n<ul><li><strong>At-most-once:</strong> ack first, then do the work. A crash after the ack loses the job. Each message is processed zero or one time. That is fine for metrics samples or “user is typing” signals, and terrible for payments.</li>\n<li><strong>At-least-once:</strong> do the work, then ack. A crash after the work but before the ack means the broker redelivers and the work runs again. Each message is processed one <em>or more</em> times. This is the default for almost every real system.</li></ul>\n<p><strong>Why is there no third box labelled “exactly-once delivery”?</strong> Picture the worker sending the email and then sending the ack. The ack travels over a network that can drop it. If the broker never sees it, the broker cannot know whether the email went out, and the worker may already be dead. This is a version of the <em>two generals problem</em>: no number of confirmation messages over an unreliable link lets both sides be certain. So the broker must pick: risk losing (at-most-once) or risk repeating (at-least-once).</p>\n<p>What you <em>can</em> get is <strong>effectively-once processing</strong>: at-least-once delivery plus an idempotent effect. <strong>Idempotent</strong> means doing it twice leaves the same result as doing it once. There are three common ways to get there:</p>\n<ol><li><strong>A dedupe table in the same transaction.</strong> Insert the message ID into <code>processed_messages</code> (with a unique key) in the same database transaction as the side effect. A repeat hits the unique constraint and becomes a no-op.</li>\n<li><strong>Naturally idempotent writes.</strong> <code>UPDATE orders SET status='paid' WHERE id=81</code> is safe to repeat; <code>UPDATE accounts SET balance = balance + 10</code> is not. Upserts keyed by a business ID are idempotent.</li>\n<li><strong>An idempotency key passed downstream.</strong> When the side effect is in someone else's system (charging a card), pass a stable key derived from the message, such as <code>order-81-charge</code>. Stripe stores the first response for a key and replays it on retries for at least 24 hours, and errors if the same key arrives with different parameters.</li></ol>\n<pre><code>def handle(msg):\n    with db.transaction():\n        inserted = db.execute(\n            \"INSERT INTO processed_messages(id) VALUES (%s) ON CONFLICT DO NOTHING\",\n            [msg.id]).rowcount\n        if inserted == 0:\n            return                    # already done: just ack\n        db.execute(\"INSERT INTO receipts(order_id) VALUES (%s)\", [msg.order_id])\n    email.send(msg.order_id, idempotency_key=msg.id)   # provider dedupes too\n    queue.delete(msg)                 # ack only after the work</code></pre>\n<p>Notice the email call sits <em>outside</em> the database transaction: you cannot roll back an email. That is why the provider also gets the key. If the provider has no idempotency support, you must accept a small chance of a duplicate email, or record a “sending” state first and reconcile. Be honest about which effects you can make exactly-once and which you can only make rare.</p>",
+      "diagram": "crash-redelivery"
+    },
+    {
+      "id": "retries-dlq",
+      "heading": "Retries, poison pills and dead-letter queues",
+      "body": "<p>Failures come in two kinds, and treating them the same is a classic mistake:</p>\n<ul><li><strong>Transient</strong>: a timeout, a 503 from the email provider, a database failover. Trying again later will probably work.</li>\n<li><strong>Permanent</strong>: malformed JSON, an order ID that does not exist, a bug in your handler for one input. Trying again will fail forever. Such a message is called a <strong>poison pill</strong>.</li></ul>\n<p>For transient errors, retry with <strong>exponential backoff and jitter</strong>: wait about 1 s, then 2 s, 4 s, 8 s, each multiplied by a random factor. Backoff gives the sick downstream room to recover. Jitter stops a thousand workers from retrying in lockstep and knocking it over again (a <em>retry storm</em>). In SQS you can set a per-message delay or simply change the visibility timeout on failure; in RabbitMQ you typically route to a delay queue with a TTL.</p>\n<p>For poison pills you need a way out. A <strong>dead-letter queue (DLQ)</strong> is a separate queue where messages go after too many failed attempts, so they stop consuming workers and stop delaying everything behind them. In SQS you attach a <em>redrive policy</em> with <code>maxReceiveCount</code> (say 5): on the sixth receive, the broker moves the message to the DLQ. RabbitMQ has <em>dead-letter exchanges</em>, which receive messages that are rejected, expire or overflow a queue's length limit.</p>\n<div class=\"callout note\"><strong>Kafka has no built-in DLQ</strong><p>Brokers like SQS and RabbitMQ dead-letter natively. Kafka does not: it is a log, and the broker does not track per-message failures. In Kafka a DLQ is a pattern your consumer implements by publishing the bad record to another topic (Uber's retry-topic ladder is the well-known version). Kafka Connect offers a DLQ setting, but only for sink connectors. Topic 4.2 covers this.</p></div>\n<p>A DLQ is not a trash can. It needs three things or it becomes a black hole where customer orders quietly die:</p>\n<ol><li><strong>An alarm</strong> on DLQ depth greater than zero (or than a small baseline), routed to the team that owns the consumer.</li>\n<li><strong>Enough context</strong> in or next to the message: the error, the stack trace, the attempt count and timestamps.</li>\n<li><strong>A redrive tool</strong> to move messages back to the source queue after the bug is fixed. SQS has a built-in redrive; for others you write a small script. Redriving only works if consumers are idempotent, because some of those messages may have partly succeeded.</li></ol>\n<p>Choosing <code>maxReceiveCount</code> is a trade. Too low (1–2) and a brief outage of a dependency dumps healthy messages into the DLQ. Too high (50) and a poison pill burns 50 worker-attempts and, on a FIFO queue, blocks its group for a long time. Something between 3 and 10, combined with backoff, is a common starting point.</p>"
+    },
+    {
+      "id": "backpressure",
+      "heading": "Backpressure, backlogs and the age of the oldest message",
+      "body": "<p>A queue absorbs bursts, but it cannot create capacity. If messages arrive faster than workers finish them for long enough, the backlog grows without limit. This is where <strong>Little's law</strong> earns its place: the number of items in a system equals the arrival rate times the average time each spends there.</p>\n<div class=\"callout tip\"><strong>Worked example: sizing workers</strong><p>Receipts arrive at 500/s at peak, and each takes 200 ms to render and send. Little's law says 500 × 0.2 = <strong>100</strong> messages are in progress at any moment, so you need at least 100 concurrent workers (threads or processes). Plan for about 1.5×, so 150, to leave headroom for retries and slow periods. With 10 machines, that is 15 concurrent handlers each.</p></div>\n<div class=\"callout tip\"><strong>Worked example: an outage and its drain time</strong><p>Orders arrive at 1,000/s. The email provider is down for 10 minutes, so 1,000 × 600 = <strong>600,000</strong> messages pile up. When it recovers, your workers can do 1,200/s, but new messages are still arriving at 1,000/s. Only the spare 200/s drains the backlog: 600,000 ÷ 200 = 3,000 s = <strong>50 minutes</strong> of catch-up after a 10-minute outage. During that time, a new receipt waits behind up to 600,000 others, so customers get receipts nearly an hour late. To drain in 10 minutes you would need 1,000 + 600,000/600 = 2,000/s of capacity.</p></div>\n<p>That example is why AWS writes about <em>insurmountable backlogs</em>: a queue can make an outage <em>longer</em>, because after the cause is fixed, the system spends an hour doing stale work in order. The fixes are policy decisions, not broker settings:</p>\n<ul><li><strong>Watch the age of the oldest message, not just the depth.</strong> Depth of 50,000 might be fine at 10,000/s and a disaster at 10/s. Age (SQS's <code>ApproximateAgeOfOldestMessage</code>) tells you directly how late your work is.</li>\n<li><strong>Drop or deprioritise stale work.</strong> A “your driver is 2 minutes away” push from an hour ago is worse than useless. Give such messages a deadline and skip them, or process newest first.</li>\n<li><strong>Isolate tenants.</strong> One customer importing 10 million rows should not delay everyone else's receipts. Use separate queues per tenant class, or <em>shuffle-sharding</em> (each tenant maps to a small random subset of queues, so two tenants rarely share all of them).</li>\n<li><strong>Push back on producers.</strong> If the backlog keeps growing, rate-limit or reject at the front door (HTTP 429) rather than accept work you cannot finish in time.</li></ul>\n<p>Brokers also have their own limits, and they are not “the queue grows until the server crashes”:</p>\n<ul><li><strong>RabbitMQ</strong> keeps messages in memory and on disk. When memory use crosses its high-watermark, or free disk falls below its limit, it raises an alarm and <em>blocks publishing connections</em> (flow control) until consumers catch up. Producers see their publishes stall; your API must handle that with timeouts.</li>\n<li><strong>SQS</strong> has no practical limit on stored messages, but a standard queue allows about 120,000 <em>in-flight</em> (received, not yet deleted) messages, and messages older than the retention period are deleted. The real failure mode is not an out-of-memory crash; it is silent expiry and very late work.</li></ul>"
+    },
+    {
+      "id": "ordering-fanout",
+      "heading": "Work queues vs pub/sub, and ordering per key",
+      "body": "<p>There are two shapes of messaging, and mixing them up causes bugs:</p>\n<ul><li><strong>Point-to-point (a work queue).</strong> Each message is handled by <em>one</em> of many workers. Workers are <em>competing consumers</em>: adding a worker adds throughput. “Send receipt for order 81” should be sent once, by whichever worker is free.</li>\n<li><strong>Publish/subscribe (pub/sub).</strong> Each message is delivered to <em>every</em> subscriber. “Order 81 placed” should reach email, analytics and fraud, each of which acts independently.</li></ul>\n<p>Real systems combine them. On AWS, the common shape is an SNS topic (pub/sub) that fans out to one SQS queue per subscribing service, and each service runs competing workers on its own queue. In RabbitMQ, a producer publishes to an <em>exchange</em>, and bindings copy the message into each bound queue. Either way, each service gets its own buffer, retries and DLQ, so a slow fraud service never delays emails.</p>\n<p><strong>Ordering</strong> is the next trap. A standard SQS queue is best-effort ordered and may deliver a message more than once, and any retry naturally reorders work (message 5 fails, 6 and 7 succeed, 5 succeeds on retry). If you need order, ask: <em>order relative to what?</em> You almost never need global order; you need the events <em>for one order</em> or <em>for one account</em> applied in sequence.</p>\n<p>That is exactly what SQS FIFO queues offer. Each message carries a <strong>message group ID</strong> (say, the order ID). Messages within a group are delivered in order, one at a time; different groups proceed in parallel. FIFO queues also dedupe a repeated send with the same deduplication ID within a 5-minute window. The cost is throughput: FIFO queues support about 300 messages per second per API action without batching (more with batching or high-throughput mode), and a poison pill blocks its whole group until it is dead-lettered.</p>\n<div class=\"callout note\"><strong>Strict global order kills parallelism</strong><p>If everything must be processed in one sequence, only one message can be in progress at a time, so throughput is 1 ÷ processing time. At 50 ms per message, that is 20 per second, forever. Ordering per key lets 10,000 keys proceed in parallel. The same idea reappears in Kafka as “order within a partition.”</p></div>"
+    },
+    {
+      "id": "outbox",
+      "heading": "The dual-write problem and the transactional outbox",
+      "body": "<p>Here is a bug that passes every code review. The order service does:</p>\n<pre><code>db.commit(order)          # 1\nbroker.publish(order_placed)   # 2</code></pre>\n<p>If the process crashes, is deployed or loses the network between line 1 and line 2, the order exists but no event was ever published. No email, no warehouse pick, and no error anywhere. Swap the lines and it fails the other way: the event goes out, then the database commit fails, and downstream services act on an order that does not exist (a <em>phantom event</em>). This is the <strong>dual-write problem</strong>: two systems cannot be updated atomically without a distributed transaction, and you do not want two-phase commit across your database and broker.</p>\n<p>The <strong>transactional outbox</strong> fixes it by writing to only <em>one</em> system in the request. The service inserts the order row <em>and</em> an <code>outbox</code> row describing the event in the <strong>same local database transaction</strong>. Either both exist or neither does. Then a separate <strong>relay</strong> reads outbox rows and publishes them:</p>\n<ul><li><strong>Polling relay:</strong> a loop selects unpublished outbox rows (<code>… FOR UPDATE SKIP LOCKED</code>), publishes them and marks them sent. Simple; adds polling load and a little latency.</li>\n<li><strong>Change data capture (CDC):</strong> a tool like Debezium tails the database's write-ahead log (WAL, the append-only file every committed change is written to) and publishes each new outbox row. No polling, low latency, more moving parts. Topic 4.2 draws this pipeline.</li></ul>\n<p>The relay itself is at-least-once: it can publish a row and crash before marking it sent, so it publishes it again on restart. That is fine, because your consumers are idempotent and each outbox row carries a unique event ID. The outbox does not remove the need for dedupe; it removes the possibility of <em>losing</em> or <em>inventing</em> events.</p>\n<div class=\"callout tip\"><strong>The database as the queue (a fine v0)</strong><p>For modest load, you do not need a broker at all. A <code>jobs</code> table, written in the same transaction as your business data, and workers that claim rows with <code>SELECT … FOR UPDATE SKIP LOCKED LIMIT 10</code> give you atomic enqueue, leases (via the row lock or a <code>locked_until</code> column) and retries. Libraries such as Oban (Elixir), River (Go) and good_job (Ruby) work this way. Move to a dedicated broker when job volume (roughly thousands per second), polling load or table bloat starts to hurt the primary database.</p></div>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "message-lifecycle",
+      "type": "lifecycle",
+      "title": "A queue message's life: lease, ack, retry, dead-letter",
+      "caption": "Receiving a message only leases it. Follow the dashed exit: any crash, timeout or nack sends it back to Visible until the receive count passes the limit, and then it goes to the DLQ. Note the quiet Expired path that an ignored backlog takes."
+    },
+    {
+      "id": "crash-redelivery",
+      "type": "sequence",
+      "title": "Crash after the side effect: why at-least-once needs a dedupe check",
+      "caption": "Worker A does the work but dies before deleting the message, so the queue redelivers it to Worker B. The unique key on message_id turns the duplicate into a cheap no-op."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Stripe idempotency keys",
+      "scenario": "Clients retry payment API calls after timeouts, and a naive retry could charge a customer twice.",
+      "how": "<p>The client sends an <code>Idempotency-Key</code> header (Stripe recommends a v4 UUID, up to 255 characters). Stripe saves the result of the first request with that key and returns the same result for retries, keeping keys for at least 24 hours, and rejects a reuse with different parameters. The trade-off is server-side storage per key and a time window after which a retry is treated as new. Queue consumers that call Stripe pass a key derived from the message ID, so a redelivered message never double-charges. See <a href='https://docs.stripe.com/api/idempotent_requests'>Stripe's docs</a>.</p>"
+    },
+    {
+      "name": "Amazon's insurmountable backlogs",
+      "scenario": "AWS services that buffer work in queues found that after an outage, draining the backlog in order could take far longer than the outage, with all the work stale by the time it ran.",
+      "how": "<p>The Builders' Library describes the fixes: alarm on age rather than depth, give each work item a time-to-live, process newest first or drop stale work when backlogged, shuffle-shard tenants across queues so one noisy customer cannot fill everyone's queue, and spill surges into separate queues. They accept some dropped or delayed low-value work to keep recovery fast for everyone.</p>"
+    },
+    {
+      "name": "Postgres-backed job queues",
+      "scenario": "Many teams need reliable background jobs but do not want to run a separate broker on day one.",
+      "how": "<p>Libraries like Oban, River and good_job store jobs in a Postgres table and claim them with <code>FOR UPDATE SKIP LOCKED</code>. Enqueueing in the same transaction as the business write gives the outbox guarantee for free. The trade-off is that the queue shares capacity and failure with the primary database, so very high job rates eventually move to a dedicated broker.</p>"
+    },
+    {
+      "name": "E-commerce order fan-out",
+      "scenario": "A typical online store must email the buyer, reserve stock, update analytics and run fraud checks after each order, and each of those systems has its own speed and failure modes.",
+      "how": "<p>The order service publishes one “order placed” event to a pub/sub topic (for example SNS) that fans out to one queue per downstream service (for example SQS). Each service runs competing workers with its own retries and DLQ. A fraud-service outage builds a backlog in the fraud queue only; emails keep flowing. The trade-off is more queues to monitor and eventual consistency between services.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Picking a queue for background work",
+    "headers": [
+      "Option",
+      "Great for",
+      "Hurts when",
+      "Example"
+    ],
+    "rows": [
+      [
+        "Postgres table + SKIP LOCKED",
+        "Modest load, atomic enqueue with business data, no new infrastructure",
+        "Thousands of jobs/s; bloat and polling load hit the primary DB",
+        "Oban, River, good_job"
+      ],
+      [
+        "Amazon SQS",
+        "Managed, near-unlimited depth, built-in DLQ and redrive",
+        "Need strict order at high rate (FIFO limits), replay, or very low latency",
+        "Receipt emails, image thumbnails"
+      ],
+      [
+        "RabbitMQ",
+        "Flexible routing (exchanges, bindings), low latency, priorities, dead-letter exchanges",
+        "Huge backlogs (memory alarms block publishers), replay after ack",
+        "Task routing per region or type"
+      ],
+      [
+        "Kafka (Topic 4.2)",
+        "Many independent consumers, replay, very high throughput",
+        "Per-message retries, delays and DLQs must be built by you",
+        "Event streams, CDC"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "SQS visibility timeout",
+      "value": "30 s default, 12 h max",
+      "note": "set to several × p99 processing time; heartbeat for long jobs"
+    },
+    {
+      "label": "SQS retention",
+      "value": "4 days default, 14 days max",
+      "note": "older messages are deleted without error"
+    },
+    {
+      "label": "SQS standard in-flight limit",
+      "value": "≈ 120,000 messages",
+      "note": "received but not yet deleted"
+    },
+    {
+      "label": "SQS max message size",
+      "value": "1 MiB",
+      "note": "store big payloads in S3 and send a pointer"
+    },
+    {
+      "label": "Stripe idempotency key",
+      "value": "≥ 24 h retention, ≤ 255 chars",
+      "note": "same key + different params is an error"
+    },
+    {
+      "label": "Backlog drain time",
+      "value": "backlog ÷ (capacity − arrival)",
+      "note": "600,000 ÷ 200/s = 50 min"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Visibility timeout shorter than processing time",
+      "fix": "Every slow message is processed twice, and load makes it worse. Set the timeout to several times p99 and extend it with ChangeMessageVisibility heartbeats."
+    },
+    {
+      "mistake": "Non-idempotent consumers (balance += amount, send email blindly)",
+      "fix": "Record the message ID with the side effect in one transaction, use upserts or absolute writes, and pass idempotency keys to external APIs."
+    },
+    {
+      "mistake": "A DLQ with no alarm and no owner",
+      "fix": "Alarm on DLQ depth, keep error context with each message, and have a tested redrive procedure."
+    },
+    {
+      "mistake": "Alerting on queue depth only",
+      "fix": "Depth means nothing without rate. Alarm on age of oldest message against a business deadline (say, receipts within 5 minutes)."
+    },
+    {
+      "mistake": "db.commit() then broker.publish()",
+      "fix": "Use a transactional outbox (or enqueue in the same DB transaction) so events cannot be lost or invented."
+    }
+  ],
+  "interview": "<p>When a design has a slow or flaky step (email, notifications, video processing, third-party calls), say: “I'll put that behind a queue so the API only records intent and returns 202.” Then show you know the costs: delivery is at-least-once, so consumers dedupe by message ID; failures retry with backoff and land in a DLQ after N attempts; the queue is sized with Little's law and alarmed on age of oldest message; and events are published through an outbox to avoid dual writes. Mentioning that you would order per key (FIFO group ID) rather than globally is a strong signal.</p>",
+  "quiz": [
+    {
+      "q": "Why can no message broker guarantee exactly-once delivery to a consumer that sends emails?",
+      "a": "<p>Because the acknowledgement travels over an unreliable network after the email has been sent. If the worker sends the email and then crashes, or its ack is lost, the broker cannot know whether the work happened. It must either assume it did (and risk losing it: at-most-once) or redeliver (and risk a duplicate: at-least-once). Practical systems choose at-least-once and make the effect idempotent, for example by passing an idempotency key to the email provider, which gives effectively-once results.</p>"
+    },
+    {
+      "q": "Your SQS consumer's p99 processing time is 40 s and the visibility timeout is the default. What do you observe, and how do you fix it?",
+      "a": "<p>The default is 30 s, so roughly the slowest few percent of messages become visible again while still being processed, and a second worker starts them. You see duplicate side effects (if not idempotent), higher load, and receive counts climbing, possibly pushing healthy messages into the DLQ. Fix: raise the visibility timeout to several times p99 (say 3–5 minutes), and for variable-length jobs have the worker call <code>ChangeMessageVisibility</code> periodically to extend its lease. Keep the consumer idempotent anyway, because crashes still cause redelivery.</p>"
+    },
+    {
+      "q": "Orders arrive at 2,000/s, workers can process 2,500/s, and the consumer was down for 15 minutes. How big is the backlog, and how long does it take to drain?",
+      "a": "<p>Backlog = 2,000 × 900 s = 1,800,000 messages. While draining, new messages still arrive at 2,000/s, so only the spare 500/s reduces the backlog: 1,800,000 ÷ 500 = 3,600 s = <strong>60 minutes</strong>. A 15-minute outage costs an hour of late work. To drain in 15 minutes you would need 2,000 + 1,800,000/900 = 4,000/s of capacity, or a policy to drop or deprioritise stale messages.</p>"
+    },
+    {
+      "q": "A teammate writes db.commit(order); kafka.send(event). What can go wrong, and what would you change?",
+      "a": "<p>If the process dies between the two calls, the order is committed but the event is never published, so downstream services never hear about it, and nothing reports an error. Reversing the order risks publishing events for orders whose commit then fails. Change it to a transactional outbox: insert the order and an outbox row in the same transaction, and have a relay (a poller or CDC such as Debezium) publish outbox rows. The relay may publish a row twice after a crash, so consumers must still dedupe by event ID.</p>"
+    },
+    {
+      "q": "When should a failed message go straight to the DLQ instead of being retried with backoff?",
+      "a": "<p>When the failure is permanent: the payload is malformed, a referenced entity does not exist, or validation fails, so retrying cannot succeed. Retrying such poison pills wastes worker time and, on FIFO queues, blocks every later message in the same group. Transient failures (timeouts, 503s, throttling) should be retried with exponential backoff and jitter. Classify errors in the consumer, and send permanent ones to the DLQ immediately with the error details attached.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a leased work queue with retries, a DLQ and an outbox in SQLite",
+    "lang": "Python (or Go / Node) + SQLite",
+    "goal": "<p>You will build a tiny but honest message queue on top of SQLite, with leases, acks, receive counts, a DLQ and an outbox relay, and then break it on purpose. By the end you will have seen duplicates happen, fixed them with idempotency, and measured a backlog drain.</p>",
+    "steps": [
+      "Create tables: <code>messages(id TEXT PRIMARY KEY, body TEXT, visible_at REAL, receive_count INT, created_at REAL)</code>, <code>dlq</code> with the same columns plus <code>error</code>, and <code>processed(id TEXT PRIMARY KEY)</code>.",
+      "Write <code>send(body)</code> (UUID id, <code>visible_at = now</code>) and <code>receive(lease_s=5)</code>, which in one transaction picks the oldest row with <code>visible_at &lt;= now</code>, sets <code>visible_at = now + lease_s</code>, increments <code>receive_count</code> and returns it. Write <code>ack(id)</code> as a delete.",
+      "In <code>receive</code>, if <code>receive_count</code> exceeds 3, move the row to <code>dlq</code> instead of returning it. Add <code>nack(id, delay)</code> that sets <code>visible_at = now + delay</code>, and use delays of 1, 2, 4 s with ±50% random jitter.",
+      "Write a worker that appends a line to <code>emails.log</code> per message. Run three workers, send 1,000 messages, and kill one worker with <code>kill -9</code> mid-run. Count lines in <code>emails.log</code>: you should see some duplicates.",
+      "Make the worker idempotent: insert the message ID into <code>processed</code> in the same transaction as recording the email (store sent emails in a table rather than a file). Rerun the kill test and confirm exactly 1,000 emails.",
+      "Add a poison pill (a body that makes the handler raise). Confirm it reaches the DLQ after 3 receives while all other messages complete, and write a <code>redrive()</code> that moves DLQ rows back.",
+      "Add an <code>orders</code> table and an <code>outbox</code> table. Write <code>place_order()</code> that inserts both in one transaction, and a relay loop that copies unsent outbox rows into <code>messages</code> and marks them sent. Kill the relay between copy and mark, restart it, and confirm the duplicate is absorbed by the idempotent worker.",
+      "Measure: produce 200 msgs/s, stop workers for 60 s, then restart them at a measured capacity. Log the age of the oldest message every second and compare the drain time with backlog ÷ (capacity − arrival)."
+    ],
+    "checks": [
+      "After killing a worker mid-run, exactly 1,000 emails are recorded once idempotency is added (and more than 1,000 before).",
+      "The poison pill ends up in the DLQ after 3 attempts and does not stop other messages from completing.",
+      "Killing the outbox relay never loses an order event, and duplicates it creates cause no extra side effects.",
+      "Your measured drain time is within about 20% of the Little's law prediction."
+    ]
+  },
+  "keyTakeaways": [
+    "A queue changes the API's promise from “done now” to “recorded now”, which removes slow and flaky work from user latency and availability.",
+    "Receiving a message is a lease; because the broker cannot tell dead from slow, delivery is at-least-once and every consumer must be idempotent.",
+    "Retry transient failures with backoff and jitter, send poison pills to a DLQ, and give the DLQ an alarm, an owner and a redrive path.",
+    "Size workers with Little's law and alarm on age of oldest message; drain time depends on spare capacity, so outages can leave insurmountable backlogs.",
+    "Never dual-write: put the event in an outbox in the same transaction as the data, and let a relay publish it."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "Synchronous and Asynchronous Communication between Microservices",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=ewUw0sUxHI4",
+        "note": "When to go async and what it costs you, from first principles."
+      },
+      {
+        "title": "Build a robust Payments service using Idempotency Keys",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=m6DtqSb1BDM",
+        "note": "How idempotency keys turn retries into safe no-ops."
+      },
+      {
+        "title": "What is a Message Queue and When should you use Messaging Queue Systems Like RabbitMQ and Kafka",
+        "channel": "Hussein Nasser",
+        "url": "https://www.youtube.com/watch?v=W4_aGb_MOls",
+        "note": "Clear tour of queues vs logs and when each fits."
+      },
+      {
+        "title": "What is a MESSAGE QUEUE and Where is it used?",
+        "channel": "Gaurav Sen",
+        "url": "https://www.youtube.com/watch?v=oUJbuFMyBDk",
+        "note": "Beginner-friendly intuition for why queues exist."
+      }
+    ],
+    "read": [
+      {
+        "title": "Avoiding insurmountable queue backlogs",
+        "source": "Amazon Builders' Library",
+        "url": "https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/",
+        "note": "Why queues can lengthen outages, and the fixes AWS uses."
+      },
+      {
+        "title": "Amazon SQS visibility timeout",
+        "source": "AWS docs",
+        "url": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+        "note": "The lease model in detail, including extending it."
+      },
+      {
+        "title": "Pattern: Transactional outbox",
+        "source": "microservices.io",
+        "url": "https://microservices.io/patterns/data/transactional-outbox.html",
+        "note": "The canonical write-up of the outbox pattern."
+      },
+      {
+        "title": "Implementing Stripe-like Idempotency Keys in Postgres",
+        "source": "brandur.org",
+        "url": "https://brandur.org/idempotency-keys",
+        "note": "A complete, production-grade idempotency design in SQL."
+      }
+    ]
+  }
+}

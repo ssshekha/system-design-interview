@@ -1,0 +1,151 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Zombie leader vs fencing token",
+  "output": "fencing-token.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "w1",
+   "type": "backend",
+   "label": "Worker 1",
+   "sublabel": "GC pause",
+   "explanation": "Holds the lease, then freezes for 20 s (a stop-the-world garbage collection, a VM migration or a slow disk). When it wakes it has no idea time passed and still believes it is leader."
+  },
+  {
+   "id": "lock",
+   "type": "security",
+   "label": "Lock service",
+   "sublabel": "etcd / ZooKeeper",
+   "explanation": "Consensus-backed, so it never grants the same lease to two holders at once. Each grant comes with a number that only ever increases: the fencing token (etcd revision, ZooKeeper zxid, Chubby sequencer)."
+  },
+  {
+   "id": "w2",
+   "type": "backend",
+   "label": "Worker 2",
+   "sublabel": "new leader"
+  },
+  {
+   "id": "store",
+   "type": "database",
+   "label": "Storage",
+   "sublabel": "checks tokens",
+   "explanation": "The crucial part: the resource itself remembers the highest token it has seen and rejects any write with a smaller one. Without this check, the lease alone cannot stop a zombie."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 250,
+   "label": "Worker 1 leads"
+  },
+  {
+   "from": 260,
+   "to": 380,
+   "label": "Pause; lease expires; Worker 2 leads"
+  },
+  {
+   "from": 390,
+   "to": 470,
+   "label": "Zombie wakes"
+  }
+ ],
+ "messages": [
+  {
+   "id": "acq1",
+   "from": "w1",
+   "to": "lock",
+   "y": 170,
+   "label": "acquire lease (10 s)"
+  },
+  {
+   "id": "tok1",
+   "from": "lock",
+   "to": "w1",
+   "y": 198,
+   "label": "granted, token 33",
+   "variant": "return"
+  },
+  {
+   "id": "wr1",
+   "from": "w1",
+   "to": "store",
+   "y": 228,
+   "label": "write (token 33)",
+   "note": "ok, highest = 33"
+  },
+  {
+   "id": "acq2",
+   "from": "w2",
+   "to": "lock",
+   "y": 285,
+   "label": "acquire lease",
+   "note": "Worker 1 frozen; lease expired"
+  },
+  {
+   "id": "tok2",
+   "from": "lock",
+   "to": "w2",
+   "y": 335,
+   "label": "granted, token 34",
+   "variant": "return"
+  },
+  {
+   "id": "wr2",
+   "from": "w2",
+   "to": "store",
+   "y": 362,
+   "label": "write (token 34)",
+   "variant": "emphasis"
+  },
+  {
+   "id": "wr3",
+   "from": "w1",
+   "to": "store",
+   "y": 410,
+   "label": "late write (token 33)",
+   "variant": "security"
+  },
+  {
+   "id": "no",
+   "from": "store",
+   "to": "w1",
+   "y": 445,
+   "label": "rejected: 33 < 34",
+   "variant": "return"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "store",
+   "from": 228,
+   "to": 450,
+   "type": "database"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Leases expire, zombies do not know",
+   "items": [
+    "Pauses of seconds are normal; a lease check before writing is not enough"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Fence at the resource",
+   "items": [
+    "Storage rejects stale tokens. Inside Raft, the term plays this role"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,21 @@
+{
+ "n": 1,
+ "slug": "foundations",
+ "badge": "Stage 1 · Foundations",
+ "title": "Introduction to System Design",
+ "question": "Why does a single server stop being enough, how do we reason about what to build instead, and how do we prove the result is good?",
+ "summary": "The vocabulary, method and yardstick for the rest of the course: what systems are made of, how to design one from numbers, and how to prove it works.",
+ "overview": "<p>Every large system started as one program on one machine. This stage explains what happens when that machine is no longer enough, and gives you three tools you will use in every later stage.</p>\n<p><strong>1.1 What is system design?</strong> gives you the <em>vocabulary</em>: the four primitives (compute, state, communication, the edge), the split between stateless and stateful components, vertical vs horizontal scaling, single points of failure, and why every network hop has a cost. <strong>1.2 How to approach System Design?</strong> gives you the <em>method</em>: clarify requirements, turn them into numbers with back-of-the-envelope estimates, sketch a naive day-0 design, break it under load and failure, and deep-dive only the real bottleneck. <strong>1.3 How to understand that you have built a good system?</strong> gives you the <em>yardstick</em>: SLIs, SLOs and error budgets, percentiles instead of averages, availability math, and observability.</p>\n<p>The three topics form a loop. The vocabulary names the parts, the method chooses and stresses them, and the yardstick tells you whether the result is good enough or needs another round. After this stage you can size a system on paper, explain why each component exists, and define what \"working\" means in numbers.</p>",
+ "diagram": {
+  "id": "stage-map",
+  "type": "architecture",
+  "title": "How Stage 1 fits together",
+  "caption": "Vocabulary feeds the method, the method produces targets to verify, and a missed target sends you back to redesign. The bottlenecks the method uncovers are the subjects of the next stages."
+ },
+ "topics": [
+  "1.1",
+  "1.2",
+  "1.3"
+ ],
+ "bridge": "<p>Every walkthrough in this stage ended at the same place: app servers can be cloned, but the <strong>database</strong> cannot. It holds the state, it is usually the first bottleneck your estimates flag, and it is often the single point of failure your availability math exposes. Stage 2 opens that box: how relational databases store and protect data, what isolation levels promise, and how to scale with replicas, partitioning and non-relational stores when one machine is not enough.</p>"
+}

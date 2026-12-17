@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Real-time push: stateful gateways, stateless services, a backplane",
+    "output": "push-architecture.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "alice", "type": "frontend", "label": "Alice's app", "sublabel": "sender, on gateway 1",
+      "explanation": "Sends a chat message with a normal HTTPS POST (or over her socket). Sending does not need to know where the recipients are connected." },
+    { "id": "bob", "type": "frontend", "label": "Bob's app", "sublabel": "WebSocket to gateway 2",
+      "explanation": "Holds one long-lived WebSocket. It remembers the last sequence number it rendered per channel so it can ask for the gap after a reconnect." },
+    { "id": "lb", "type": "cloud", "label": "Edge LB", "sublabel": "long idle timeout",
+      "explanation": "Must allow connections that stay open for hours (idle timeouts above the heartbeat interval) and spread new connections across gateways." },
+    { "id": "gw1", "type": "backend", "label": "Gateway 1", "sublabel": "~100K sockets",
+      "explanation": "Stateful: holds sockets plus a map user -> subscribed channels. It subscribes on the backplane only to channels its own users care about." },
+    { "id": "gw2", "type": "backend", "label": "Gateway 2", "sublabel": "~100K sockets",
+      "explanation": "Same as gateway 1 but for other users. Each socket gets a bounded send buffer, so one slow phone cannot eat the server's memory." },
+    { "id": "api", "type": "backend", "label": "Chat API", "sublabel": "stateless",
+      "explanation": "Validates and authorises the message, persists it first (getting a per-channel sequence number), then publishes it. It holds no sockets, so it scales like any web tier." },
+    { "id": "store", "type": "database", "label": "Message store", "sublabel": "seq per channel",
+      "explanation": "Source of truth. Because every message has channel_id + seq, a client that missed messages can fetch everything after its last seq." },
+    { "id": "bus", "type": "messagebus", "label": "Pub/sub backplane", "sublabel": "Redis / NATS / channel servers",
+      "explanation": "Routes 'event for channel X' to every gateway that has a subscriber to X. Redis Pub/Sub is at-most-once: a gateway that is disconnected at that moment simply misses it, which is why the store exists." },
+    { "id": "presence", "type": "backend", "label": "Presence", "sublabel": "online / last seen",
+      "explanation": "Gateways report connects, disconnects and heartbeats here. It answers 'who is online' with a TTL so crashed gateways do not leave ghosts." }
+  ],
+  "connections": [
+    { "id": "a-api", "from": "alice", "to": "api", "label": "POST message", "variant": "emphasis" },
+    { "id": "api-store", "from": "api", "to": "store", "label": "persist, get seq" },
+    { "id": "api-bus", "from": "api", "to": "bus", "label": "publish channel", "variant": "emphasis" },
+    { "id": "bus-gw1", "from": "bus", "to": "gw1", "label": "subscribed", "variant": "dashed" },
+    { "id": "bus-gw2", "from": "bus", "to": "gw2", "label": "subscribed", "variant": "emphasis" },
+    { "id": "gw2-lb", "from": "gw2", "to": "lb", "label": "frame" },
+    { "id": "lb-bob", "from": "lb", "to": "bob", "label": "push", "variant": "emphasis" },
+    { "id": "gw1-pres", "from": "gw1", "to": "presence", "label": "heartbeats", "variant": "dashed" },
+    { "id": "gw2-pres", "from": "gw2", "to": "presence", "label": "heartbeats", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Persist, then push", "items": ["Store assigns seq before publish", "Push is a fast hint; the store is the truth"] },
+    { "dot": "amber", "title": "What is stateful", "items": ["Only gateways hold sockets", "Deploys must drain them with jittered reconnects"] }
+  ]
+}

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 5: Resiliency · System Design from First Principles</title>
+<meta name="description" content="Route around dead nodes, contain slow ones, never lose data, and replace a failed leader automatically without ever having two.">
+<meta property="og:title" content="Stage 5: Resiliency">
+<meta property="og:description" content="Route around dead nodes, contain slow ones, never lose data, and replace a failed leader automatically without ever having two.">
+<meta name="theme-color" content="#4338ca">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234338ca'/%3E%3Ctext x='32' y='42' font-size='28' text-anchor='middle' fill='white' font-family='system-ui' font-weight='700'%3ESD%3C/text%3E%3C/svg%3E">
+<script>(function(){try{var t=localStorage.getItem('sdfp-theme');if(!t)t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}})()</script>
+<link rel="stylesheet" href="../../assets/site.css">
+</head>
+<body class="" data-rel="../../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <button class="icon-btn menu-btn" id="menuBtn" aria-label="Toggle course contents" aria-controls="sidebar">☰</button>
+  <a class="brand" href="../../index.html"><span class="brand-mark">SD</span><span class="brand-text">System Design from First Principles</span></a>
+  <div class="search" role="search">
+    <input id="searchInput" type="search" placeholder="Search topics…  ( / )" autocomplete="off" aria-label="Search the course">
+    <div id="searchResults" class="search-results" hidden></div>
+  </div>
+  <button class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+</header>
+<div class="shell with-sidebar">
+  <nav class="sidebar" id="sidebar" aria-label="Course contents">
+  <div class="sidebar-head"><a href="../../index.html" class="sidebar-home">Course home</a><span class="sidebar-progress" data-progress-total="35"></span></div>
+  <a class="side-link" href="../../method.html">The first-principles method</a>
+  <details class="side-stage">
+    <summary><span class="side-num">1</span><span>Introduction to System Design</span></summary>
+    <a class="side-link stage-link" href="../../stages/01-foundations/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="1.1" href="../../stages/01-foundations/1-1-what-is-system-design.html"><span class="side-id">1.1</span>What is system design?</a>
+    <a class="side-link topic-link" data-topic="1.2" href="../../stages/01-foundations/1-2-how-to-approach-system-design.html"><span class="side-id">1.2</span>How to approach System Design?</a>
+    <a class="side-link topic-link" data-topic="1.3" href="../../stages/01-foundations/1-3-how-to-know-you-built-a-good-system.html"><span class="side-id">1.3</span>How to understand that you have built a good system?</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">2</span><span>Databases</span></summary>
+    <a class="side-link stage-link" href="../../stages/02-databases/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="2.1" href="../../stages/02-databases/2-1-relational-databases.html"><span class="side-id">2.1</span>Relational databases</a>
+    <a class="side-link topic-link" data-topic="2.2" href="../../stages/02-databases/2-2-database-isolation-levels.html"><span class="side-id">2.2</span>Database Isolation Levels</a>
+    <a class="side-link topic-link" data-topic="2.3" href="../../stages/02-databases/2-3-scaling-databases.html"><span class="side-id">2.3</span>Scaling Databases</a>
+    <a class="side-link topic-link" data-topic="2.4" href="../../stages/02-databases/2-4-sharding-and-partitioning.html"><span class="side-id">2.4</span>Sharding and Partitioning</a>
+    <a class="side-link topic-link" data-topic="2.5" href="../../stages/02-databases/2-5-non-relational-databases.html"><span class="side-id">2.5</span>Non-relational Databases</a>
+    <a class="side-link topic-link" data-topic="2.6" href="../../stages/02-databases/2-6-picking-the-right-database.html"><span class="side-id">2.6</span>Picking the right database</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">3</span><span>Caching</span></summary>
+    <a class="side-link stage-link" href="../../stages/03-caching/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="3.1" href="../../stages/03-caching/3-1-understanding-caching.html"><span class="side-id">3.1</span>Understanding Caching</a>
+    <a class="side-link topic-link" data-topic="3.2" href="../../stages/03-caching/3-2-populating-and-scaling-caches.html"><span class="side-id">3.2</span>Populating and Scaling Caches</a>
+    <a class="side-link topic-link" data-topic="3.3" href="../../stages/03-caching/3-3-caching-at-different-levels-of-architecture.html"><span class="side-id">3.3</span>Caching at different levels of architecture</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">4</span><span>Asynchronous Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/04-asynchronous-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="4.1" href="../../stages/04-asynchronous-systems/4-1-message-queues.html"><span class="side-id">4.1</span>Message Queues</a>
+    <a class="side-link topic-link" data-topic="4.2" href="../../stages/04-asynchronous-systems/4-2-message-streams-and-kafka-essentials.html"><span class="side-id">4.2</span>Message Streams and Kafka Essentials</a>
+    <a class="side-link topic-link" data-topic="4.3" href="../../stages/04-asynchronous-systems/4-3-real-time-pubsub.html"><span class="side-id">4.3</span>Real-time PubSub</a>
+  </details>
+  <details class="side-stage" open>
+    <summary><span class="side-num">5</span><span>Resiliency</span></summary>
+    <a class="side-link stage-link active" href="../../stages/05-resiliency/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="5.1" href="../../stages/05-resiliency/5-1-load-balancers.html"><span class="side-id">5.1</span>Load Balancers</a>
+    <a class="side-link topic-link" data-topic="5.2" href="../../stages/05-resiliency/5-2-circuit-breakers.html"><span class="side-id">5.2</span>Circuit Breakers</a>
+    <a class="side-link topic-link" data-topic="5.3" href="../../stages/05-resiliency/5-3-data-redundancy-and-recovery.html"><span class="side-id">5.3</span>Data Redundancy and Recovery</a>
+    <a class="side-link topic-link" data-topic="5.4" href="../../stages/05-resiliency/5-4-leader-election.html"><span class="side-id">5.4</span>Leader Election for auto-recovery</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">6</span><span>Essentials at Scale</span></summary>
+    <a class="side-link stage-link" href="../../stages/06-essentials-at-scale/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="6.1" href="../../stages/06-essentials-at-scale/6-1-bloom-filters.html"><span class="side-id">6.1</span>Bloom Filters</a>
+    <a class="side-link topic-link" data-topic="6.2" href="../../stages/06-essentials-at-scale/6-2-consistent-hashing.html"><span class="side-id">6.2</span>Consistent Hashing</a>
+    <a class="side-link topic-link" data-topic="6.3" href="../../stages/06-essentials-at-scale/6-3-client-server-and-communication-protocols.html"><span class="side-id">6.3</span>Client-server and Communication Protocols</a>
+    <a class="side-link topic-link" data-topic="6.4" href="../../stages/06-essentials-at-scale/6-4-blob-storage-and-s3.html"><span class="side-id">6.4</span>Blob Storage and S3</a>
+    <a class="side-link topic-link" data-topic="6.5" href="../../stages/06-essentials-at-scale/6-5-introduction-to-big-data.html"><span class="side-id">6.5</span>Introduction to Big Data</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">7</span><span>Consumer-Facing Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/07-consumer-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="7.1" href="../../stages/07-consumer-systems/7-1-ecommerce-product-listing.html"><span class="side-id">7.1</span>Designing e-Commerce Product Listing</a>
+    <a class="side-link topic-link" data-topic="7.2" href="../../stages/07-consumer-systems/7-2-tinder-feed.html"><span class="side-id">7.2</span>Designing Tinder Feed</a>
+    <a class="side-link topic-link" data-topic="7.3" href="../../stages/07-consumer-systems/7-3-scaling-notifications.html"><span class="side-id">7.3</span>Designing and Scaling Notifications</a>
+    <a class="side-link topic-link" data-topic="7.4" href="../../stages/07-consumer-systems/7-4-twitter-trends.html"><span class="side-id">7.4</span>Designing Twitter Trends</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">8</span><span>Common Utilities</span></summary>
+    <a class="side-link stage-link" href="../../stages/08-common-utilities/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="8.1" href="../../stages/08-common-utilities/8-1-designing-url-shorteners.html"><span class="side-id">8.1</span>Designing URL Shorteners</a>
+    <a class="side-link topic-link" data-topic="8.2" href="../../stages/08-common-utilities/8-2-designing-api-rate-limiter.html"><span class="side-id">8.2</span>Designing API Rate Limiter</a>
+    <a class="side-link topic-link" data-topic="8.3" href="../../stages/08-common-utilities/8-3-designing-realtime-abuse-masker.html"><span class="side-id">8.3</span>Designing Realtime Abuse Masker</a>
+    <a class="side-link topic-link" data-topic="8.4" href="../../stages/08-common-utilities/8-4-designing-web-crawler.html"><span class="side-id">8.4</span>Designing Web Crawler</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">9</span><span>Critical Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/09-critical-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="9.1" href="../../stages/09-critical-systems/9-1-designing-github-gists.html"><span class="side-id">9.1</span>Designing GitHub Gists</a>
+    <a class="side-link topic-link" data-topic="9.2" href="../../stages/09-critical-systems/9-2-designing-fraud-detection.html"><span class="side-id">9.2</span>Designing Fraud Detection</a>
+    <a class="side-link topic-link" data-topic="9.3" href="../../stages/09-critical-systems/9-3-designing-recommendation-engine.html"><span class="side-id">9.3</span>Designing Recommendation Engine</a>
+  </details>
+  <a class="side-link" href="../../capstones.html">Capstones &amp; design rubric</a>
+  <a class="side-link" href="../../reading-list.html">Reading list: blogs &amp; papers</a>
+</nav>
+  <main id="main" class="main">
+<article class="article wide">
+<nav class="crumbs"><a href="../../index.html">Home</a> / <span>Stage 5</span></nav>
+<header class="stage-hero">
+  <p class="eyebrow">Stage 5 · Fault Tolerance &amp; Recovery</p>
+  <h1>Resiliency</h1>
+  <p class="big-q">Hardware, networks and dependencies fail partially and all the time. How do we stop one slow or dead node from taking the whole system down, and get back to a correct state afterwards?</p>
+  <div class="meta-row"><span class="chip">4 topics</span><span class="chip">≈ 1.6 h reading</span><span class="chip stage-progress" data-stage-topics="5.1,5.2,5.3,5.4"></span></div>
+</header>
+<section class="prose"><p>By now your system has many machines: stateless app servers, replicated databases, caches and queues. More machines means more failures. With a thousand servers, something is broken every day, and the most dangerous failures are partial: a node that is slow rather than dead, a network link that drops some packets, a backup that ran but produced nothing. This stage is about designing so those everyday failures stay small.</p><p>The four topics are four defences, each against a different kind of failure. <strong>Load balancers (5.1)</strong> route around <em>dead</em> nodes, so a crash becomes lost capacity instead of an outage. <strong>Circuit breakers (5.2)</strong>, together with timeouts, careful retries and bulkheads, contain <em>slow</em> nodes so their latency does not cascade up the call graph. <strong>Data redundancy and recovery (5.3)</strong> makes sure a <em>lost</em> node, or a human mistake, does not mean lost data, sized by two numbers: RPO and RTO. <strong>Leader election (5.4)</strong> replaces a <em>lost leader</em> automatically and safely, using quorums, terms and fencing tokens so there is only ever one writer.</p><p>One real incident touches all four. On 21 October 2018, a 43-second network partition at GitHub triggered a consensus-driven database failover across the country; recovering to a consistent state took 24 hours and 11 minutes of restores and reconciliation. Keep it in mind as you read: load balancing, failure detection, replication, backups and leader election are not separate features but one chain, and the chain is only as strong as its least-tested link. After this stage you can design for failure explicitly, do the availability, retry-amplification, quorum and RPO/RTO arithmetic, and explain how each defence is tested.</p></section>
+<figure class="diagram" id="fig-stage-map">
+  <a class="diagram-frame" href="../../diagrams/s5/stage-map.html" target="_blank" rel="noopener noreferrer" aria-label="Open interactive diagram: Four defences against partial failure">
+    <img class="only-light" src="../../diagrams/s5/stage-map.light.svg" alt="Four defences against partial failure" loading="lazy" decoding="async">
+    <img class="only-dark" src="../../diagrams/s5/stage-map.dark.svg" alt="Four defences against partial failure" loading="lazy" decoding="async">
+  </a>
+  <figcaption><strong>Four defences against partial failure.</strong> Requests enter through a health-checked load balancer (5.1); outbound calls go through timeouts and circuit breakers (5.2); one elected leader takes writes, coordinated by a consensus store (5.4); replicas and backups keep the data recoverable (5.3). <a class="diagram-open" href="../../diagrams/s5/stage-map.html" target="_blank" rel="noopener noreferrer">Open interactive diagram ↗</a></figcaption>
+</figure>
+<h2>Topics in this stage</h2>
+<ol class="topic-list">
+<li><a class="topic-card" href="../../stages/05-resiliency/5-1-load-balancers.html" data-topic="5.1">
+  <span class="topic-id">5.1</span>
+  <span class="topic-body"><strong>Load Balancers</strong><span class="muted">How one stable address spreads traffic over many servers, routes around dead ones, and avoids becoming the single point of failure itself.</span></span>
+  <span class="topic-meta">22 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/05-resiliency/5-2-circuit-breakers.html" data-topic="5.2">
+  <span class="topic-id">5.2</span>
+  <span class="topic-body"><strong>Circuit Breakers</strong><span class="muted">Timeouts, retries with capped jittered backoff, circuit breakers and bulkheads: how to stop one slow dependency from cascading into a full outage.</span></span>
+  <span class="topic-meta">24 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/05-resiliency/5-3-data-redundancy-and-recovery.html" data-topic="5.3">
+  <span class="topic-id">5.3</span>
+  <span class="topic-body"><strong>Data Redundancy and Recovery</strong><span class="muted">Replicas, backups, point-in-time recovery and erasure coding, sized by RPO and RTO, and why an untested backup is not a backup.</span></span>
+  <span class="topic-meta">23 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/05-resiliency/5-4-leader-election.html" data-topic="5.4">
+  <span class="topic-id">5.4</span>
+  <span class="topic-body"><strong>Leader Election for auto-recovery</strong><span class="muted">How systems replace a dead leader automatically without ever having two: leases, quorums, Raft terms and fencing tokens.</span></span>
+  <span class="topic-meta">25 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+</ol>
+<div class="callout note"><strong>What's next</strong><p>You can now keep a system running and correct while individual parts fail. But some resiliency tools in this stage quietly assumed building blocks we have not examined: the L4 tier used consistent hashing to keep flows stable, erasure-coded blob stores held the backups, and every service spoke some protocol to every other. At planet scale these primitives decide what is even affordable. Stage 6, <strong>Essentials at scale</strong>, opens them up: Bloom filters that answer "definitely not here" in a few bits, consistent hashing for moving as little data as possible, client-server communication protocols, blob storage in the style of S3, and an introduction to big-data processing.</p></div>
+<nav class="pager">
+  <a class="pager-prev" href="../../stages/04-asynchronous-systems/index.html"><span>← Stage 4</span><strong>Asynchronous Systems</strong></a>
+  <a class="pager-next" href="../../stages/06-essentials-at-scale/index.html"><span>Stage 6 →</span><strong>Essentials at Scale</strong></a>
+</nav>
+</article>
+  </main>
+</div>
+<footer class="footer">
+  <p>System Design from First Principles · Free, self-paced, open source. Syllabus inspired by Arpit Bhayani's <em>System Design for Beginners</em>. Diagrams rendered with <a href="https://github.com/tt-a1i/archify" target="_blank" rel="noopener noreferrer">Archify</a>. Progress is stored only in your browser.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/site.js"></script>
+</body>
+</html>

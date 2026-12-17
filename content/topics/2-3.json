@@ -1,0 +1,339 @@
+{
+  "id": "2.3",
+  "stage": 2,
+  "slug": "scaling-databases",
+  "title": "Scaling Databases",
+  "summary": "Scale one relational database step by step: tune it, grow it, pool its connections, add read replicas, handle lag and failover, and split it by domain.",
+  "readingMinutes": 23,
+  "level": "core",
+  "prerequisites": [
+    "2.1",
+    "2.2"
+  ],
+  "learningGoals": [
+    "Order the scaling steps from cheapest to most disruptive and say what each one fixes",
+    "Compare synchronous, semi-synchronous and asynchronous replication by the data you can lose (RPO) and the commit latency you pay",
+    "Fix read-your-writes and monotonic-read bugs caused by replication lag",
+    "Size a connection pool with Little's law and explain what a pooler like PgBouncer does and does not do",
+    "Describe a safe failover, including fencing the old primary to avoid split brain"
+  ],
+  "hook": "<p>Your app is a success. The single Postgres server that handled 1,500 queries per second last year now sees 18,000 at peak: 17,000 reads and 1,000 writes. CPU sits at 92%, p99 latency has gone from 8 ms to 400 ms, and twice this month the database refused connections because 2,400 app processes each held a few idle ones.</p>\n<p>The tempting answer is \"shard it\". That is the most expensive move on the board: months of work, and every query has to learn about shard keys. Most teams do not need it for a long time. GitHub's main MySQL cluster served about 950,000 queries per second with 900,000 of them on replicas and only 50,000 on the primary. OpenAI serves ChatGPT's metadata from one Postgres primary and about 50 replicas.</p>\n<p>This chapter walks the ladder those teams climbed: fix the queries, buy a bigger box, pool connections, add read replicas, survive their lag and their failures, and split by domain. Each rung buys roughly an order of magnitude and introduces exactly one new problem.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>One expert, then a team of assistants</strong><p>A tax office has one senior accountant who is the only person allowed to change the ledger. At first she also answers every question from the public. When the queue grows, the office hires assistants. Each assistant gets a photocopy of the ledger, updated by courier every few minutes, and answers questions from it. The accountant now only does changes, so she keeps up.</p><p>Three new problems arrive with the assistants. A customer who just filed a change asks an assistant and is told \"we have no record of that\" because the courier has not arrived (replication lag). The front door gets jammed by everyone holding a ticket all day without being served (connections), so the office adds a receptionist who hands out a few desks in turn (a pooler). And if the accountant falls ill, someone must promote the most up-to-date assistant, and make very sure the old accountant cannot come back and scribble in the ledger too (failover and fencing).</p></div>\n<p>The core rule follows directly: <strong>copies scale reads, not writes</strong>. Every assistant must still apply every change. When the accountant herself is overwhelmed by changes, more assistants do not help; you need more ledgers (sharding, 2.4).</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting every scaling step. Most databases that look overloaded are running bad queries: a missing index, an N+1 loop, a <code>SELECT *</code> on a wide table, a dashboard query that scans 50 million rows every 10 seconds. Fixing the top five queries by total time (<code>pg_stat_statements</code>) often cuts load by half or more. A cache in front of hot, rarely changing reads (Stage 3) removes another large slice.</p><p>Scaling comes back when a well-indexed, well-cached database is still bound by one machine's limits: CPU on reads, RAM for the working set, IOPS for writes, or the number of connections it can hold. Then you climb, one rung at a time, measuring which limit you hit.</p>",
+    "essence": "<p>One machine's CPU, RAM, IOPS and connection slots are finite, and reads usually outnumber writes 10 to 100 times. Scale by <strong>copying data for reads</strong> and <strong>sharing connections</strong>, while keeping <strong>one place that orders writes</strong>, and handle the staleness and failure modes copies create.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Read replicas scale writes too.\" Every replica replays 100% of the primary's writes.",
+        "\"Synchronous replication means zero data loss.\" Only while the standby is healthy; when it fails, the primary must block writes or fall back to async.",
+        "\"PgBouncer routes reads to replicas.\" It pools connections only; read/write routing belongs to the app, the driver or a SQL-aware proxy.",
+        "\"More connections means more throughput.\" Past a few times the core count, extra active connections add memory use and contention, not throughput."
+      ],
+      "kept": [
+        "Light in fiber covers about 200 km per millisecond: roughly 1 ms of round trip per 100 km, about 60–70 ms across the US.",
+        "Asynchronous replication lag is never zero, and it spikes under bulk writes.",
+        "A failure detector cannot distinguish a dead primary from a slow or partitioned one.",
+        "Machine size has an upper limit, and price grows faster than capacity near the top."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "Typical OLTP workloads are read-heavy: GitHub's mysql1 cluster ran at about 18 reads per write (900k vs 50k QPS) in 2019.",
+        "why": "Offloading reads to replicas removes most of the primary's work, which is why replicas come before sharding."
+      },
+      {
+        "fact": "Postgres runs one OS process per connection; Uber reported Postgres struggling past a few hundred active connections, while MySQL's thread model handled around 10,000.",
+        "why": "Thousands of app processes cannot each hold a direct connection; a pooler multiplexes them."
+      },
+      {
+        "fact": "Little's law: concurrent requests in flight = arrival rate × time each takes.",
+        "why": "It tells you how many database connections are actually busy, which is usually far fewer than are open."
+      },
+      {
+        "fact": "A synchronous commit waits at least one round trip to the standby: ≈ 1 ms across availability zones, ≈ 60–100 ms across continents.",
+        "why": "Zero-loss replication is cheap inside a region and expensive across regions."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: one well-tuned server",
+        "text": "<p>Indexes fixed, N+1 queries removed, hot reads cached. One Postgres or MySQL server handles thousands to tens of thousands of simple queries per second.</p>",
+        "breaks": "CPU saturates on reads as traffic grows, and the server is a single point of failure: a dead disk is an outage, possibly with data loss."
+      },
+      {
+        "title": "v1: a bigger box, plus a standby",
+        "text": "<p>Scale vertically to more cores and RAM so the working set fits in memory. Add a synchronous or semi-synchronous standby in another availability zone for failover.</p>",
+        "breaks": "Cost climbs steeply at the top end and there is a largest instance. Thousands of app processes exhaust the connection limit long before CPU does."
+      },
+      {
+        "title": "v2: a connection pooler and read replicas",
+        "text": "<p>Put PgBouncer (or RDS Proxy) between the apps and the database so thousands of client connections share a few dozen server connections. Add async read replicas and send most reads to them.</p>",
+        "breaks": "Users see stale data: a comment disappears after posting, a refreshed page shows an older balance. Failover must now pick among several copies."
+      },
+      {
+        "title": "v3: lag-aware routing and automated failover",
+        "text": "<p>Route each user's reads to the primary right after they write, or to a replica that has replayed past their last write position. Automate failover with fencing so only one primary accepts writes.</p>",
+        "breaks": "Write volume and table size keep growing. Vacuum, backups, schema changes and replica catch-up on one giant database all get slower."
+      },
+      {
+        "title": "v4: vertical partitioning by domain",
+        "text": "<p>Move groups of tables that are rarely joined (billing, notifications, user content) onto separate primary-replica clusters. Each cluster gets its own write capacity.</p>",
+        "breaks": "Cross-domain joins and transactions disappear, and one huge table (messages, events) can still outgrow a whole cluster. Splitting a single table across machines is sharding, topic 2.4."
+      }
+    ],
+    "validate": "<p>Measure before and after each step: primary CPU and IOPS, buffer-cache hit ratio, p99 latency, active vs idle connections, and replica lag in bytes and seconds (<code>pg_stat_replication</code>, <code>Seconds_Behind_Source</code> in MySQL). Test the stale-read path with an automated check that writes and immediately reads. Rehearse failover regularly: kill the primary in a staging environment and time how long writes are unavailable (your RTO) and how many acknowledged writes are missing (your RPO).</p><p><strong>What breaks it:</strong> a bulk backfill that pushes replica lag to minutes, a reporting query on a replica that pauses WAL replay, a pooler in transaction mode silently breaking code that uses session state, and a failover that promotes a replica while the old primary is still accepting writes (split brain).</p>"
+  },
+  "sections": [
+    {
+      "id": "ladder",
+      "heading": "The scaling ladder: cheapest fixes first",
+      "body": "<p>Every rung below costs more engineering and introduces more failure modes than the one before it. Climb only when a measurement says the current rung is exhausted.</p>\n<ol>\n<li><strong>Fix queries and indexes.</strong> Turn on <code>pg_stat_statements</code> (or MySQL's performance schema), sort by total time, and fix the top few with <code>EXPLAIN ANALYZE</code> (2.1). Remove N+1 loops.</li>\n<li><strong>Cache hot reads</strong> (Stage 3): a product page read 10,000 times between edits should not hit the database 10,000 times.</li>\n<li><strong>Scale vertically.</strong> More RAM so the working set fits in the buffer pool; more cores; faster storage with more IOPS.</li>\n<li><strong>Pool connections</strong> so app concurrency does not become database concurrency.</li>\n<li><strong>Add read replicas</strong> and route reads to them, with care for lag.</li>\n<li><strong>Partition vertically by domain</strong>: separate clusters for separate groups of tables.</li>\n<li><strong>Shard</strong> (2.4): split one table's rows across machines.</li>\n</ol>\n<p><strong>Vertical scaling is underrated.</strong> Cloud instances now reach hundreds of cores and several terabytes of RAM. Moving from a 64 GB to a 512 GB server can turn a disk-bound database into a RAM-bound one, which can be a 10x latency improvement for zero code change. Figma ran on a single Postgres instance and upgraded it until it was on AWS's largest instance before splitting. The limits are real, though: there is a largest machine; price per unit of capacity rises near the top; and one machine is still one failure domain.</p>"
+    },
+    {
+      "id": "replication",
+      "heading": "Replication: how copies stay in sync, and what sync costs",
+      "body": "<p><strong>Replication</strong> means keeping a copy of the database on other servers by sending them every change. The primary (also called the leader) accepts writes; replicas (followers) apply the same changes in the same order.</p>\n<p><strong>What gets shipped.</strong> Postgres streaming replication sends the <strong>WAL itself</strong> (physical replication): page-level changes, applied byte for byte, so the replica is an exact copy of the whole cluster. MySQL ships its <strong>binary log</strong>, usually in row-based format (logical replication): \"row with id 7 changed from X to Y\". Logical replication can feed different versions, a subset of tables, or other systems (Postgres also offers logical replication). Physical replication is simpler and exact but all-or-nothing, and as Uber found, ships every page change, including index updates, across the network.</p>\n<p><strong>When does the commit return?</strong> This choice decides what you can lose:</p>\n<ul>\n<li><strong>Asynchronous</strong>: the primary commits locally and returns; replicas catch up later. Fastest commits. If the primary dies, the last few milliseconds to seconds of commits may never have left it. <strong>RPO</strong> (recovery point objective, how much data you may lose) is greater than zero.</li>\n<li><strong>Synchronous</strong>: the commit waits until at least one standby confirms it has the WAL. A primary crash loses nothing that was acknowledged: RPO = 0, <em>while the standby is healthy</em>. If the standby dies or the network to it breaks, the primary must either <strong>block all commits</strong> (Postgres with a single named synchronous standby) or <strong>silently fall back to async</strong>. Name the behavior you chose. Listing two standbys with <code>ANY 1 (s1, s2)</code> lets commits proceed if either one answers.</li>\n<li><strong>Semi-synchronous</strong> (MySQL): the commit waits until a replica has <em>received</em> the change (not applied it), and if no replica answers within <code>rpl_semi_sync_source_timeout</code> (10 seconds by default), the source falls back to async until a replica catches up.</li>\n</ul>\n<p><strong>Worked example: the latency bill.</strong> A synchronous standby in another availability zone of the same region is about 1 ms away, so every commit gets about 1 ms slower: usually acceptable for zero loss. A standby on the other side of the US is 60–70 ms away; every commit, including the one inside your checkout, now takes at least 65 ms, and a transaction that does three sequential commits takes 200 ms. That is why the common pattern is a synchronous standby in-region for failover and asynchronous replicas everywhere else.</p>\n<div class=\"callout note\"><strong>Aurora moves replication into storage</strong><p>Amazon Aurora does not ship the WAL to full replicas. The database writes log records to a shared storage layer that keeps six copies across three availability zones and treats a write as durable when four of them confirm. Read replicas attach to the same storage, so they do not replay writes into their own copy of the data, and their lag is typically tens of milliseconds. Writes still go through one primary.</p></div>",
+      "diagram": "replication-topology"
+    },
+    {
+      "id": "replication-lag",
+      "heading": "Replication lag and the guarantees it breaks",
+      "body": "<p>With async replicas, a read sent to a replica sees the database as it was some time ago, typically a few milliseconds, sometimes seconds or minutes during a bulk write, a long-running query on the replica, or a network hiccup. That staleness breaks three intuitive guarantees, each with a standard fix:</p>\n<ul>\n<li><strong>Read-your-writes</strong>: after you change something, you should see your change. The bug: you post a comment, the page reloads from a replica 200 ms behind, and your comment is gone. Fixes: (a) send a user's reads to the primary for a short window after they write (for example 5 seconds, or longer than your p99 lag); (b) better, remember the primary's log position after the write (the LSN, log sequence number, in Postgres via <code>pg_current_wal_lsn()</code>; the GTID, global transaction identifier, in MySQL) and only read from a replica that has replayed at least that far (<code>pg_last_wal_replay_lsn()</code>), otherwise wait briefly, try another replica or fall back to the primary. Bitbucket used this LSN approach to move a large share of reads off its primary.</li>\n<li><strong>Monotonic reads</strong>: you should not see time go backwards. The bug: refresh twice, hit a fresh replica then a stale one, and a new reply appears then disappears. Fix: pin each user (or session) to one replica, for example by hashing the user ID, or carry the last-seen LSN and never read from a replica behind it.</li>\n<li><strong>Consistent prefix</strong>: you should see changes in an order that makes sense, never an answer before its question. This matters most when data is spread over several independently replicated partitions (2.4); within one primary's ordered log it holds automatically.</li>\n</ul>\n<p><strong>Worked example: is the window long enough?</strong> Your replicas normally lag 50 ms with a p99.9 of 800 ms, but nightly batch jobs push lag to 30 seconds. A fixed 2-second \"read from primary after write\" window covers normal operation and fails every night. LSN-based routing adapts automatically, because it checks the actual replay position rather than guessing a time. Whichever you choose, alert on lag and stop routing to any replica past a threshold.</p>\n<p>The diagram shows the disappearing comment and the LSN check that prevents it.</p>",
+      "diagram": "read-your-writes"
+    },
+    {
+      "id": "connection-pooling",
+      "heading": "Connection pooling: thousands of clients, dozens of connections",
+      "body": "<p>Each Postgres connection is a separate operating-system process with its own memory (a few megabytes at idle, much more when it sorts or hashes), and opening one costs a process fork plus authentication, often several milliseconds. MySQL uses a thread per connection, which is lighter but has the same shape. Either way, thousands of connections mean memory pressure, context switching and lock contention, while the database can only actually <em>run</em> about as many queries at once as it has CPU cores.</p>\n<p><strong>Worked example: how many connections do you need?</strong> By Little's law, busy connections = queries per second × average query time. At 18,000 queries per second averaging 2 ms, that is 18,000 × 0.002 = 36 connections busy at any instant. Yet 300 app pods with a pool of 10 each open 3,000 connections, of which about 2,964 sit idle at any moment. A pool of 50–100 real server connections serves the same load.</p>\n<p>A <strong>connection pooler</strong> such as PgBouncer sits between the apps and the database. Apps open as many cheap client connections to it as they like; it lends each one a real server connection only while needed. It has three modes:</p>\n<ul>\n<li><strong>Session</strong>: a server connection is assigned for the whole client session. Safe for everything, but saves little.</li>\n<li><strong>Transaction</strong>: a server connection is assigned for one transaction, then returned. This is where the big savings come from. It breaks anything that relies on session state lasting across transactions: <code>SET</code> variables, session-level advisory locks, <code>LISTEN</code>, temporary tables, and protocol-level prepared statements before PgBouncer 1.21.</li>\n<li><strong>Statement</strong>: assigned per statement; multi-statement transactions are not allowed.</li>\n</ul>\n<p>What a pooler does <strong>not</strong> do matters just as much: PgBouncer does not parse SQL, does not split reads from writes, does not route by shard key and does not know replication positions. Read/write routing lives in the application, a smart driver, or a SQL-aware proxy (ProxySQL for MySQL, Vitess, or the managed RDS Proxy for pooling on AWS). In OpenAI's setup, PgBouncer cut connection setup time from about 50 ms to 5 ms and kept them under a 5,000-connection-per-instance limit.</p>"
+    },
+    {
+      "id": "failover",
+      "heading": "Failover: promoting a replica without split brain",
+      "body": "<p>When the primary dies, writes stop until something promotes a replica. A <strong>failover</strong> has four steps, and each can go wrong:</p>\n<ol>\n<li><strong>Detect.</strong> A controller (Patroni for Postgres, orchestrator for MySQL, or the managed service) health-checks the primary. It cannot tell \"dead\" from \"slow\" or \"unreachable from here\", so it waits for several failed checks, typically 10–30 seconds. Too short and you fail over on a GC pause; too long and you are down longer.</li>\n<li><strong>Choose.</strong> Promote the most caught-up replica. With async replication, any writes the old primary acknowledged but never shipped are <strong>lost</strong>; that is your RPO in practice. With a healthy sync standby, choose it and lose nothing.</li>\n<li><strong>Fence.</strong> Make certain the old primary cannot accept writes, even if it was only partitioned and comes back. Otherwise you get <strong>split brain</strong>: two primaries accepting different writes that cannot be merged cleanly. Fencing means revoking its network address, shutting it down through the cloud API (sometimes called STONITH, \"shoot the other node in the head\"), or making it unable to reach a quorum of storage or a lease in a consensus store.</li>\n<li><strong>Repoint clients.</strong> Update DNS, move a virtual IP, or tell the proxy. Clients with cached DNS or long-lived connections keep talking to the old address until they reconnect.</li>\n</ol>\n<p><strong>RTO</strong> (recovery time objective) is the total of detection, promotion and repointing: typically 30 seconds to a few minutes for managed databases. GitHub runs MySQL failover with orchestrator, publishing the current primary through Consul and its load balancer, and avoids split brain by having the controller, not the nodes, decide who is primary.</p>\n<div class=\"callout warn\"><strong>Lost writes are a product decision</strong><p>With async replication and automatic failover, a primary crash can silently drop the last second of acknowledged writes. For a social feed that may be acceptable. For payments it is not: use a synchronous standby in-region, and decide in advance whether the primary blocks or degrades when the standby is unavailable.</p></div>"
+    },
+    {
+      "id": "vertical-partitioning",
+      "heading": "Splitting by domain before splitting tables",
+      "body": "<p>When the primary's <em>write</em> load, or the sheer size of one database, becomes the limit, the next step is usually not sharding. It is <strong>vertical partitioning</strong>: moving groups of tables onto their own primary-replica cluster. Notifications, billing, search metadata and user content rarely need to be joined in one SQL query, so they can live apart, each with its own write capacity, vacuum schedule and failure domain.</p>\n<p>The hard part is finding the seams. GitHub split its main <code>mysql1</code> cluster by first defining schema domains (groups of tables), then adding linters that flagged any query or transaction spanning two domains, fixing those, and finally moving tables with Vitess. The tables they moved had served about 1.2 million queries per second, and the hosts they left saw roughly half the load. Figma followed the same path, splitting its single Postgres into several databases by product area before it ever sharded a table.</p>\n<p>What you give up: cross-domain joins (now done in the application or via APIs), cross-domain transactions (now coordinated with patterns such as the outbox, 2.6), and foreign keys between domains. What you keep: every domain is still an ordinary relational database. When a single table outgrows a whole cluster, there is no seam left to cut along; you must split its rows, and that is sharding (2.4).</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "replication-topology",
+      "type": "architecture",
+      "title": "Primary, standby, replicas, pooler and failover",
+      "caption": "The pooler only shares connections; the router decides where queries go. Writes reach the one primary, which streams WAL synchronously to an in-region standby and asynchronously to read replicas."
+    },
+    {
+      "id": "read-your-writes",
+      "type": "sequence",
+      "title": "Read-your-writes with an LSN watermark",
+      "caption": "A naive read right after a write hits a replica that is 4 log records behind and loses the comment. Remembering the write's LSN and checking the replica's replay position routes the read somewhere that has it."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "GitHub: replicas, then domain partitioning",
+      "scenario": "GitHub's main MySQL cluster carried most of the site, around 950,000 queries per second in 2019.",
+      "how": "<p>About 900,000 of those queries were reads served by replicas and only 50,000 hit the primary, so replicas carried most of the scaling. When the primary and schema size became the limit, they defined schema domains, used linters to remove cross-domain queries and transactions, and moved tables to new clusters with Vitess, cutting load on the original hosts by about half. Failover is automated with orchestrator. The trade-off: application code had to stop joining across domains.</p>"
+    },
+    {
+      "name": "OpenAI: one Postgres primary for ChatGPT",
+      "scenario": "ChatGPT's metadata store had to serve hundreds of millions of users, with reads in the millions of queries per second.",
+      "how": "<p>OpenAI kept a single Postgres primary and scaled reads across about 50 replicas, put PgBouncer in front to cut connection setup from about 50 ms to 5 ms and stay within connection limits, optimized expensive queries, and planned cascading replication (replicas feeding other replicas) to keep the primary from spending its bandwidth on WAL shipping. Write-heavy, shardable workloads moved to a different datastore. They accepted the single-primary write ceiling in exchange for not sharding Postgres.</p>"
+    },
+    {
+      "name": "Bitbucket: read-your-writes with LSNs",
+      "scenario": "Bitbucket wanted to move reads off its primary database without users seeing their own changes disappear.",
+      "how": "<p>After each write they recorded the primary's WAL position for that user, and routed that user's subsequent reads to a replica only once the replica had replayed past that position. Reads that were not yet safe went to the primary. This moved a large share of read load (reported as about half the primary's load) onto replicas while keeping read-your-writes. The cost: extra bookkeeping per user and a dependency on accurate replica position checks.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Replication modes",
+    "headers": [
+      "Mode",
+      "Commit waits for",
+      "Data loss if primary dies (RPO)",
+      "Hurts when"
+    ],
+    "rows": [
+      [
+        "Asynchronous",
+        "Local WAL flush only",
+        "Recent commits not yet shipped (ms to seconds; more during lag spikes)",
+        "You cannot tolerate losing acknowledged writes"
+      ],
+      [
+        "Semi-synchronous (MySQL)",
+        "A replica to receive the change",
+        "Usually none; after the timeout it falls back to async and loss is possible again",
+        "A replica is slow or down: commits stall for the timeout, then protection silently drops"
+      ],
+      [
+        "Synchronous, one standby",
+        "That standby to confirm the WAL",
+        "None while the standby is healthy",
+        "Standby fails: writes block (or you configure fallback and lose the guarantee)"
+      ],
+      [
+        "Synchronous, quorum (ANY 1 of 2+)",
+        "Any one of several standbys",
+        "None while at least one standby is healthy",
+        "Every commit pays the round trip; cross-region quorums add 60–100 ms"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "GitHub mysql1 (2019)",
+      "value": "≈ 950k QPS: 900k replicas, 50k primary",
+      "note": "read:write about 18:1"
+    },
+    {
+      "label": "Busy connections (Little's law)",
+      "value": "QPS × avg query time",
+      "note": "18,000 × 2 ms = 36 busy connections"
+    },
+    {
+      "label": "Useful active connections",
+      "value": "≈ 2–4 × CPU cores",
+      "note": "beyond that, more connections add contention, not throughput"
+    },
+    {
+      "label": "Sync replication cost",
+      "value": "≈ 1 ms cross-AZ; 60–100 ms cross-region",
+      "note": "added to every commit"
+    },
+    {
+      "label": "OpenAI with PgBouncer",
+      "value": "connect 50 ms → 5 ms; ≈ 50 replicas",
+      "note": "one primary serving ChatGPT metadata"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Adding read replicas to fix a write bottleneck.",
+      "fix": "Replicas replay every write, so they cannot raise write capacity. Reduce write volume (batching, fewer indexes), scale the primary vertically, split by domain, or shard."
+    },
+    {
+      "mistake": "Sending all reads to replicas without handling lag.",
+      "fix": "Route reads that follow a user's own write to the primary or to a replica past the write's LSN/GTID, pin sessions to one replica for monotonic reads, and drop replicas past a lag threshold from rotation."
+    },
+    {
+      "mistake": "Putting PgBouncer in transaction mode and keeping code that uses SET, session advisory locks, LISTEN or temp tables.",
+      "fix": "Use SET LOCAL inside transactions, transaction-level advisory locks, and a separate session-mode pool for the few clients that need session state."
+    },
+    {
+      "mistake": "Configuring synchronous replication to one standby and not deciding what happens when it fails.",
+      "fix": "Either accept that writes will block (and alert), use a quorum of two or more standbys, or explicitly allow fallback to async and accept the RPO."
+    },
+    {
+      "mistake": "Automatic failover without fencing.",
+      "fix": "Ensure the old primary cannot accept writes after promotion (shut it down through the cloud API, revoke its address, or use leases), or you risk split brain and unmergeable data."
+    }
+  ],
+  "interview": "<p>Interviewers expect you to scale the database in order, not jump to sharding. A strong answer estimates the read:write ratio and peak QPS, says \"one primary handles our 3k writes/s; 60k reads/s go to four replicas behind a pooler\", and then volunteers the costs: replication lag (with a read-your-writes strategy), failover (RPO and RTO, sync standby in-region), and the point where writes force sharding. Saying that a pooler does not route reads, and that sync replication needs a plan for a failed standby, shows real operational understanding.</p>",
+  "quiz": [
+    {
+      "q": "A primary handles 2,000 writes/s and 40,000 reads/s and is at 90% CPU. You add 4 replicas and move all reads to them. What happens to each replica's load, and what limit is left?",
+      "a": "<p>Each replica serves about 10,000 reads/s plus replaying all 2,000 writes/s, because every replica applies every change. The primary now only handles writes, so its CPU drops sharply. The remaining limit is write capacity: if writes grow to what one primary can sustain, adding replicas does nothing (and actually adds replay work everywhere). That is when you split by domain or shard.</p>"
+    },
+    {
+      "q": "Explain the difference between RPO and RTO, and give each for async replication with automatic failover.",
+      "a": "<p>RPO (recovery point objective) is how much recently committed data you can lose; RTO (recovery time objective) is how long you are unavailable. With async replication, RPO is greater than zero: whatever the primary committed but had not yet shipped, usually milliseconds to seconds and more during lag spikes. RTO is detection time plus promotion plus repointing clients, typically 30 seconds to a few minutes.</p>"
+    },
+    {
+      "q": "A user edits their profile, the page reloads, and shows the old name. Name the guarantee that broke and two ways to fix it.",
+      "a": "<p>Read-your-writes, broken by replication lag: the reload was served by a replica that had not yet replayed the update. Fix 1: after a write, send that user's reads to the primary for a window longer than typical lag (for example 5 seconds, tracked in the session). Fix 2: store the primary's LSN (or MySQL GTID) returned after the write, and serve the user's next reads only from a replica whose replayed position is at least that value, falling back to the primary otherwise. Fix 2 adapts to lag spikes; fix 1 is simpler.</p>"
+    },
+    {
+      "q": "Your database has 3,000 open connections but metrics show about 40 queries running at any instant. Explain why, and what you would do.",
+      "a": "<p>Each app process keeps its own pool of connections open, so total connections equal pods × pool size, but by Little's law only QPS × average query time are busy at once (for example 20,000 × 2 ms = 40). The other connections are idle yet still cost memory (a process each in Postgres) and connection slots. Put a pooler such as PgBouncer in transaction mode in front, with a server pool sized near the busy count plus headroom (for example 60–100), and shrink per-pod pools.</p>"
+    },
+    {
+      "q": "During a network partition the failover controller promotes a replica. The old primary was alive but unreachable, and it reconnects 2 minutes later. What can go wrong, and how is it prevented?",
+      "a": "<p>Split brain: if any clients could still reach the old primary, it kept accepting writes during those 2 minutes while the new primary accepted others. The two histories have diverged and cannot be merged automatically. Prevention is fencing: before (or as part of) promotion, make it impossible for the old primary to accept writes, by shutting it down via the cloud API, removing its virtual IP, or requiring a lease from a consensus store that it can no longer renew. When it returns, it must rejoin as a replica, discarding its divergent writes.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a primary-replica cluster, break read-your-writes, then fix it with LSN routing",
+    "lang": "Docker Compose (Postgres 16 + PgBouncer) and Python",
+    "goal": "<p>You will run a real Postgres primary with a streaming replica and a pooler on your laptop, watch replication lag, reproduce the disappearing-comment bug, and write a small router that fixes it using log positions. You will also see pooling shrink thousands of client connections to a handful.</p>",
+    "steps": [
+      "Write a Docker Compose file with a Postgres 16 primary (<code>wal_level=replica</code>, a replication user), a replica started with <code>pg_basebackup -R</code> from the primary, and PgBouncer in transaction mode in front of the primary. Publish ports on <code>127.0.0.1</code> only.",
+      "Check replication: on the primary run <code>SELECT client_addr, state, replay_lsn FROM pg_stat_replication;</code> and on the replica <code>SELECT pg_is_in_recovery(), pg_last_wal_replay_lsn();</code>. Insert a row on the primary and read it on the replica.",
+      "Create artificial lag: on the replica set <code>recovery_min_apply_delay = '2s'</code> and reload. Write a Python script that inserts a comment on the primary and immediately selects it from the replica, 100 times, and count how many reads miss.",
+      "Fix 1: in your script keep a per-user 'last write time' and send that user's reads to the primary for 3 seconds after a write. Rerun and count misses.",
+      "Fix 2: after each write, record <code>SELECT pg_current_wal_lsn()</code> from the primary. Before reading from the replica, check <code>SELECT pg_last_wal_replay_lsn() &gt;= '&lt;saved lsn&gt;'::pg_lsn</code>; if not, read from the primary. Rerun and count misses and the share of reads that still went to the replica.",
+      "Pooling: open 500 concurrent client connections (threads) through PgBouncer, each running a short query in a loop, and watch <code>SHOW POOLS;</code> on the PgBouncer admin console and <code>SELECT count(*) FROM pg_stat_activity</code> on the primary. Then try <code>SET statement_timeout</code> in one transaction and observe whether it persists into the next.",
+      "Failover drill: stop the primary container, promote the replica with <code>pg_ctl promote</code> (or <code>SELECT pg_promote()</code>), point your script at it, and note how many seconds writes were unavailable."
+    ],
+    "checks": [
+      "With a 2-second apply delay, the naive read misses nearly every freshly written comment; both fixes bring misses to zero.",
+      "LSN routing still sends reads to the replica once it has caught up, while the time-window fix sends every recent writer to the primary.",
+      "500 client connections through PgBouncer show up as at most your configured pool size (for example 20) on the primary.",
+      "You can state your measured RTO for the manual failover and explain why any writes committed after the last replayed LSN would have been lost with async replication."
+    ]
+  },
+  "keyTakeaways": [
+    "Scale in order: fix queries, cache, scale vertically, pool connections, add replicas, split by domain, and shard only when writes outgrow one primary.",
+    "Replicas scale reads, never writes: every replica replays every change.",
+    "Async replication lags and can lose recent commits on failover; synchronous replication gives RPO = 0 only while its standby is healthy and costs a round trip per commit.",
+    "Handle lag explicitly: route a user's reads after their writes to the primary or to a replica past their write's LSN, and pin sessions for monotonic reads.",
+    "A pooler shares connections but does not route queries; failover needs detection, the right promotion choice and fencing to avoid split brain."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "How OpenAI Handles 800 Million ChatGPT Users on a Single PostgreSQL Primary",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=ubpUjovBMAM",
+        "note": "How far one primary, replicas and pooling really go."
+      },
+      {
+        "title": "PostgreSQL connection management and per-client process model explained",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=o7qLKfILuD8",
+        "note": "Why Postgres connections are expensive and why poolers exist."
+      },
+      {
+        "title": "7 Must-know Strategies to Scale Your Database",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=_1IKwnbscQU",
+        "note": "A quick visual overview of the full ladder."
+      }
+    ],
+    "read": [
+      {
+        "title": "Scaling PostgreSQL to power 800 million ChatGPT users",
+        "source": "OpenAI",
+        "url": "https://openai.com/index/scaling-postgresql/",
+        "note": "Primary, replicas, PgBouncer and the limits they hit."
+      },
+      {
+        "title": "Partitioning GitHub's relational databases to handle scale",
+        "source": "GitHub Blog",
+        "url": "https://github.blog/news-insights/company-news/partitioning-githubs-relational-databases-scale/",
+        "note": "Domain partitioning with linters and Vitess, with numbers."
+      },
+      {
+        "title": "Replication Strategies - Synchronous, Asynchronous, and Semi-Synchronous",
+        "source": "arpitbhayani.me",
+        "url": "https://arpitbhayani.me/blogs/replication-strategies",
+        "note": "Short, clear comparison of the three modes."
+      },
+      {
+        "title": "Read-Your-Writes Consistency",
+        "source": "arpitbhayani.me",
+        "url": "https://arpitbhayani.me/blogs/read-your-write-consistency",
+        "note": "The guarantee, why replicas break it, and the routing fixes."
+      },
+      {
+        "title": "Amazon Aurora: Design considerations for high throughput cloud-native relational databases",
+        "source": "SIGMOD 2017 (Amazon Science)",
+        "url": "https://www.amazon.science/publications/amazon-aurora-design-considerations-for-high-throughput-cloud-native-relational-databases",
+        "note": "\"The log is the database\": replication moved into a quorum storage layer."
+      }
+    ]
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": { "title": "Catalog to search via CDC, with price and stock joined at read time", "output": "catalog-sync.html", "quality_profile": "showcase" },
+  "stages": [ { "label": "Source of truth" }, { "label": "Capture" }, { "label": "Log" }, { "label": "Index" }, { "label": "Serve" } ],
+  "nodes": [
+    { "id": "pg", "type": "database", "label": "Postgres", "sublabel": "catalog + inventory", "tag": "truth", "stage": 0, "row": 1,
+      "explanation": "The only place writes go. Sellers edit titles and attributes, the pricing service changes prices, checkout decrements stock. Every committed change is also appended to the write-ahead log (WAL)." },
+    { "id": "cdc", "type": "backend", "label": "Debezium", "sublabel": "tails the WAL", "stage": 1, "row": 1,
+      "explanation": "Change data capture: reads committed row changes from the WAL like a replica and emits one event per change. Because it reads after commit, search can never contain a product the database rolled back." },
+    { "id": "topic", "type": "messagebus", "label": "Kafka", "sublabel": "key = product_id", "stage": 2, "row": 1,
+      "explanation": "Keying by product_id keeps all changes to one product in order on one partition. The log is retained, so a brand-new index can be rebuilt by replaying it." },
+    { "id": "indexer", "type": "backend", "label": "Indexer", "sublabel": "denormalize + bulk", "stage": 3, "row": 0,
+      "explanation": "Joins product, brand and category rows into one search document and sends bulk requests. It drops events that only change exact stock counts, and only re-indexes when the coarse in_stock flag flips." },
+    { "id": "es", "type": "database", "label": "Search index", "sublabel": "Elasticsearch / OpenSearch", "tag": "~1 s stale", "stage": 4, "row": 0,
+      "explanation": "Holds slow-changing text, attributes, category and the in_stock flag. New writes become searchable after the next refresh (1 s by default), so it is always slightly behind the database." },
+    { "id": "redis", "type": "database", "label": "Price + stock", "sublabel": "Redis / DB read", "tag": "fresh", "stage": 3, "row": 2,
+      "explanation": "Hot fields that change every minute are read at render time from Redis or a replica, keyed by product_id, for only the 24 products on the page." },
+    { "id": "api", "type": "backend", "label": "Listing API", "sublabel": "search, then hydrate", "stage": 4, "row": 2,
+      "explanation": "Sends the query to the search index, gets back 24 product IDs plus facet counts, then fetches current price and stock for those IDs and merges them before responding." }
+  ],
+  "flows": [
+    { "id": "f1", "from": "pg", "to": "cdc", "label": "WAL stream", "variant": "emphasis" },
+    { "id": "f2", "from": "cdc", "to": "topic", "label": "row changed", "variant": "emphasis" },
+    { "id": "f3", "from": "topic", "to": "indexer", "label": "consume" },
+    { "id": "f4", "from": "indexer", "to": "es", "label": "bulk upsert", "variant": "emphasis" },
+    { "id": "f5", "from": "topic", "to": "redis", "label": "price/stock", "variant": "dashed" },
+    { "id": "f6", "from": "es", "to": "api", "label": "24 IDs + facets" },
+    { "id": "f7", "from": "redis", "to": "api", "label": "hydrate" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Why CDC, not dual writes", "items": ["App writes only to Postgres", "Search is rebuilt by replay"] },
+    { "dot": "amber", "title": "What stays out of the index", "items": ["Exact stock counts and live prices", "Checkout re-checks stock in Postgres"] }
+  ]
+}

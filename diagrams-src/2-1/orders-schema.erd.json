@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "diagram_type": "erd",
+  "meta": { "title": "A small shop schema: keys, constraints, and where indexes go", "locale": "en", "output": "orders-schema.html", "quality_profile": "showcase" },
+  "layout": { "mode": "grid", "gapY": 40, "gapX": 72 },
+  "entities": [
+    { "id": "customers", "label": "customers", "tag": "accounts", "row": 0, "col": 0,
+      "attributes": [
+        { "name": "id", "type": "bigint", "key": "pk" },
+        { "name": "email", "type": "text not null", "key": "uk" },
+        { "name": "name", "type": "text" },
+        { "name": "created_at", "type": "timestamptz" }
+      ] },
+    { "id": "orders", "label": "orders", "tag": "checkout", "row": 0, "col": 1,
+      "attributes": [
+        { "name": "id", "type": "bigint", "key": "pk" },
+        { "name": "customer_id", "type": "bigint not null", "key": "fk", "references": "customers.id" },
+        { "name": "status", "type": "text check(...)" },
+        { "name": "total_cents", "type": "bigint check(>=0)" },
+        { "name": "created_at", "type": "timestamptz" }
+      ] },
+    { "id": "order_items", "label": "order_items", "tag": "checkout", "row": 1, "col": 1,
+      "attributes": [
+        { "name": "order_id", "type": "bigint", "key": ["pk", "fk"], "references": "orders.id" },
+        { "name": "product_id", "type": "bigint", "key": ["pk", "fk"], "references": "products.id" },
+        { "name": "quantity", "type": "int check(>0)" },
+        { "name": "unit_cents", "type": "bigint" }
+      ] },
+    { "id": "products", "label": "products", "tag": "catalog", "row": 1, "col": 0,
+      "attributes": [
+        { "name": "id", "type": "bigint", "key": "pk" },
+        { "name": "sku", "type": "text not null", "key": "uk" },
+        { "name": "title", "type": "text" },
+        { "name": "price_cents", "type": "bigint" }
+      ] }
+  ],
+  "relationships": [
+    { "id": "o_c", "from": "orders", "to": "customers", "label": "placed by", "fromCardinality": "many", "fromOptional": true, "toCardinality": "one" },
+    { "id": "i_o", "from": "order_items", "to": "orders", "label": "line of", "fromCardinality": "many", "toCardinality": "one", "identifying": true },
+    { "id": "i_p", "from": "order_items", "to": "products", "label": "sells", "fromCardinality": "many", "fromOptional": true, "toCardinality": "one" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Constraints the DB enforces", "items": ["PK and UNIQUE build a B+tree index automatically", "FK: no order can point at a missing customer", "CHECK: totals and quantities cannot go negative"] },
+    { "dot": "amber", "title": "Indexes you add yourself", "items": ["orders(customer_id, created_at) for 'my recent orders'", "Postgres does not auto-index FK columns", "Each extra index is one more write per INSERT"] }
+  ]
+}

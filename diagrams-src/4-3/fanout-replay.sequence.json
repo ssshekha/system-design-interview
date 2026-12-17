@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Pub/sub fan-out to two gateways, then a reconnect that replays the gap",
+    "output": "fanout-replay.html",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Chat API",
+      "sublabel": "stateless",
+      "explanation": "Persists each message first, which assigns the next sequence number for the channel, then publishes it to the backplane."
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Store",
+      "sublabel": "channel seq",
+      "explanation": "Durable record of every message by (channel_id, seq). Replays come from here, never from the backplane."
+    },
+    {
+      "id": "bus",
+      "type": "messagebus",
+      "label": "Backplane",
+      "sublabel": "at-most-once",
+      "explanation": "Delivers to whichever gateways are subscribed right now. It keeps nothing for a gateway that is down."
+    },
+    {
+      "id": "gw1",
+      "type": "backend",
+      "label": "Gateway 1",
+      "sublabel": "Carol's socket",
+      "explanation": "Writes the frame into Carol's bounded outbound buffer. If that buffer is full, it coalesces or disconnects her rather than growing without limit."
+    },
+    {
+      "id": "gw2",
+      "type": "backend",
+      "label": "Gateway 2",
+      "sublabel": "Bob's socket",
+      "explanation": "Bob's phone went through a tunnel. Heartbeats stopped, so the gateway closed his socket; messages 42 and 43 were never delivered to him."
+    },
+    {
+      "id": "bob",
+      "type": "frontend",
+      "label": "Bob",
+      "sublabel": "last_seq = 41",
+      "explanation": "Reconnects after a jittered backoff and tells the gateway the last sequence number he rendered, so the server can fill the gap."
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 302,
+      "label": "Live fan-out (Bob offline)"
+    },
+    {
+      "from": 312,
+      "to": 486,
+      "label": "Reconnect and replay"
+    }
+  ],
+  "messages": [
+    {
+      "id": "persist",
+      "from": "api",
+      "to": "store",
+      "y": 165,
+      "label": "insert msg",
+      "note": "assigned seq 43"
+    },
+    {
+      "id": "pub",
+      "from": "api",
+      "to": "bus",
+      "y": 215,
+      "label": "publish ch:7 seq 43",
+      "variant": "emphasis"
+    },
+    {
+      "id": "to-gw1",
+      "from": "bus",
+      "to": "gw1",
+      "y": 245,
+      "label": "deliver",
+      "variant": "emphasis",
+      "note": "Carol gets it in ~100 ms"
+    },
+    {
+      "id": "to-gw2",
+      "from": "bus",
+      "to": "gw2",
+      "y": 292,
+      "label": "deliver (Bob gone)",
+      "variant": "dashed"
+    },
+    {
+      "id": "reconnect",
+      "from": "bob",
+      "to": "gw2",
+      "y": 330,
+      "label": "connect, resume ch:7 after 41",
+      "variant": "emphasis"
+    },
+    {
+      "id": "query",
+      "from": "gw2",
+      "to": "store",
+      "y": 360,
+      "label": "seq > 41 ?"
+    },
+    {
+      "id": "rows",
+      "from": "store",
+      "to": "gw2",
+      "y": 388,
+      "label": "seq 42, 43",
+      "variant": "return"
+    },
+    {
+      "id": "replay",
+      "from": "gw2",
+      "to": "bob",
+      "y": 416,
+      "label": "replay 42, 43",
+      "variant": "return",
+      "note": "client drops any seq it already has"
+    },
+    {
+      "id": "ping",
+      "from": "gw2",
+      "to": "bob",
+      "y": 472,
+      "label": "ping every ~25 s",
+      "variant": "dashed"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "api",
+      "from": 160,
+      "to": 220,
+      "type": "backend"
+    },
+    {
+      "participant": "gw2",
+      "from": 330,
+      "to": 422,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Backplane alone loses data",
+      "items": [
+        "At-most-once: offline means missed",
+        "Never replay from Redis Pub/Sub"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Sequence numbers fix it",
+      "items": [
+        "Client sends last seq on reconnect",
+        "Server replays the gap from the store"
+      ]
+    }
+  ]
+}

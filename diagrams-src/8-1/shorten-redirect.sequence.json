@@ -1,0 +1,211 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Shorten once, redirect a million times",
+    "output": "shorten-redirect.html",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    {
+      "id": "client",
+      "type": "external",
+      "label": "Browser",
+      "sublabel": "creator or clicker",
+      "explanation": "The same actor plays two roles: a creator who calls POST /shorten once, and many clickers who follow the short link. The two paths have very different scaling problems."
+    },
+    {
+      "id": "edge",
+      "type": "cloud",
+      "label": "CDN edge",
+      "sublabel": "near the user",
+      "explanation": "A content delivery network point of presence (PoP) a few milliseconds from the user. It can cache the redirect response for as long as Cache-Control allows, so popular links never reach your servers."
+    },
+    {
+      "id": "app",
+      "type": "backend",
+      "label": "Link service",
+      "sublabel": "stateless API",
+      "explanation": "Stateless servers that handle both shortening and redirecting. Each one keeps a leased block of IDs in memory, so issuing a new code is a local counter increment, not a network call."
+    },
+    {
+      "id": "kgs",
+      "type": "security",
+      "label": "Range allocator",
+      "sublabel": "hands out ID blocks",
+      "explanation": "A key generation service (KGS): one strongly consistent row or etcd key that holds 'next free ID'. A server atomically bumps it by one million and owns that block. If a server crashes, the unused part of its block is simply skipped."
+    },
+    {
+      "id": "cache",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "code to URL",
+      "explanation": "Cache-aside: read Redis first, fall back to the store on a miss, then fill Redis with a TTL. A GET takes about 0.1 to 0.5 ms inside the data center."
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "URL store",
+      "sublabel": "KV keyed by code",
+      "explanation": "The source of truth. A key-value store or Postgres table with the code as primary key. A unique constraint on code is the final guard against duplicates whatever ID scheme you use."
+    },
+    {
+      "id": "log",
+      "type": "messagebus",
+      "label": "Click log",
+      "sublabel": "Kafka-style stream",
+      "explanation": "Each redirect emits a small click event. A stream job aggregates counts per code per day. Nothing on the redirect path waits for analytics."
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 366,
+      "label": "Write path: rare, about 50 ms is fine"
+    },
+    {
+      "from": 376,
+      "to": 654,
+      "label": "Read path: about 100x more often, must be fast"
+    }
+  ],
+  "messages": [
+    {
+      "id": "post",
+      "from": "client",
+      "to": "app",
+      "y": 168,
+      "label": "POST /shorten {long URL}",
+      "variant": "emphasis"
+    },
+    {
+      "id": "lease",
+      "from": "app",
+      "to": "kgs",
+      "y": 200,
+      "label": "lease next block",
+      "variant": "dashed",
+      "note": "only when the local block runs out"
+    },
+    {
+      "id": "block",
+      "from": "kgs",
+      "to": "app",
+      "y": 266,
+      "label": "IDs 5,000,000 to 5,999,999",
+      "variant": "return"
+    },
+    {
+      "id": "insert",
+      "from": "app",
+      "to": "store",
+      "y": 298,
+      "label": "INSERT code, URL",
+      "variant": "emphasis",
+      "note": "id, then shuffle, then Base62"
+    },
+    {
+      "id": "created",
+      "from": "app",
+      "to": "client",
+      "y": 352,
+      "label": "201 sho.rt/aZ3kQ9x",
+      "variant": "return"
+    },
+    {
+      "id": "get",
+      "from": "client",
+      "to": "edge",
+      "y": 394,
+      "label": "GET /aZ3kQ9x",
+      "variant": "emphasis"
+    },
+    {
+      "id": "fwd",
+      "from": "edge",
+      "to": "app",
+      "y": 424,
+      "label": "edge miss: forward"
+    },
+    {
+      "id": "rget",
+      "from": "app",
+      "to": "cache",
+      "y": 454,
+      "label": "GET code"
+    },
+    {
+      "id": "rmiss",
+      "from": "cache",
+      "to": "app",
+      "y": 484,
+      "label": "miss",
+      "variant": "return"
+    },
+    {
+      "id": "sread",
+      "from": "app",
+      "to": "store",
+      "y": 514,
+      "label": "read by code",
+      "note": "then fill Redis with a TTL"
+    },
+    {
+      "id": "click",
+      "from": "app",
+      "to": "log",
+      "y": 566,
+      "label": "click event (async)",
+      "variant": "dashed"
+    },
+    {
+      "id": "resp",
+      "from": "app",
+      "to": "edge",
+      "y": 598,
+      "label": "301 + max-age=90",
+      "variant": "return"
+    },
+    {
+      "id": "loc",
+      "from": "edge",
+      "to": "client",
+      "y": 628,
+      "label": "Location: long URL",
+      "variant": "return",
+      "note": "edge and browser reuse it for 90 s"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "app",
+      "from": 168,
+      "to": 352,
+      "type": "backend"
+    },
+    {
+      "participant": "app",
+      "from": 424,
+      "to": 598,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Write path",
+      "items": [
+        "ID comes from a leased in-memory block",
+        "Unique constraint on code is the last guard"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Read path",
+      "items": [
+        "Edge, then Redis, then store",
+        "Status code is semantics; Cache-Control sets how often you see the click"
+      ]
+    }
+  ]
+}

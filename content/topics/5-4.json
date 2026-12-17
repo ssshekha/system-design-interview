@@ -1,0 +1,343 @@
+{
+ "id": "5.4",
+ "stage": 5,
+ "slug": "leader-election",
+ "title": "Leader Election for auto-recovery",
+ "summary": "How systems replace a dead leader automatically without ever having two: leases, quorums, Raft terms and fencing tokens.",
+ "readingMinutes": 25,
+ "level": "core",
+ "prerequisites": [
+  "5.3",
+  "2.3"
+ ],
+ "learningGoals": [
+  "Explain why failure detection cannot distinguish a dead leader from a slow or partitioned one, and why that causes split-brain",
+  "Calculate quorum sizes and failures tolerated for clusters of 2 to 7 nodes, and explain why even sizes add no fault tolerance",
+  "Walk through a Raft election: terms, randomised timeouts, votes and the election restriction",
+  "Use leases with fencing tokens to stop a paused \"zombie\" leader from corrupting external storage",
+  "State the FLP result precisely and explain how real systems stay safe anyway"
+ ],
+ "hook": "<p>21 October 2018, 22:52 UTC. Routine maintenance replaces a piece of optical network equipment, and GitHub's US East Coast data centre loses connectivity to its primary network hub for <strong>43 seconds</strong>.</p><p>That was long enough. GitHub's MySQL clusters were managed by Orchestrator, a failover tool that uses Raft consensus among its own nodes. The Orchestrator nodes on the West Coast and in the public cloud still formed a majority, saw the East Coast primaries as unreachable, and did exactly what they were built to do: they promoted West Coast replicas to be the new primaries. When the network came back, the East Coast databases held a few seconds of writes the West Coast did not have, and the West Coast went on accepting new writes the East Coast never received. Applications in the East were now writing across the continent, with much higher latency.</p><p>GitHub ran degraded for 24 hours and 11 minutes while it reconciled. The consensus algorithm worked perfectly; the decision it automated was still wrong for the application. Automatic leader replacement is one of the most powerful tools in resiliency and one of the easiest to get subtly wrong. This chapter shows how to do it safely.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>The ship's captain</strong><p>A ship has exactly one captain, because two people giving contradictory orders to the helm is worse than one person giving imperfect ones. If the captain is lost overboard, the crew needs a new one quickly, and the rule is clear: the highest-ranking officer present takes command. The hard case is when the captain is merely out of radio contact. Half the crew might promote the first mate while the captain, alive and on the other side of the ship, keeps giving orders.</p></div><p>Many systems want exactly one node in charge: the database primary that accepts writes, the Kafka broker leading a partition, the scheduler that runs each cron job once. That node is the <strong>leader</strong>. Having one makes ordering and de-duplication simple, but it makes the leader a single point of failure. So when it fails, the others must <em>elect</em> a replacement automatically.</p><p>The danger is the radio-silence case. Two leaders at once, called <strong>split-brain</strong>, can accept conflicting writes, run the same job twice or corrupt data. Every technique in this chapter exists to make split-brain impossible, or at least harmless, even when nodes cannot tell whether the old leader is really gone.</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting leader election. Option one: no leader at all, with every node equal and work coordinated by idempotent operations or conflict-free data types. That works for many stateless services and some leaderless stores (Dynamo-style quorum systems). Option two: a fixed leader named in a config file, replaced by a human when it dies. That works when an RTO of 30 minutes or more (the time to page someone and let them act) is acceptable.</p><p>It comes back when you need a single writer or single scheduler <em>and</em> an RTO shorter than human reaction time. Then a machine must decide to replace the leader, and a machine can be wrong about whether the leader is dead.</p>",
+  "essence": "<p>We want exactly one decider, but in an asynchronous network no node can know for sure whether the current one is dead or just slow or unreachable. So any automatic replacement risks two deciders. Safety must therefore come from <strong>overlapping majorities and monotonically increasing epochs</strong>, not from timeouts; timeouts only decide <em>when to try</em>.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"If the leader does not answer a ping for 10 s, it is dead.\" It may be paused, overloaded or on the other side of a partition, and still acting as leader.",
+    "\"An even-sized cluster splits in half and causes split-brain.\" A 2 to 2 split leaves neither side with a majority: safe, but unavailable. The real problem is that the fourth node adds cost without adding fault tolerance.",
+    "\"Holding a valid lease means it is safe to write.\" A process can pause after checking its lease and write after it has expired.",
+    "\"FLP says consensus is impossible.\" It says a deterministic protocol cannot guarantee termination in a fully asynchronous system with one crash; safety is still achievable."
+   ],
+   "kept": [
+    "Timeouts can only suspect failure; they can never confirm it.",
+    "Pauses of seconds (garbage collection, VM migration, disk stalls) happen in production.",
+    "Clocks drift, so any lease relies on a bounded drift assumption.",
+    "Any two majorities of the same N nodes share at least one node."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "Majority of N = floor(N/2) + 1; tolerates N minus majority failures: N = 3 tolerates 1, 4 tolerates 1, 5 tolerates 2, 7 tolerates 3",
+    "why": "Odd sizes are the efficient choice; even sizes raise the quorum without raising tolerance."
+   },
+   {
+    "fact": "Two majorities of the same cluster always intersect",
+    "why": "So two candidates cannot both win the same term, and a committed write is always seen by the next leader's quorum."
+   },
+   {
+    "fact": "Raft paper suggests 150 to 300 ms election timeouts; etcd defaults to 100 ms heartbeats and a 1,000 ms election timeout",
+    "why": "Failover takes about 1 to 2 election timeouts: roughly 1 to 2 s with etcd defaults, about 15 s with Kubernetes lease defaults."
+   },
+   {
+    "fact": "Rule of thumb: broadcast time much less than election timeout much less than mean time between failures",
+    "why": "Too short a timeout causes needless elections on network jitter; too long makes failover slow. etcd advises an election timeout of at least 10x the round-trip time."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: a hard-coded leader, replaced by a human",
+    "text": "<p>The config file says <code>db-1</code> is primary. When it dies, an engineer is paged, checks, and promotes <code>db-2</code>.</p>",
+    "breaks": "RTO is human time: 30 minutes or more at 3 a.m. Fine for some systems, too slow for most user-facing ones."
+   },
+   {
+    "title": "v1: a watchdog script",
+    "text": "<p>A script on the replica pings the primary every second; after 10 s of silence it promotes the replica.</p>",
+    "breaks": "A network partition or a long pause makes the replica promote itself while the old primary is still alive and accepting writes: two primaries, divergent data (split-brain)."
+   },
+   {
+    "title": "v2: a lease in one database",
+    "text": "<p>Nodes compete to write a row <code>(leader, expires_at)</code> with a conditional update; the holder renews it every few seconds and only the holder acts.</p>",
+    "breaks": "The lock database is itself a single point of failure, and a leader that pauses past its expiry can wake up and keep writing after someone else has the lease."
+   },
+   {
+    "title": "v3: a lease in a consensus store, plus fencing tokens",
+    "text": "<p>Keep the lease in etcd, ZooKeeper or Consul (3 or 5 nodes running Raft, Zab or similar) so the lock service survives failures and never grants two leases at once. Each grant carries a monotonically increasing token, and the storage being protected rejects any write with an older token.</p>",
+    "breaks": "Partial network failures and failover policies that ignore topology can still promote the wrong node (GitHub 2018), and repeated elections under a flaky link can leave no stable leader (Cloudflare 2020)."
+   },
+   {
+    "title": "v4: consensus inside the data system, with guard rails",
+    "text": "<p>Build the system itself on Raft (etcd, CockroachDB, Kafka's KRaft), so leadership and replicated data share one log and the Raft term acts as the fencing epoch. Enable PreVote and CheckQuorum, tune timeouts to measured round-trip times, and constrain failover by region or topology so a valid election is also an acceptable one.</p>",
+    "breaks": "Nothing is free: elections still cost a second or more of write unavailability, and stale reads remain possible unless reads also go through the quorum (ReadIndex) or leader leases."
+   }
+  ],
+  "validate": "<p>Test it the way Jepsen does. Kill the leader; partition the cluster 2 to 3 in both directions; pause the leader with <code>SIGSTOP</code> for longer than its lease, then resume it; introduce one-way packet loss. Throughout, record every acknowledged write and every leader observation, and assert: at most one leader per term; no acknowledged write is lost; every write carrying a stale token is rejected; and the measured failover time is within the RTO.</p><p>What breaks it: election timeouts below real network jitter (constant elections), leases that rely on synchronised wall clocks, storage that does not check tokens, and quorum topologies that let a remote minority of the <em>application</em> win the majority of the <em>election</em>.</p>"
+ },
+ "sections": [
+  {
+   "id": "why-leader",
+   "heading": "Why have a leader, and why replacing it is hard",
+   "body": "<p>Coordinating many equal nodes is expensive: every decision needs agreement. Picking one node to decide makes life simple. A single database primary orders all writes; a single Kafka partition leader appends messages in one sequence; a single Kubernetes controller-manager reconciles each object; a single scheduler fires each cron job exactly once. The rest of the system just follows.</p><p>The price is that the leader is a single point of failure, so it must be replaced <em>automatically</em> when it dies, and replaced <em>safely</em>: there must never be two leaders acting at once, or if there briefly are, the old one must be unable to do harm.</p><p>Why is that hard? Because <strong>failure detection is guesswork</strong>. Nodes detect failure with heartbeats: \"if I have not heard from the leader for T seconds, I suspect it is dead.\" But silence has many causes: the leader crashed; it is alive but paused for 20 s in garbage collection; it is fine but the network between us dropped; it is overloaded and its heartbeats are queued. From the follower's side these look identical. Adaptive detectors such as phi-accrual (used by Cassandra and Akka) turn the guess into a probability that reflects recent heartbeat timing, but they are still guesses. Every split-brain story starts here: a node decided the leader was dead when it was not.</p>"
+  },
+  {
+   "id": "approaches",
+   "heading": "Three ways to elect a leader",
+   "body": "<p>In increasing order of rigour and complexity:</p><p><strong>1. A lock row or advisory lock in a database.</strong> <code>UPDATE leader SET holder = 'me', expires = now() + 10s WHERE expires &lt; now()</code>, or PostgreSQL's <code>pg_try_advisory_lock</code>. Simple, and fine for low-stakes jobs such as \"only one instance sends the daily email\", provided the work is idempotent. The database becomes a dependency, and expiry relies on clocks.</p><p><strong>2. A lease in a strongly consistent coordination service.</strong> The most common pattern in practice; the Amazon Builders' Library calls leases the most widely used leader election mechanism at Amazon. A <strong>lease</strong> is a lock with a time limit: the holder must renew it before it expires, or someone else may take it. The service storing it must be strongly consistent and highly available itself, which is why people use etcd, ZooKeeper or Consul (each a 3- or 5-node consensus cluster), or a DynamoDB conditional write. ZooKeeper's version is an <em>ephemeral node</em> that disappears when the holder's session dies. Kubernetes uses <code>Lease</code> objects stored in etcd; its components default to a 15 s lease duration, a 10 s renew deadline and a 2 s retry period.</p><p><strong>3. Consensus built into the system.</strong> When the leader also owns replicated state, such as a database log, it is cleaner to run a consensus protocol like Raft or Paxos among the data nodes themselves, so leadership and data agreement are the same mechanism. etcd, CockroachDB, TiKV, Consul and Kafka's KRaft mode do this.</p><div class=\"callout note\"><strong>Textbook algorithms</strong><p>Courses often teach the Bully algorithm (the highest ID that answers wins) and ring algorithms such as LCR or Hirschberg-Sinclair (IDs circulate around a ring). They build intuition about messages and comparisons, but they assume reliable failure detection and are not used for production leader election. Use a battle-tested coordination service instead of writing your own.</p></div>"
+  },
+  {
+   "id": "quorums",
+   "heading": "Quorums: why majorities make two leaders impossible",
+   "body": "<p>The core trick of safe election is simple: a candidate becomes leader only if a <strong>majority</strong> of the cluster votes for it, and each node votes at most once per election round. Any two majorities of the same N nodes must share at least one node, because together they contain more than N members. That shared node cannot vote for both candidates, so <strong>two leaders cannot both be elected in the same round</strong>.</p><p>With N nodes, the majority is floor(N/2) + 1, and the cluster keeps working as long as a majority is alive and connected. To tolerate f failures you need N = 2f + 1 nodes:</p><ul><li>N = 2: majority 2, tolerates <strong>0</strong> failures. Worse than one node: twice the hardware, and either failure stops it.</li><li>N = 3: majority 2, tolerates <strong>1</strong>.</li><li>N = 4: majority 3, tolerates <strong>1</strong>, the same as 3.</li><li>N = 5: majority 3, tolerates <strong>2</strong>.</li><li>N = 7: majority 4, tolerates <strong>3</strong>.</li></ul><p><strong>What is wrong with even sizes?</strong> It is often said that a 4-node cluster \"splits into two halves and gets split-brain\". It does not: in a 2 to 2 split, <em>neither</em> side has the 3 votes needed, so neither elects a leader. That is safe, just unavailable. The real problem is that the fourth node adds cost, a larger quorum to wait for on every write, and one more machine that can fail, without letting you tolerate any more failures than 3 nodes. That is why coordination clusters are almost always 3 or 5 nodes, and spread across 3 availability zones so that losing one zone leaves a majority.</p><div class=\"callout tip\"><strong>Placement matters as much as size</strong><p>5 nodes in 2 zones, placed 3 + 2, cannot survive losing the zone with 3. Spread them 2 + 2 + 1 across three zones and any single zone can fail. GitHub's 2018 incident is the reverse lesson: the majority side was correct by the rules of Raft but in the wrong place for the application.</p></div>"
+  },
+  {
+   "id": "raft",
+   "heading": "Raft elections step by step",
+   "body": "<p>Raft (Ongaro and Ousterhout, 2014) was designed to be understandable, and its election is the clearest way to see these ideas work together. Each node is a <strong>follower</strong>, a <strong>candidate</strong> or the <strong>leader</strong>. Time is divided into numbered <strong>terms</strong>; each term has at most one leader.</p><ol><li><strong>Heartbeats.</strong> The leader sends periodic AppendEntries messages (empty ones serve as heartbeats). A follower that hears nothing for its <strong>election timeout</strong> suspects the leader is gone.</li><li><strong>Randomised timeouts.</strong> Each follower picks its timeout at random from a range such as 150 to 300 ms. Randomness means one node usually times out first and wins before others even start, avoiding repeated ties.</li><li><strong>Becoming a candidate.</strong> The first follower to time out increments the term (say 5 to 6), votes for itself and sends RequestVote to all others.</li><li><strong>Voting.</strong> A node grants its vote if it has not yet voted in this term <em>and</em> the candidate's log is at least as up to date as its own (the <strong>election restriction</strong>). That second rule guarantees that a new leader already has every committed entry.</li><li><strong>Winning.</strong> With votes from a majority, the candidate becomes leader for term 6 and immediately sends heartbeats, which stop other elections.</li><li><strong>Split votes.</strong> If two candidates split the votes and nobody reaches a majority, both time out and try again with term 7, then 8 if needed. So a new leader's term is <em>greater</em> than the old one, not necessarily exactly one greater. The invariant to check is <strong>at most one leader per term</strong>.</li><li><strong>Stepping down.</strong> Any node that sees a message with a higher term than its own updates its term and becomes a follower. When a partition heals, the old leader receives a term-6 message and steps down.</li></ol><p>In the 2 to 3 partition in the diagram, the old leader A can still talk to B, but any write it accepts reaches only 2 of 5 nodes, so it can never be <em>committed</em>. When the partition heals, those uncommitted entries are overwritten by the new leader's log. Clients whose writes were never acknowledged retry against the new leader.</p><div class=\"callout warn\"><strong>Stale reads from an isolated leader</strong><p>A minority leader cannot commit writes, but if it answers <em>reads</em> from its local state, clients connected to it will see old data while the majority moves on. Raft implementations prevent this with ReadIndex (confirm leadership with a quorum heartbeat before answering), leader leases (bounded-clock assumptions), or CheckQuorum (a leader steps down if it has not heard from a majority recently). Check which one your system uses before assuming reads are linearizable.</p></div>",
+   "diagram": "raft-election"
+  },
+  {
+   "id": "fencing",
+   "heading": "Zombie leaders and fencing tokens",
+   "body": "<p>Leases have a subtle hole. Worker 1 holds a 10 s lease to be the only writer to a storage system. It checks that its lease is valid, then is frozen for 20 s by a stop-the-world garbage collection. While frozen, its lease expires and Worker 2 acquires it and starts writing. Then Worker 1 wakes up, with no idea that 20 s have passed, and completes its write. Two writers, corrupted data. Checking the lease immediately before writing does not help: the pause can happen between the check and the write, or the write can sit in a network buffer.</p><p>The fix, described by Martin Kleppmann and used by Google's Chubby as \"sequencers\", is a <strong>fencing token</strong>. Every time the lock service grants the lease, it also returns a number that only ever increases: 33, then 34, and so on. The holder includes its token with every write. The <em>storage</em> remembers the highest token it has accepted and rejects any write with a smaller one. When the zombie Worker 1 finally writes with token 33, storage has already seen 34 and refuses it.</p><p>The key insight: safety is enforced by the <strong>resource being protected</strong>, not by the client's belief about its lease, because the client's belief can be stale without it knowing. If the storage cannot check tokens, a lease alone cannot give you mutual exclusion. Practical token sources are etcd's revision number, ZooKeeper's zxid or znode version, and database generation counters.</p><p><strong>How this relates to Raft terms.</strong> Inside a Raft cluster, the term already plays the role of a fencing token: followers reject AppendEntries from any leader with an older term, so a deposed leader is fenced automatically. Separate fencing tokens are needed when a leader elected through a lock or lease talks to <em>external</em> resources (a database, an object store, a payment provider) that are not part of the consensus group.</p>",
+   "diagram": "fencing-token"
+  },
+  {
+   "id": "flp-and-reality",
+   "heading": "FLP, partial partitions and what real outages teach",
+   "body": "<p><strong>The FLP result, stated precisely.</strong> Fischer, Lynch and Paterson proved in 1985 that in a fully asynchronous system, where messages can be delayed arbitrarily and there are no clocks, no <em>deterministic</em> consensus protocol can <em>guarantee termination</em> if even one process may crash. Note what it does not say. It does not say consensus is impossible, and it does not say systems must be unsafe. Raft and Paxos are always <strong>safe</strong> (never two leaders in a term, never conflicting committed values) and are <strong>live</strong> (eventually elect a leader and make progress) whenever the network is \"good enough\" for long enough, the model called partial synchrony. Randomised election timeouts help break the symmetric cases FLP describes. In practice this means that during bad network periods your cluster may be unable to elect a leader, but it will not elect two.</p><p><strong>Partial partitions.</strong> Real networks fail in stranger ways than \"connected\" or \"cut\". In November 2020 a partially failing switch at Cloudflare let some etcd nodes talk to each other while others could not, in inconsistent ways. One node repeatedly started elections and disrupted the cluster, while others kept voting for a different node, so there was no stable leader for a while. The database high-availability manager that depended on etcd then failed over a PostgreSQL primary, and the API and dashboard were degraded for 6 hours 33 minutes. Raft extensions exist precisely for this: <strong>PreVote</strong> makes a node check that it could win before incrementing the term, so a flaky node cannot keep disrupting a healthy leader, and <strong>CheckQuorum</strong> makes a leader step down when it loses contact with a majority.</p><p><strong>Valid is not the same as acceptable.</strong> GitHub's 2018 failover was a correct consensus decision that the application could not live with: primaries moved across the country, and the two sides had diverged. The fix was not a better algorithm but better <em>policy</em>: restricting which nodes may be promoted, and when, based on topology and application needs.</p><div class=\"callout tip\"><strong>Practical guidance</strong><p>Do not implement consensus yourself; use etcd, ZooKeeper, Consul, or your database's own high-availability system (Patroni, Orchestrator, managed RDS or Aurora). Keep the leader's responsibilities small, as AWS advises. Make the leader's actions idempotent so a duplicate is harmless. Tune election timeouts from measured round-trip times. And practise failover regularly so you know the RTO you really get.</p></div>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "raft-election",
+   "type": "sequence",
+   "title": "Raft election under a 2 | 3 partition",
+   "caption": "C times out first, wins votes from D and E for term 6, and leads the majority. A, isolated with B, can never commit; when the partition heals it sees term 6 and steps down."
+  },
+  {
+   "id": "fencing-token",
+   "type": "sequence",
+   "title": "Zombie leader vs fencing token",
+   "caption": "Worker 1 pauses past its lease; Worker 2 gets token 34 and writes. When Worker 1 wakes and writes with token 33, the storage rejects it, because safety is enforced at the resource."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "GitHub, October 2018",
+   "scenario": "A 43-second partition separated the East Coast data centre from the rest of GitHub's network.",
+   "how": "<p>Orchestrator, whose own nodes agree via Raft, had a majority on the West Coast and in the public cloud. It promoted West Coast replicas to primaries for several MySQL clusters. When connectivity returned, both coasts had writes the other lacked, and East Coast applications were now writing across the country. GitHub chose integrity over speed and ran degraded for 24 h 11 min. Afterwards they changed failover policy so that cross-region promotion would not happen automatically in this way. Lesson: quorum topology and promotion rules must reflect the application's constraints, not just the algorithm's.</p>"
+  },
+  {
+   "name": "Cloudflare, November 2020",
+   "scenario": "A partially failing network switch gave etcd nodes inconsistent views of who could talk to whom.",
+   "how": "<p>Elections repeated without a stable leader, and the database HA manager that relied on etcd triggered a PostgreSQL primary failover, with knock-on problems rebuilding replicas. API and dashboard were degraded for 6 h 33 min. Cloudflare's post \"A Byzantine failure in the real world\" explains how partial partitions defeat simple assumptions, and why mechanisms such as PreVote and CheckQuorum matter.</p>"
+  },
+  {
+   "name": "Kubernetes control plane",
+   "scenario": "kube-controller-manager and kube-scheduler run several replicas for high availability, but two active controllers would fight over the same objects.",
+   "how": "<p>Replicas compete for a <code>Lease</code> object in etcd; only the holder acts, and it must renew before its 10 s renew deadline within a 15 s lease, retrying every 2 s. If it fails to renew it stops working. Failover takes roughly the lease duration, around 15 s, a deliberate trade of speed for stability.</p>"
+  },
+  {
+   "name": "Google Chubby",
+   "scenario": "GFS and Bigtable each each needed a single coordinating primary node and a way to elect a new one safely.",
+   "how": "<p>Chubby is a lock service built on Paxos across 5 replicas. Systems elect a primary by acquiring a Chubby lock, and Chubby introduced <em>sequencers</em>, opaque tokens with the lock's generation number, that servers can check to reject requests from a former lock holder: fencing tokens in production since the mid-2000s.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Choosing an election mechanism",
+  "headers": [
+   "Mechanism",
+   "Great for",
+   "Hurts when",
+   "Example"
+  ],
+  "rows": [
+   [
+    "DB lock row / advisory lock",
+    "Low-stakes singleton jobs with idempotent work",
+    "DB is a single point of failure; clock-based expiry; no fencing",
+    "\"Only one instance sends the daily report\""
+   ],
+   [
+    "Lease in a consensus store",
+    "Most services that need one active instance",
+    "Storage that cannot check fencing tokens; lease tuning trades failover speed for stability",
+    "etcd lease, ZooKeeper ephemeral node, Kubernetes Lease"
+   ],
+   [
+    "Consensus inside the data system",
+    "Replicated state where leader and log must agree",
+    "Complexity; every write pays a quorum round trip",
+    "etcd, CockroachDB, Kafka KRaft"
+   ],
+   [
+    "Manual failover",
+    "Systems where wrong automatic failover is worse than downtime",
+    "RTO measured in human minutes",
+    "Cross-region database promotion at many companies"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "Failures tolerated",
+   "value": "N=3: 1, N=4: 1, N=5: 2, N=7: 3",
+   "note": "majority = floor(N/2) + 1; prefer odd N"
+  },
+  {
+   "label": "Raft paper election timeout",
+   "value": "150 to 300 ms (randomised)",
+   "note": "etcd defaults: 100 ms heartbeat, 1,000 ms election"
+  },
+  {
+   "label": "etcd tuning rule",
+   "value": "election timeout at least 10x RTT",
+   "note": "too low causes needless elections"
+  },
+  {
+   "label": "Kubernetes leader election",
+   "value": "15 s lease, 10 s renew, 2 s retry",
+   "note": "failover takes about 15 s"
+  },
+  {
+   "label": "GitHub 2018",
+   "value": "43 s partition, 24 h 11 min degraded",
+   "note": "a valid failover that the application could not absorb"
+  },
+  {
+   "label": "Cloudflare 2020",
+   "value": "6 h 33 min of API impact",
+   "note": "partial switch failure, unstable etcd elections"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "Promoting a replica because the primary missed a few pings",
+   "fix": "Silence is not death. Use a consensus-backed lease or election so only a majority-confirmed node can lead, and fence the old leader."
+  },
+  {
+   "mistake": "Relying on a lease check without fencing at the storage",
+   "fix": "A pause between the check and the write lets a zombie write. Pass a monotonically increasing token with every write and have the storage reject stale ones."
+  },
+  {
+   "mistake": "Running 2 or 4 coordination nodes",
+   "fix": "2 nodes tolerate no failures and 4 tolerate the same as 3. Use 3 or 5, spread over 3 failure domains."
+  },
+  {
+   "mistake": "Election timeouts shorter than real network jitter",
+   "fix": "Leaders get deposed constantly and writes stall. Measure round-trip times and set the election timeout to at least 10x RTT; enable PreVote."
+  },
+  {
+   "mistake": "Serving reads from the leader without confirming leadership",
+   "fix": "An isolated old leader returns stale data. Use ReadIndex, leader leases or CheckQuorum when reads must be up to date."
+  }
+ ],
+ "interview": "<p>Whenever your design has a single primary, expect \"what happens when it dies?\". A strong answer: followers detect missing heartbeats, a consensus-backed election (or a lease in etcd or ZooKeeper) picks a new leader only with a majority, the old leader is fenced by term or token so it cannot write, and failover takes about one to two election timeouts. Mention odd cluster sizes across three zones, the trade-off between fast failover and false failovers, and the GitHub 2018 lesson that automatic cross-region promotion needs policy guard rails.</p>",
+ "quiz": [
+  {
+   "q": "How many failures can clusters of 3, 4, 5 and 6 nodes tolerate while still electing a leader? Why do people say \"use odd numbers\"?",
+   "a": "<p>Majorities are 2, 3, 3 and 4, so they tolerate 1, 1, 2 and 2 failures. Going from 3 to 4 or from 5 to 6 adds a machine and makes the quorum larger, so writes wait for more acknowledgements, without tolerating any additional failure. Odd sizes give the most fault tolerance per node. An even split such as 2 to 2 is safe (no majority anywhere, no leader) but unavailable.</p>"
+  },
+  {
+   "q": "In a 5-node Raft cluster, the leader A (term 5) is partitioned with B from C, D and E. Describe what happens on both sides, including to a client writing to A.",
+   "a": "<p>On the majority side, C, D or E times out, increments the term to 6 (or more after split votes), wins 3 votes and becomes leader; writes there commit normally. On the minority side, A still thinks it is leader of term 5 and accepts the client's write, but it can replicate only to B, 2 of 5 nodes, so the write is never committed and the client never gets a success (it times out). When the partition heals, A sees term 6, steps down, and its uncommitted entries are overwritten. If A served reads without ReadIndex or CheckQuorum, clients could have seen stale data during the partition.</p>"
+  },
+  {
+   "q": "A lab check says \"after killing the leader, the new leader must have term = old term + 1\". Why is that wrong, and what is the correct invariant?",
+   "a": "<p>If two followers time out at about the same time, they may split the vote, so nobody wins term 6; they retry with term 7, possibly 8. The new leader's term is therefore greater than the old one but not necessarily exactly one greater. The correct invariants are: at most one leader per term, and terms only increase.</p>"
+  },
+  {
+   "q": "Worker 1 holds a 10 s lease, pauses for 15 s, then writes to a database. What prevents corruption, and who must enforce it?",
+   "a": "<p>A fencing token. Each lease grant returns a strictly increasing number. Worker 2, which took the lease while Worker 1 was paused, has a higher token and has already written with it. When Worker 1 writes with its old token, the database compares it with the highest token it has seen and rejects it. The <em>database</em> must enforce it; Worker 1 cannot, because it does not know it paused.</p>"
+  },
+  {
+   "q": "State the FLP impossibility result precisely. Does it mean Raft is unsafe?",
+   "a": "<p>In a fully asynchronous system with no bound on message delays, no deterministic consensus protocol can guarantee that it will always terminate (reach a decision) if even one process may crash. It does not mean Raft is unsafe: Raft never violates safety (at most one leader per term, no conflicting commits) under any timing. What FLP rules out is a <em>guarantee of progress</em>; Raft makes progress whenever the network is timely enough (partial synchrony), with randomised timeouts to break ties.</p>"
+  }
+ ],
+ "lab": {
+  "title": "Leader election with an etcd lease and fencing tokens, then break it",
+  "lang": "Go or Python + etcd (Docker) + a toy storage service",
+  "goal": "<p>Run a 3-node etcd cluster, have several workers compete for leadership through an etcd lease, and protect a storage service with fencing tokens. Then kill, partition and pause nodes and prove that there is never more than one effective writer.</p>",
+  "steps": [
+   "Start a 3-node etcd cluster with Docker Compose. Use <code>etcdctl endpoint status</code> to see which node is the Raft leader and its term.",
+   "Write a worker that uses etcd's election API (Go: <code>concurrency.NewElection</code>; Python: a lease plus a transaction on a key) to campaign for leadership with a 5 s lease. When elected, record the key's revision as its fencing token.",
+   "Write a tiny storage service with <code>POST /write {token, value}</code>. It stores the highest token seen and rejects any write with a smaller token with HTTP 409. Log every accepted and rejected write.",
+   "Run 3 workers. The leader writes an incrementing counter with its token every 200 ms. Kill the leader with <code>kill -9</code> and measure how long until a new leader writes.",
+   "Zombie test: <code>kill -STOP</code> the leader for 10 s (longer than the lease), let another worker take over, then <code>kill -CONT</code>. Confirm that the zombie's writes are rejected with 409.",
+   "Repeat the zombie test with token checking disabled in the storage and observe the interleaved writes from two leaders.",
+   "Stop one etcd node, then two. Observe that the cluster still works with 2 of 3 and refuses all lease operations with 1 of 3."
+  ],
+  "checks": [
+   "At no point does storage accept a write with a token lower than one it has already accepted.",
+   "With fencing disabled, you can show two workers' writes interleaving after the pause; with it enabled, you cannot.",
+   "Measured failover time is roughly the lease TTL plus the campaign time, and you can explain the number.",
+   "With 2 of 3 etcd nodes stopped, no worker becomes leader (safe but unavailable), and leadership resumes when a majority returns."
+  ]
+ },
+ "keyTakeaways": [
+  "A leader simplifies coordination but must be replaced automatically and safely: never two leaders acting at once.",
+  "Failure detection only suspects; a slow or partitioned leader looks dead, which is the root of every split-brain.",
+  "Majority quorums make two leaders in one term impossible; use 3 or 5 nodes across 3 failure domains, since even sizes add no fault tolerance.",
+  "Raft elects with randomised timeouts, one vote per term and the election restriction; terms fence old leaders inside the cluster, fencing tokens fence them at external resources.",
+  "FLP limits guaranteed progress, not safety: well-built systems may stall during bad networks but never elect two leaders, and failover policy must still match the application."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "Designing for Understandability: The Raft Consensus Algorithm",
+    "channel": "Diego Ongaro",
+    "url": "https://www.youtube.com/watch?v=vYp4LYbnnW8",
+    "note": "Raft's co-author explains terms, elections and log replication."
+   },
+   {
+    "title": "Distributed Systems 6.2: Raft",
+    "channel": "Martin Kleppmann",
+    "url": "https://www.youtube.com/watch?v=uXEYuDwm7e4",
+    "note": "A careful lecture walk-through of Raft's rules."
+   },
+   {
+    "title": "Unsolvable Distributed Consensus and The Two Generals' Problem",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=DnOlqghKJMY",
+    "note": "Why agreement over an unreliable network is fundamentally hard."
+   }
+  ],
+  "read": [
+   {
+    "title": "How to do distributed locking",
+    "source": "Martin Kleppmann",
+    "url": "https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html",
+    "note": "GC pauses, zombie lock holders and why fencing tokens are mandatory."
+   },
+   {
+    "title": "Leader election in distributed systems",
+    "source": "Amazon Builders' Library",
+    "url": "https://aws.amazon.com/builders-library/leader-election-in-distributed-systems/",
+    "note": "Leases in practice at Amazon, and how to keep leader work safe."
+   },
+   {
+    "title": "In Search of an Understandable Consensus Algorithm",
+    "source": "Ongaro and Ousterhout (USENIX ATC 2014)",
+    "url": "https://raft.github.io/raft.pdf",
+    "note": "The Raft paper; sections on leader election and safety are very readable."
+   },
+   {
+    "title": "October 21 post-incident analysis",
+    "source": "GitHub Blog",
+    "url": "https://github.blog/2018-10-30-oct21-post-incident-analysis/",
+    "note": "A consensus-driven failover that was valid but wrong for the application."
+   }
+  ]
+ }
+}

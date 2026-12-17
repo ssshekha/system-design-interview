@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Cache layers, their hit cost, and who can invalidate them", "output": "cache-layers.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "browser", "type": "frontend", "label": "Browser cache", "sublabel": "hit ≈ 0 ms · TTL only",
+      "explanation": "The HTTP cache inside the user's browser or app. A fresh hit costs no network at all. You cannot purge it: only its max-age running out, or a new URL, will make it fetch again." },
+    { "id": "dns", "type": "cloud", "label": "DNS resolver", "sublabel": "caches name → IP",
+      "explanation": "A side lookup, not a hop: the client asks which IP address serves the hostname, caches the answer for the record's TTL, then connects. Responses never pass through DNS." },
+    { "id": "edge", "type": "cloud", "label": "CDN edge PoP", "sublabel": "hit ≈ 10–30 ms · purge API",
+      "explanation": "A point of presence (PoP) in a city near the user. A hit saves the long-haul round trip to your origin. Popular content hits well; long-tail content often misses at each PoP." },
+    { "id": "shield", "type": "cloud", "label": "CDN shield tier", "sublabel": "collapses PoP misses",
+      "explanation": "An upper-tier cache that edge PoPs ask before the origin. Hundreds of PoP misses for the same object become one origin request." },
+    { "id": "proxy", "type": "backend", "label": "Reverse proxy", "sublabel": "Nginx / Varnish · purge",
+      "explanation": "A shared HTTP cache in your own datacenter, in front of the app. It may only store responses that HTTP rules say are cacheable and must never store one user's private page for another." },
+    { "id": "app", "type": "backend", "label": "App + L1", "sublabel": "hit ≈ 100 ns · short TTL",
+      "explanation": "An in-process cache (Caffeine, a Go LRU). Fastest possible hit, but every server holds its own copy, so invalidation needs a broadcast or a short TTL." },
+    { "id": "l2", "type": "database", "label": "Redis L2", "sublabel": "hit ≈ 0.5 ms · DEL / CDC",
+      "explanation": "Shared cache for dynamic data. You can delete a key in about a millisecond, which is why application data is cached here rather than in browsers." },
+    { "id": "db", "type": "database", "label": "Database", "sublabel": "buffer pool · 1–10 ms",
+      "explanation": "Even the database caches: its buffer pool and the OS page cache keep hot pages in RAM, and materialized views or precomputed columns cache answers to expensive queries." }
+  ],
+  "connections": [
+    { "id": "b-dns", "from": "browser", "to": "dns", "label": "resolve name", "variant": "dashed" },
+    { "id": "b-edge", "from": "browser", "to": "edge", "label": "miss", "variant": "emphasis" },
+    { "id": "e-shield", "from": "edge", "to": "shield", "label": "miss", "variant": "emphasis" },
+    { "id": "s-proxy", "from": "shield", "to": "proxy", "label": "miss", "variant": "emphasis" },
+    { "id": "p-app", "from": "proxy", "to": "app", "label": "miss", "variant": "emphasis" },
+    { "id": "a-l2", "from": "app", "to": "l2", "label": "L1 miss" },
+    { "id": "a-db", "from": "app", "to": "db", "label": "L2 miss" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Closer to the user", "items": ["Cheaper hit, less origin load", "Harder or impossible to invalidate"] },
+    { "dot": "amber", "title": "Closer to the data", "items": ["Precise, fast invalidation", "Every hit still pays the trip there"] }
+  ]
+}

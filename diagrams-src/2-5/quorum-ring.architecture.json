@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Leaderless replication with N=3, W=2, R=2",
+    "output": "quorum-ring.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "client", "type": "external", "label": "Client", "sublabel": "put / get key k",
+      "explanation": "The client sends a request to any node. There is no single leader for the key: any of its replicas can accept a write." },
+    { "id": "coord", "type": "backend", "label": "Coordinator", "sublabel": "any node",
+      "explanation": "The node that received the request. It hashes k to find its N=3 replicas, sends the write to all three and reports success once W=2 acknowledge. For a read it asks replicas and waits for R=2 answers, returning the newest version it sees." },
+    { "id": "r1", "type": "database", "label": "Replica 1", "sublabel": "acked write v2",
+      "explanation": "Holds the new version v2." },
+    { "id": "r2", "type": "database", "label": "Replica 2", "sublabel": "acked write v2",
+      "explanation": "Holds v2 too. Because W + R = 4 > N = 3, any 2 replicas a read contacts must include at least one of these two, if every replica involved is one of the key's real home replicas." },
+    { "id": "r3", "type": "database", "label": "Replica 3", "sublabel": "down: missed v2",
+      "explanation": "Was unreachable during the write and still holds the old v1. It is repaired later by read repair or by background anti-entropy (Merkle-tree comparison)." },
+    { "id": "hint", "type": "database", "label": "Stand-in node", "sublabel": "holds a hint for R3",
+      "explanation": "Sloppy quorum: if too few home replicas are reachable, a different node accepts the write and keeps a hint to hand it to Replica 3 when it returns (hinted handoff). This keeps writes available, but a read quorum of home replicas might not see that write yet, so W + R > N no longer guarantees overlap." }
+  ],
+  "connections": [
+    { "id": "c-req", "from": "client", "to": "coord", "label": "put k=v2", "variant": "emphasis" },
+    { "id": "c-r1", "from": "coord", "to": "r1", "label": "ack", "variant": "emphasis" },
+    { "id": "c-r2", "from": "coord", "to": "r2", "label": "ack", "variant": "emphasis" },
+    { "id": "c-r3", "from": "coord", "to": "r3", "label": "timeout", "variant": "dashed" },
+    { "id": "c-hint", "from": "coord", "to": "hint", "label": "hinted write", "variant": "dashed" },
+    { "id": "c-handoff", "from": "hint", "to": "r3", "label": "handoff later", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Overlap", "items": ["W + R > N: read and write sets share a replica", "Makes stale reads less likely, not impossible"] },
+    { "dot": "amber", "title": "Still stale when", "items": ["Sloppy quorum, partial write failure", "Last-write-wins with skewed clocks"] }
+  ]
+}

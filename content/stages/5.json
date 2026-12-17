@@ -1,0 +1,22 @@
+{
+ "n": 5,
+ "slug": "resiliency",
+ "badge": "Stage 5 · Fault Tolerance & Recovery",
+ "title": "Resiliency",
+ "question": "Hardware, networks and dependencies fail partially and all the time. How do we stop one slow or dead node from taking the whole system down, and get back to a correct state afterwards?",
+ "summary": "Route around dead nodes, contain slow ones, never lose data, and replace a failed leader automatically without ever having two.",
+ "overview": "<p>By now your system has many machines: stateless app servers, replicated databases, caches and queues. More machines means more failures. With a thousand servers, something is broken every day, and the most dangerous failures are partial: a node that is slow rather than dead, a network link that drops some packets, a backup that ran but produced nothing. This stage is about designing so those everyday failures stay small.</p><p>The four topics are four defences, each against a different kind of failure. <strong>Load balancers (5.1)</strong> route around <em>dead</em> nodes, so a crash becomes lost capacity instead of an outage. <strong>Circuit breakers (5.2)</strong>, together with timeouts, careful retries and bulkheads, contain <em>slow</em> nodes so their latency does not cascade up the call graph. <strong>Data redundancy and recovery (5.3)</strong> makes sure a <em>lost</em> node, or a human mistake, does not mean lost data, sized by two numbers: RPO and RTO. <strong>Leader election (5.4)</strong> replaces a <em>lost leader</em> automatically and safely, using quorums, terms and fencing tokens so there is only ever one writer.</p><p>One real incident touches all four. On 21 October 2018, a 43-second network partition at GitHub triggered a consensus-driven database failover across the country; recovering to a consistent state took 24 hours and 11 minutes of restores and reconciliation. Keep it in mind as you read: load balancing, failure detection, replication, backups and leader election are not separate features but one chain, and the chain is only as strong as its least-tested link. After this stage you can design for failure explicitly, do the availability, retry-amplification, quorum and RPO/RTO arithmetic, and explain how each defence is tested.</p>",
+ "diagram": {
+  "id": "stage-map",
+  "type": "architecture",
+  "title": "Four defences against partial failure",
+  "caption": "Requests enter through a health-checked load balancer (5.1); outbound calls go through timeouts and circuit breakers (5.2); one elected leader takes writes, coordinated by a consensus store (5.4); replicas and backups keep the data recoverable (5.3)."
+ },
+ "topics": [
+  "5.1",
+  "5.2",
+  "5.3",
+  "5.4"
+ ],
+ "bridge": "<p>You can now keep a system running and correct while individual parts fail. But some resiliency tools in this stage quietly assumed building blocks we have not examined: the L4 tier used consistent hashing to keep flows stable, erasure-coded blob stores held the backups, and every service spoke some protocol to every other. At planet scale these primitives decide what is even affordable. Stage 6, <strong>Essentials at scale</strong>, opens them up: Bloom filters that answer \"definitely not here\" in a few bits, consistent hashing for moving as little data as possible, client-server communication protocols, blob storage in the style of S3, and an introduction to big-data processing.</p>"
+}

@@ -1,0 +1,342 @@
+{
+ "id": "5.3",
+ "stage": 5,
+ "slug": "data-redundancy-and-recovery",
+ "title": "Data Redundancy and Recovery",
+ "summary": "Replicas, backups, point-in-time recovery and erasure coding, sized by RPO and RTO, and why an untested backup is not a backup.",
+ "readingMinutes": 23,
+ "level": "core",
+ "prerequisites": [
+  "2.3",
+  "5.1"
+ ],
+ "learningGoals": [
+  "Define RPO and RTO and derive the replication, backup and standby choices they force",
+  "Explain why replicas are not backups, and which failure each layer of redundancy covers",
+  "Calculate restore time, storage overhead of replication vs erasure coding, and whether a restore can meet an RTO",
+  "Choose among the four disaster-recovery tiers (backup and restore, pilot light, warm standby, active/active)",
+  "Design a restore-testing routine that proves the RPO and RTO you claim"
+ ],
+ "hook": "<p>31 January 2017, late evening. A GitLab.com engineer, tired after hours fighting a replication problem, runs <code>rm -rf</code> on a PostgreSQL data directory. A second or two later he realises it is the <em>primary's</em> directory, not the replica's. About 300 GB of production data is gone.</p><p>No problem, they have backups. Five different mechanisms, in fact. Then the team discovers that the nightly <code>pg_dump</code> backups have been silently producing almost nothing, because the backup tool's version (9.2) did not match the database (9.6). Disk snapshots were not enabled for the database servers. The replica had just been wiped as part of the original repair. What saves them is an LVM snapshot an engineer took by hand, about 6 hours earlier, for a different reason.</p><p>Copying it back runs at roughly 60 Mbps because of slow staging disks. GitLab is down for about 18 hours and permanently loses 6 hours of data: issues, merge requests, comments and new accounts. Every one of those numbers, the 6 hours lost and the 18 hours down, was decided long before that night by choices about redundancy and recovery. This chapter is about making those choices deliberately.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>A photographer's pictures</strong><p>A careful photographer keeps the photos on a laptop, mirrors the laptop's disk to a second disk (so a dead drive loses nothing), syncs to the cloud (so a stolen laptop loses nothing), and once a month burns an archive to a drive kept at a friend's house. The mirror does not help if she deletes a folder by accident: it deletes the folder too, instantly. Only the archive remembers how things were last month.</p></div><p>Two different questions hide in \"keeping data safe\". <strong>Redundancy</strong> asks: if a copy is destroyed <em>right now</em>, is there another current copy? <strong>Recovery</strong> asks: if the <em>current</em> data is wrong (deleted, corrupted, encrypted by ransomware), can I get back to a moment when it was right, and how fast?</p><p>Two numbers turn those questions into engineering requirements. <strong>RPO</strong> (recovery point objective) is how much recent data you can afford to lose, measured backwards from the failure. <strong>RTO</strong> (recovery time objective) is how long you can afford to be down, measured forwards. Every design choice in this chapter buys a smaller RPO, a smaller RTO, or protection against another kind of failure, at a price.</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting all redundancy: one database on one disk, no backups. That is acceptable when the data is a <em>cache or derived</em> (rebuildable from a source of truth), for scratch and test environments, or when losing it is genuinely cheaper than protecting it.</p><p>For any system of record it breaks the first time a disk dies, which for a fleet is not a matter of if: with an annual failure rate of 1 to 2% per drive, a fleet of 1,000 drives loses one every few weeks. It also breaks the first time a human runs the wrong command, which no amount of hardware redundancy prevents.</p>",
+  "essence": "<p>Every device and every site eventually fails, and people make mistakes. Data that exists in only one place, <em>or only in one point in time</em>, will be lost. The job is to keep enough independent copies across both space (machines, zones, regions) and time (history), sized by how much loss and downtime the business can accept.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"We have replicas, so we have backups.\" Replicas copy DROP TABLE, bad migrations and ransomware instantly; they protect against hardware loss, not mistakes.",
+    "\"Synchronous replication means zero downtime.\" It means RPO near 0; a managed failover still takes about 60 to 120 s, and that is RTO.",
+    "\"A backup job that reports success produced a usable backup.\" GitLab's ran successfully every night and produced nearly empty files.",
+    "\"Erasure coding is strictly better than replication because it uses less space.\" Rebuilding one lost shard reads k others, costing network bandwidth and latency."
+   ],
+   "kept": [
+    "Restore time is bounded by bandwidth: data size divided by restore throughput.",
+    "Light in fibre covers about 200 km per millisecond, so synchronous cross-region commits add tens of milliseconds.",
+    "Redundancy only helps if copies fail independently; correlated failures (same rack, same batch, same bad deploy) defeat it."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "Restore time is about size / throughput: 1 TB at 1 Gbps is about 2.2 h; at 60 Mbps about 37 h",
+    "why": "Big databases cannot meet a short RTO by restoring from backup; they need a standby that is already running."
+   },
+   {
+    "fact": "N-way replication costs N x the storage; Reed-Solomon RS(k, m) costs (k + m) / k",
+    "why": "3x replication = 200% overhead; RS(8, 4) = 50%, RS(17, 3) about 18%, at the price of more expensive repair."
+   },
+   {
+    "fact": "Asynchronous replication: RPO = replication lag at the moment of failure",
+    "why": "If the replica is 4 s behind when the primary dies, promoting it loses 4 s of committed writes."
+   },
+   {
+    "fact": "Data is lost only if more copies fail than the scheme tolerates within one repair window",
+    "why": "Faster detection and repair increase durability as much as adding copies does."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: a single disk",
+    "text": "<p>One database server, data on its local disk.</p>",
+    "breaks": "One disk failure is total, permanent data loss. RPO = everything, RTO = forever."
+   },
+   {
+    "title": "v1: a nightly dump to object storage",
+    "text": "<p>A cron job runs <code>pg_dump</code> at 02:00 and uploads it to S3 or similar.</p>",
+    "breaks": "RPO is up to 24 h, restoring a large database takes hours, and nobody checks that the dump is usable, which is exactly how GitLab found itself with empty backups."
+   },
+   {
+    "title": "v2: a streaming replica plus daily snapshots",
+    "text": "<p>An asynchronous replica follows the primary within seconds and can be promoted if the primary dies. Snapshots are taken daily.</p>",
+    "breaks": "The replica copies a DROP TABLE instantly, so mistakes still cost up to 24 h of data. Async lag means losing the last seconds on failover."
+   },
+   {
+    "title": "v3: sync standby across zones, PITR, tested restores",
+    "text": "<p>A synchronous standby in another availability zone gives RPO about 0 for hardware or zone loss. Continuous WAL archiving on top of base backups gives point-in-time recovery to any second. A scheduled job restores a backup every day into a scratch environment and verifies it.</p>",
+    "breaks": "A whole-region outage takes primary, standby and possibly the backups with it, and keeping 3 full copies of cold data is expensive."
+   },
+   {
+    "title": "v4: cross-region DR, immutable copies, erasure coding for cold data",
+    "text": "<p>An async replica or pilot-light environment in a second region, backups copied to a separate account with object lock so production credentials cannot delete them, erasure coding for large cold blobs, and DR drills that measure real RTO. Active/active multi-region only if the business RTO and RPO truly demand it.</p>",
+    "breaks": "Cost and complexity rise steeply; active/active brings write conflicts and consistency problems (Stage 2). Each step must be justified by an RPO/RTO requirement, not by fashion."
+   }
+  ],
+  "validate": "<p>You have only the RPO and RTO you have <em>measured</em>. Run automated restore jobs that restore the latest backup into an isolated environment, check row counts and checksums against production, and record how long it took: that is your real RTO for this path. Once a month, do a point-in-time restore to \"5 minutes before\" a chosen moment. Alert when replication lag or the age of the newest archived WAL segment exceeds the RPO budget. Hold DR game days where you fail over to the secondary region for real.</p><p>What breaks it: backups stored with the same credentials as production (one compromised account deletes both), restore throughput that has never been measured, and a failover runbook that has never been run.</p>"
+ },
+ "sections": [
+  {
+   "id": "rpo-rto",
+   "heading": "RPO and RTO: two numbers that drive every choice",
+   "body": "<p>Draw a timeline with the disaster at time T. Look backwards: the newest point you can recover to is your <strong>recovery point</strong>, and the gap between it and T is the data you lose. The <strong>RPO</strong> is the maximum such gap you are willing to accept. Look forwards: the moment the service is correct and serving again is your recovery, and the gap from T is your downtime. The <strong>RTO</strong> is the maximum downtime you accept.</p><p>They are driven by different things:</p><ul><li><strong>RPO is driven by how often data leaves the machine.</strong> Nightly backups: RPO up to 24 h. WAL archived every minute: about 1 min. Asynchronous replica: the replication lag, usually seconds. Synchronous replica: about 0, because a commit is not acknowledged until a second copy has it.</li><li><strong>RTO is driven by how much work recovery needs.</strong> Restoring from backup is limited by data size and bandwidth: hours for terabytes. Promoting a running standby takes seconds to minutes. Active/active needs only rerouting traffic. Detection and human decision time count too, and they are often the biggest part.</li></ul><p>RPO and RTO are business decisions expressed as numbers. A bank ledger may need RPO = 0 and RTO of minutes. An analytics warehouse rebuilt nightly might accept RPO = 24 h and RTO = 1 day. Asking \"what does an hour of lost orders cost, and what does an hour of downtime cost?\" is how you choose, and it stops you buying active/active for a system that would be fine with backups.</p>",
+   "diagram": "rpo-rto"
+  },
+  {
+   "id": "replicas-vs-backups",
+   "heading": "Redundancy is not backup",
+   "body": "<p>A replica is a live copy that follows the primary as closely as possible. That is exactly what makes it useless against the most common causes of data loss. A <code>DELETE</code> without a <code>WHERE</code>, a migration that drops the wrong column, an application bug that writes garbage, ransomware that encrypts rows: all of them replicate to every replica within milliseconds. Replicas protect you against losing <em>a machine</em>. They cannot protect you against losing <em>the correct data</em>.</p><p>Map each threat to the layer that actually covers it:</p><ul><li><strong>Disk, host or availability zone fails:</strong> replicas. A synchronous standby in another zone gives RPO about 0.</li><li><strong>Whole region fails:</strong> a cross-region replica or backups stored in another region.</li><li><strong>Human error, bugs, logical corruption:</strong> backups with history, ideally point-in-time recovery, so you can rewind to just before the mistake.</li><li><strong>Attacker or rogue script with admin credentials:</strong> an <em>immutable</em> copy in a separate account, using write-once object lock, that production credentials cannot delete.</li></ul><p>The industry rule of thumb that summarises this is <strong>3-2-1</strong>: at least 3 copies of the data, on 2 different kinds of media or storage system, with 1 copy off-site. Modern versions add \"1 immutable copy\" and \"0 errors in restore tests\".</p><p><strong>Correlated failures</strong> are the other way redundancy lies to you. Three replicas in the same rack share a power supply and a top-of-rack switch. Disks from the same manufacturing batch tend to fail around the same age. A bad config push reaches every replica at once. Redundancy counts only across <em>independent failure domains</em>, which is why cloud databases place copies in different availability zones and why serious backups go to a different region and account.</p>",
+   "diagram": "redundancy-layers"
+  },
+  {
+   "id": "replication-modes",
+   "heading": "Replication modes and what they cost",
+   "body": "<p>Stage 2 covered replication for scaling reads. Here the question is what each mode does to RPO and RTO.</p><p><strong>Synchronous replication.</strong> The primary waits for at least one replica to confirm a write before acknowledging the commit. RPO is about 0 for failures of the primary, if failover promotes a synchronous replica. The cost is latency: every commit pays a round trip. Within a region across zones that is about 1 ms, acceptable for most systems. Across regions it is tens of ms (light in fibre covers roughly 200 km per ms, one way), which is why cross-region replication is usually asynchronous. Synchronous mode also hurts availability: if the only sync replica is down, the primary must either stop accepting writes or quietly downgrade to async.</p><p><strong>Quorum replication.</strong> Wait for a majority or a configured number of copies rather than all of them. PostgreSQL's <code>synchronous_standby_names</code> can say \"any 1 of these 2 standbys\"; Amazon Aurora writes 6 copies across 3 zones and acknowledges after 4. Quorums tolerate a slow or dead replica without stalling commits.</p><p><strong>Asynchronous replication.</strong> The primary commits locally and streams changes afterwards. Fastest, but RPO equals the replication lag when the primary dies, usually under a second, sometimes minutes under heavy load.</p><div class=\"callout warn\"><strong>RPO 0 is not RTO 0</strong><p>An Amazon RDS Multi-AZ deployment uses a synchronous standby, so a failover loses no committed data. But the failover itself typically takes 60 to 120 s: detecting the failure, promoting the standby and moving the DNS name. Applications must reconnect and retry during that window. Plan for it.</p></div>"
+  },
+  {
+   "id": "backups-pitr",
+   "heading": "Backups and point-in-time recovery",
+   "body": "<p><strong>Kinds of backup.</strong> A <em>full</em> backup copies everything. An <em>incremental</em> copies only what changed since the last backup of any kind (small and fast, but restoring needs the whole chain). A <em>differential</em> copies what changed since the last full (bigger, but restoring needs only two pieces). <em>Logical</em> backups such as <code>pg_dump</code> export SQL or rows: portable across versions and good for single tables, but slow to restore for big databases. <em>Physical</em> backups (file-level copies, disk snapshots) copy the storage directly: fast to restore, tied to the database version.</p><p><strong>Point-in-time recovery (PITR)</strong> combines a physical base backup with the database's <strong>write-ahead log</strong> (WAL: the sequential record of every change, which the database writes before changing data files). Archive every WAL segment continuously to object storage. To recover, restore the base backup and replay WAL up to a chosen timestamp or transaction, for example 13:59:30, just before the bad migration at 14:00. RPO becomes the archive interval (about a minute); history goes back as far as you retain base backups and WAL.</p><div class=\"callout tip\"><strong>Worked example: can a restore meet the RTO?</strong><p>The database is 2 TB and the restore pipeline sustains 200 MB/s. Copying the base backup takes 2,000,000 MB / 200 MB/s = 10,000 s, about <strong>2.8 h</strong>. Then 12 h of WAL must be replayed: at, say, 15x real-time speed, another 50 min or so. Add about 25 min to detect and decide and 15 min to verify: about <strong>4 h</strong>, matching the timeline above. If the business RTO is 1 h, no restore-from-backup plan can meet it. You need a warm standby already running, or a storage layer with fast snapshot clones. Do this arithmetic before the incident, not during it.</p></div><p><strong>Test restores, always.</strong> A backup you have not restored is a hope, not a backup (sometimes called a Schrödinger's backup: both working and broken until observed). GitLab had five backup and replication mechanisms and none worked when needed. Automate it: every day restore the newest backup into an isolated environment, run integrity checks, compare row counts and recent records with production, record the time taken and alert on failure.</p>"
+  },
+  {
+   "id": "erasure-coding",
+   "heading": "Erasure coding: durability for less storage",
+   "body": "<p>Keeping 3 full copies of every byte is simple and fast to repair, but it costs 3x the raw storage: 200% overhead. For petabytes of photos, videos and backups that is very expensive.</p><p><strong>Erasure coding</strong> splits an object into <em>k</em> data shards and computes <em>m</em> parity shards (Reed-Solomon is the classic code), written RS(k, m). Any k of the k + m shards are enough to rebuild the object, so it survives the loss of any m shards, and the storage cost is (k + m) / k.</p><ul><li>3x replication: survives 2 losses, costs 3.0x.</li><li>RS(6, 3): survives 3 losses, costs 1.5x.</li><li>RS(8, 4): survives 4 losses, costs 1.5x.</li><li>Backblaze's 17 + 3: survives 3 losses, costs about 1.18x.</li></ul><p>So why not erasure-code everything? <strong>Repair and read cost.</strong> To rebuild one lost shard of an RS(8, 4) object, a storage node must read 8 other shards over the network, compared with copying one replica. Reading normally touches k machines, so tail latency is worse, and small objects pay a large per-shard overhead. That is why systems use replication for hot, small or frequently written data and erasure coding for warm and cold data. Meta's f4 moved older (\"warm\") photos from 3.6x effective replication down to 2.8x or 2.1x, and Microsoft Azure Storage invented Local Reconstruction Codes, which add local parity so most repairs read only a few shards.</p><p><strong>Durability arithmetic.</strong> Data is lost only if more than m shards (or all replicas) fail before the system repairs the first loss. Shorter repair windows increase durability dramatically, which is why large stores rebuild in parallel across many machines. Amazon S3, for example, is designed for 99.999999999% (eleven nines) annual durability by storing data across at least three availability zones and repairing continuously.</p>"
+  },
+  {
+   "id": "dr-tiers",
+   "heading": "Disaster-recovery tiers: from backups to active/active",
+   "body": "<p>When a whole region or data centre is lost, how quickly can you run somewhere else? The AWS disaster-recovery whitepaper describes four standard strategies, from cheapest and slowest to most expensive and fastest.</p><ol><li><strong>Backup and restore.</strong> Backups are copied to another region; nothing runs there. On disaster, provision infrastructure (ideally from infrastructure-as-code) and restore. RPO and RTO in hours. Cheapest.</li><li><strong>Pilot light.</strong> The core data is continuously replicated to the DR region (for example a cross-region database replica), but application servers are off or minimal. On disaster, start and scale the compute. RTO in tens of minutes.</li><li><strong>Warm standby.</strong> A complete but scaled-down copy of production runs in the DR region all the time and can take traffic immediately, then scale up. RTO in minutes. You pay for a small always-on fleet.</li><li><strong>Multi-site active/active.</strong> Both regions serve real traffic all the time. Failover is just rerouting users; RTO near zero. RPO depends on how writes are replicated and conflicts resolved, which is where the difficulty lives (Stage 2).</li></ol><p>Choose the cheapest tier that meets the RPO and RTO. Many companies run active/active only for a small core (login, checkout) and use pilot light or backups for everything else. Whatever you choose, <strong>exercise it</strong>: an untested DR plan usually fails on something mundane, such as an expired certificate, a missing IAM permission or a hard-coded region name, at the worst possible time. Netflix's chaos engineering practice, which started with Chaos Monkey terminating instances and grew to evacuating whole regions, exists to turn these surprises into routine.</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "rpo-rto",
+   "type": "timeline",
+   "title": "RPO and RTO on an incident timeline",
+   "caption": "A bad migration at 14:00. Thanks to WAL archiving, data can be recovered to 13:59 (RPO about 1 min), but restoring a 2 TB base backup and replaying WAL takes until 18:00 (RTO 4 h). Times are illustrative."
+  },
+  {
+   "id": "redundancy-layers",
+   "type": "architecture",
+   "title": "Each copy protects against a different failure",
+   "caption": "Sync standby for zone loss, async cross-region replica for region loss, WAL archive and snapshots for human error, and an immutable off-account copy for attackers. Open each node to see what it does and does not cover."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "GitLab.com, January 2017",
+   "scenario": "An engineer deleted about 300 GB from the primary database's data directory while trying to fix replication. Backups turned out to be unusable.",
+   "how": "<p>The <code>pg_dump</code> backups had been failing silently due to a version mismatch, and other mechanisms were not enabled or not usable. Recovery came from a manual LVM snapshot about 6 hours old, copied over slow disks at roughly 60 Mbps. Result: about 18 hours down, about 6 hours of data lost (thousands of projects, comments and new users). GitLab's public postmortem led to tested, monitored backups and PITR. The lesson: RPO and RTO are what your <em>tested</em> recovery achieves.</p>"
+  },
+  {
+   "name": "GitHub, October 2018",
+   "scenario": "A 43-second network partition between US East Coast and West Coast data centres triggered an automatic database failover across the country.",
+   "how": "<p>After the partition healed, both coasts had accepted writes that the other lacked. GitHub chose data integrity over speed: they ran degraded for 24 hours and 11 minutes while restoring from backups, re-synchronising replicas and processing a backlog, and then reconciled the few seconds of conflicting writes. Redundancy existed, but recovery to a consistent state still took a day, mostly due to restore and replication time for very large datasets.</p>"
+  },
+  {
+   "name": "Meta f4 warm BLOB storage",
+   "scenario": "Hundreds of millions of photos per day are uploaded, then read far less as they age, yet were kept with high replication.",
+   "how": "<p>f4 stores warm BLOBs with Reed-Solomon coding within a data centre plus XOR coding across data centres, cutting the effective replication factor from 3.6x to 2.8x or 2.1x for over 65 PB. The trade-off is accepted because warm data is read rarely, so higher reconstruction cost on failure is acceptable.</p>"
+  },
+  {
+   "name": "Backblaze Vaults",
+   "scenario": "A cloud backup provider must store exabytes durably at a low price per GB.",
+   "how": "<p>Each file is split into 17 data shards and 3 parity shards spread over 20 storage pods in different cabinets; any 17 can rebuild the file, so it survives 3 simultaneous pod failures at about 18% overhead. Backblaze published its Reed-Solomon implementation as open source.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Disaster-recovery tiers",
+  "headers": [
+   "Strategy",
+   "Typical RPO / RTO",
+   "Cost",
+   "Pick it when"
+  ],
+  "rows": [
+   [
+    "Backup and restore",
+    "Hours / hours",
+    "Lowest: storage only",
+    "Internal tools, analytics, data you can afford to rebuild slowly"
+   ],
+   [
+    "Pilot light",
+    "Seconds to minutes / tens of minutes",
+    "Low: replicated data, compute off",
+    "Important systems that can tolerate a short outage"
+   ],
+   [
+    "Warm standby",
+    "Seconds / minutes",
+    "Medium: small always-on fleet",
+    "Customer-facing services with a tight RTO"
+   ],
+   [
+    "Active/active multi-site",
+    "Near zero / near zero",
+    "Highest, plus consistency complexity",
+    "Core revenue paths that must survive a region loss without noticeable downtime"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "Storage overhead",
+   "value": "3x replication = 200%; RS(8,4) = 50%; RS(17,3) about 18%",
+   "note": "erasure coding trades space for repair bandwidth"
+  },
+  {
+   "label": "RDS Multi-AZ failover",
+   "value": "typically 60 to 120 s",
+   "note": "RPO about 0, but RTO is still minutes"
+  },
+  {
+   "label": "Restore time",
+   "value": "2 TB at 200 MB/s = about 2.8 h",
+   "note": "before WAL replay; bandwidth bounds RTO"
+  },
+  {
+   "label": "S3 designed durability",
+   "value": "99.999999999% (11 nines)",
+   "note": "data stored across at least 3 availability zones"
+  },
+  {
+   "label": "GitLab 2017 outcome",
+   "value": "about 6 h of data lost, about 18 h down",
+   "note": "the RPO and RTO they actually had, not the ones on paper"
+  },
+  {
+   "label": "Meta f4",
+   "value": "3.6x to 2.1x effective replication",
+   "note": "for over 65 PB of warm photos"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "Treating replicas as backups",
+   "fix": "Replicas copy deletes and corruption instantly. Keep historical backups with point-in-time recovery for logical errors."
+  },
+  {
+   "mistake": "Never restoring a backup",
+   "fix": "Automate daily restores into an isolated environment with integrity checks, and alert on failure or slowness. Measure real RTO."
+  },
+  {
+   "mistake": "Backups deletable with production credentials",
+   "fix": "Copy backups to a separate account with object lock (write-once retention) so a compromised admin or a bad script cannot remove them."
+  },
+  {
+   "mistake": "Assuming a restore will meet the RTO",
+   "fix": "Compute size / throughput plus log replay plus decision time. If it exceeds the RTO, you need a warm standby, not a faster backup tool."
+  },
+  {
+   "mistake": "All copies in one failure domain",
+   "fix": "Place replicas in different availability zones and backups in another region; stagger hardware batches and config rollouts."
+  }
+ ],
+ "interview": "<p>When asked \"how do you make sure we never lose data?\", start by asking for RPO and RTO, then map them to mechanisms: sync or quorum replicas across zones for RPO about 0, PITR for human error, cross-region replicas or backups for region loss, and a DR tier that meets the RTO. State explicitly that replicas are not backups, show the restore-time arithmetic, and say how you would test restores. Mentioning the GitLab incident in one sentence shows you understand why.</p>",
+ "quiz": [
+  {
+   "q": "Define RPO and RTO. A system has an async replica that is typically 2 s behind and takes 90 s to promote. What are its RPO and RTO for a primary failure?",
+   "a": "<p>RPO is the maximum acceptable data loss measured back from the failure; RTO is the maximum acceptable downtime measured forward. With a 2 s replication lag, promoting the replica loses about the last 2 s of committed writes, so RPO is about 2 s (more if lag spikes). Downtime is detection plus promotion plus client reconnection, so RTO is at least 90 s plus detection time.</p>"
+  },
+  {
+   "q": "A developer runs DELETE FROM orders without a WHERE clause at 10:15. The database has two synchronous replicas in other zones. How much do the replicas help, and what does?",
+   "a": "<p>They do not help at all: the delete is committed and replicated to both within milliseconds. What helps is point-in-time recovery: restore the most recent base backup and replay WAL up to 10:14:59, then either restore the whole database or extract the deleted rows from the restored copy and re-insert them into production. Delayed replicas (a replica deliberately kept an hour behind) are another tool for this.</p>"
+  },
+  {
+   "q": "You store 1 PB of cold video. Compare 3x replication with RS(10, 4) on raw storage needed and failures tolerated. Why might you still keep hot data replicated?",
+   "a": "<p>3x replication needs 3 PB raw and tolerates 2 lost copies. RS(10, 4) needs 1 x 14/10 = 1.4 PB and tolerates any 4 lost shards, saving 1.6 PB. Hot data stays replicated because reading or repairing an erasure-coded object touches 10 machines instead of 1, increasing latency and network traffic, and small objects pay heavy per-shard overhead.</p>"
+  },
+  {
+   "q": "Your 5 TB database is backed up nightly with WAL archiving. The restore pipeline sustains 250 MB/s. The business wants an RTO of 2 h. Can backups alone meet it?",
+   "a": "<p>Copying 5 TB at 250 MB/s takes 5,000,000 / 250 = 20,000 s, about 5.6 h, before any WAL replay, detection or verification. Backups alone cannot meet a 2 h RTO. Options: a warm standby replica that can be promoted in minutes, storage-level snapshot clones that are available almost instantly, or splitting the database so each piece restores faster in parallel.</p>"
+  },
+  {
+   "q": "Why does the 3-2-1 rule ask for a copy on different media and a copy off-site, and what do modern versions add?",
+   "a": "<p>Different media or storage systems protect against a failure mode common to one technology (a firmware bug, one vendor's outage). An off-site copy protects against losing the whole site through fire, flood or a region outage. Modern versions add an immutable or air-gapped copy that even administrators cannot delete, against ransomware and compromised credentials, and require restores to be tested with zero errors.</p>"
+  }
+ ],
+ "lab": {
+  "title": "Prove your RPO and RTO with PostgreSQL point-in-time recovery",
+  "lang": "PostgreSQL + Docker + any scripting language",
+  "goal": "<p>Set up continuous WAL archiving, cause a realistic disaster (a bad DELETE), recover to the second before it, and measure the RPO and RTO you actually achieved. Then automate it as a restore test.</p>",
+  "steps": [
+   "Run PostgreSQL in Docker with <code>wal_level=replica</code>, <code>archive_mode=on</code> and an <code>archive_command</code> that copies WAL segments to a mounted directory (or a local S3-compatible store such as MinIO). Set <code>archive_timeout=60</code>.",
+   "Create an <code>orders</code> table and a script that inserts one row per 100 ms with a timestamp, so you can see exactly which writes survive.",
+   "Take a base backup with <code>pg_basebackup</code>. Let the writer run for 10 minutes.",
+   "Disaster: run <code>DELETE FROM orders;</code> and note the exact time. Stop the writer a minute later.",
+   "Restore: start a fresh container from the base backup, set <code>restore_command</code> and <code>recovery_target_time</code> to one second before the DELETE, create <code>recovery.signal</code>, and start it. Time every step from the DELETE until the restored database answers queries.",
+   "Compare: the newest surviving row's timestamp vs the DELETE time is your achieved RPO; the total elapsed time is your achieved RTO. Repeat with <code>archive_timeout=300</code> and see RPO change.",
+   "Automate: write a script that restores the latest backup into a scratch container, checks the row count and the newest timestamp against the source, and exits non-zero on mismatch. Schedule it."
+  ],
+  "checks": [
+   "The restored database contains every row inserted before the DELETE time, up to the last archived WAL segment, and none of the deletion's effects.",
+   "Achieved RPO is at most about archive_timeout, and changes when you change it.",
+   "You can state your RTO as a measured number, with the time broken down into copy, replay and verification.",
+   "The automated restore test fails loudly if you corrupt or truncate the backup."
+  ]
+ },
+ "keyTakeaways": [
+  "RPO (how much data you may lose) drives replication and backup frequency; RTO (how long you may be down) drives standby temperature and restore speed.",
+  "Replicas protect against losing machines, not against mistakes: keep point-in-time backups for logical errors and an immutable off-account copy for attackers.",
+  "Restore time is size divided by throughput: when that exceeds the RTO, you need a standby, not a better backup.",
+  "Erasure coding gives high durability at 1.2 to 1.5x storage instead of 3x, at the cost of expensive repair, so it fits warm and cold data.",
+  "Only tested recovery counts: automate restore tests and DR drills and measure the RPO and RTO you actually achieve."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "Distributed Systems 2.4: Fault tolerance",
+    "channel": "Martin Kleppmann",
+    "url": "https://www.youtube.com/watch?v=43TDfUNsM3E",
+    "note": "Failures, failure detectors and why redundancy is the basis of fault tolerance."
+   },
+   {
+    "title": "GitHub Outage  - How databases are managed in production",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=4mVJQJbw6Vw",
+    "note": "How replicas, failover and recovery played out in a real outage."
+   },
+   {
+    "title": "RPO and RTO Explained",
+    "channel": "Amazon Web Services",
+    "url": "https://www.youtube.com/watch?v=rD3nBaS3OG4",
+    "note": "Short official explainer of the two recovery objectives."
+   }
+  ],
+  "read": [
+   {
+    "title": "Postmortem of database outage of January 31",
+    "source": "GitLab",
+    "url": "https://about.gitlab.com/blog/2017/02/10/postmortem-of-database-outage-of-january-31/",
+    "note": "The classic untested-backups story, with real RPO and RTO numbers."
+   },
+   {
+    "title": "Continuous Archiving and Point-in-Time Recovery (PITR)",
+    "source": "PostgreSQL documentation",
+    "url": "https://www.postgresql.org/docs/current/continuous-archiving.html",
+    "note": "Base backups plus WAL archiving, step by step."
+   },
+   {
+    "title": "Disaster recovery options in the cloud",
+    "source": "AWS whitepaper",
+    "url": "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html",
+    "note": "Backup and restore, pilot light, warm standby and active/active compared."
+   },
+   {
+    "title": "Decoding Durability - The D in ACID",
+    "source": "arpitbhayani.me",
+    "url": "https://arpitbhayani.me/blogs/durability",
+    "note": "What durability really guarantees, from fsync to replicas."
+   }
+  ]
+ }
+}

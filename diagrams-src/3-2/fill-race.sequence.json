@@ -1,0 +1,203 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "The cache-aside race, and how a lease closes it",
+  "output": "fill-race.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "reader",
+   "type": "external",
+   "label": "Reader",
+   "sublabel": "cache-aside read",
+   "explanation": "A request that misses the cache, reads the database, and writes what it read back into the cache. The danger is the gap between its read and its write-back."
+  },
+  {
+   "id": "writer",
+   "type": "backend",
+   "label": "Writer",
+   "sublabel": "update DB, then DEL",
+   "explanation": "A request that changes the row. It follows the recommended order: commit to the database first, then delete the cache key so the next reader refills it."
+  },
+  {
+   "id": "cache",
+   "type": "database",
+   "label": "Cache",
+   "sublabel": "key user:7",
+   "explanation": "Redis or Memcached. It has no transaction with the database, so it cannot know whether a SET it receives carries old or new data unless you give it a way to tell (a lease token or a version)."
+  },
+  {
+   "id": "db",
+   "type": "database",
+   "label": "Database",
+   "sublabel": "row user:7",
+   "explanation": "The source of truth. In the race the database is always correct; only the cache ends up wrong."
+  }
+ ],
+ "segments": [
+  {
+   "from": 152,
+   "to": 392,
+   "label": "Race: a late fill overwrites the delete"
+  },
+  {
+   "from": 414,
+   "to": 692,
+   "label": "Fix: the delete voids the reader's lease"
+  }
+ ],
+ "messages": [
+  {
+   "id": "r1",
+   "from": "reader",
+   "to": "cache",
+   "label": "GET user:7 → miss",
+   "y": 168
+  },
+  {
+   "id": "r2",
+   "from": "reader",
+   "to": "db",
+   "label": "SELECT → name=Ana (v1)",
+   "y": 200
+  },
+  {
+   "id": "r3",
+   "from": "db",
+   "to": "reader",
+   "label": "v1",
+   "variant": "return",
+   "note": "reader stalls: GC pause or slow network",
+   "y": 232
+  },
+  {
+   "id": "r4",
+   "from": "writer",
+   "to": "db",
+   "label": "UPDATE name=Bea (v2)",
+   "variant": "emphasis",
+   "y": 288
+  },
+  {
+   "id": "r5",
+   "from": "writer",
+   "to": "cache",
+   "label": "DEL user:7",
+   "variant": "emphasis",
+   "y": 320
+  },
+  {
+   "id": "r6",
+   "from": "reader",
+   "to": "cache",
+   "label": "SET user:7 = v1",
+   "variant": "security",
+   "note": "stale v1 now cached until its TTL expires",
+   "y": 352
+  },
+  {
+   "id": "f1",
+   "from": "reader",
+   "to": "cache",
+   "label": "GET user:7",
+   "y": 430
+  },
+  {
+   "id": "f2",
+   "from": "cache",
+   "to": "reader",
+   "label": "miss + lease token L1",
+   "variant": "return",
+   "y": 462
+  },
+  {
+   "id": "f3",
+   "from": "reader",
+   "to": "db",
+   "label": "SELECT → v1",
+   "y": 494
+  },
+  {
+   "id": "f4",
+   "from": "writer",
+   "to": "db",
+   "label": "UPDATE → v2",
+   "variant": "emphasis",
+   "y": 526
+  },
+  {
+   "id": "f5",
+   "from": "writer",
+   "to": "cache",
+   "label": "DEL user:7",
+   "variant": "emphasis",
+   "note": "the delete also invalidates lease L1",
+   "y": 558
+  },
+  {
+   "id": "f6",
+   "from": "reader",
+   "to": "cache",
+   "label": "SET v1 with L1",
+   "y": 614
+  },
+  {
+   "id": "f7",
+   "from": "cache",
+   "to": "reader",
+   "label": "rejected: stale lease",
+   "variant": "return",
+   "y": 646
+  },
+  {
+   "id": "f8",
+   "from": "reader",
+   "to": "db",
+   "label": "next miss reads v2",
+   "variant": "dashed",
+   "y": 678
+  }
+ ],
+ "activations": [
+  {
+   "participant": "reader",
+   "from": 168,
+   "to": 352,
+   "type": "external"
+  },
+  {
+   "participant": "reader",
+   "from": 430,
+   "to": 646,
+   "type": "external"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Why it happens",
+   "items": [
+    "Cache and DB share no transaction",
+    "A SET carries no proof of how old its data is"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Ways to close it",
+   "items": [
+    "Lease token (Facebook memcache)",
+    "Version check on fill (write only if newer)",
+    "Short TTL as the safety net"
+   ]
+  }
+ ]
+}

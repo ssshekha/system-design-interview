@@ -1,0 +1,193 @@
+{
+ "schema_version": 2,
+ "diagram_type": "workflow",
+ "meta": {
+  "title": "Defending the miss path",
+  "output": "miss-path-defenses.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "mode": "hidden"
+  }
+ },
+ "lanes": [
+  {
+   "id": "client",
+   "label": "Caller"
+  },
+  {
+   "id": "cache",
+   "label": "Cache tier"
+  },
+  {
+   "id": "guard",
+   "label": "Miss-path guards",
+   "variant": "exception"
+  },
+  {
+   "id": "store",
+   "label": "Database"
+  }
+ ],
+ "mainPath": [
+  "req",
+  "lookup",
+  "exists",
+  "coalesce",
+  "load",
+  "fill",
+  "reply"
+ ],
+ "nodes": [
+  {
+   "id": "req",
+   "lane": "client",
+   "col": 0,
+   "type": "external",
+   "label": "Read key",
+   "sublabel": "e.g. product 42",
+   "explanation": "Every read starts at the cache. What matters for the database is only what happens on the miss path below."
+  },
+  {
+   "id": "lookup",
+   "lane": "cache",
+   "col": 1,
+   "type": "backend",
+   "label": "Cache lookup",
+   "sublabel": "fresh, stale or miss",
+   "explanation": "An entry has a soft TTL (when it should be refreshed) and a hard TTL (when it must no longer be served). Fresh entries return at once. Stale-but-not-dead entries can be served while one refresh runs in the background."
+  },
+  {
+   "id": "serve",
+   "lane": "client",
+   "col": 2,
+   "type": "frontend",
+   "label": "Serve value",
+   "sublabel": "fresh or soft-stale",
+   "explanation": "Serving a slightly stale value during refresh hides the database round trip from users and removes the reason for a stampede."
+  },
+  {
+   "id": "exists",
+   "lane": "guard",
+   "col": 2,
+   "type": "security",
+   "label": "Could it exist?",
+   "sublabel": "negative cache / Bloom",
+   "explanation": "Penetration defense. A short-lived 'not found' entry, or a Bloom filter of all valid IDs, answers 'definitely does not exist' without touching the database. A Bloom filter can say 'maybe' for a missing key, so it only reduces lookups."
+  },
+  {
+   "id": "notfound",
+   "lane": "client",
+   "col": 3,
+   "type": "frontend",
+   "label": "Fast 404",
+   "sublabel": "no database call",
+   "explanation": "Requests for IDs that do not exist (typos, scrapers, attackers) stop here instead of missing forever."
+  },
+  {
+   "id": "coalesce",
+   "lane": "guard",
+   "col": 3,
+   "type": "messagebus",
+   "label": "Coalesce",
+   "sublabel": "one loader per key",
+   "explanation": "Stampede defense. The first miss for a key becomes the leader and loads; later misses for the same key wait for its result (singleflight in one process, a lease or lock across processes)."
+  },
+  {
+   "id": "load",
+   "lane": "store",
+   "col": 4,
+   "type": "database",
+   "label": "Load row",
+   "sublabel": "timeout + rate limit",
+   "explanation": "The database call itself is guarded with a timeout and a concurrency limit, so even a cold cache cannot push more load than the database was sized for."
+  },
+  {
+   "id": "fill",
+   "lane": "cache",
+   "col": 5,
+   "type": "backend",
+   "label": "Fill cache",
+   "sublabel": "TTL + random jitter",
+   "explanation": "Avalanche defense. Adding ±10% random jitter to the TTL spreads expiries out, so keys written together do not all expire in the same second."
+  },
+  {
+   "id": "reply",
+   "lane": "client",
+   "col": 5,
+   "type": "frontend",
+   "label": "Reply to all",
+   "sublabel": "leader + waiters"
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "from": "req",
+   "to": "lookup"
+  },
+  {
+   "id": "e2",
+   "from": "lookup",
+   "to": "serve",
+   "label": "hit"
+  },
+  {
+   "id": "e3",
+   "from": "lookup",
+   "to": "exists",
+   "label": "miss",
+   "variant": "emphasis"
+  },
+  {
+   "id": "e4",
+   "from": "exists",
+   "to": "notfound",
+   "label": "no",
+   "role": "branch"
+  },
+  {
+   "id": "e5",
+   "from": "exists",
+   "to": "coalesce",
+   "label": "maybe",
+   "variant": "emphasis"
+  },
+  {
+   "id": "e6",
+   "from": "coalesce",
+   "to": "load",
+   "label": "leader only",
+   "variant": "emphasis"
+  },
+  {
+   "id": "e7",
+   "from": "load",
+   "to": "fill"
+  },
+  {
+   "id": "e8",
+   "from": "fill",
+   "to": "reply",
+   "variant": "emphasis"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Three failure modes",
+   "items": [
+    "Stampede: one hot key expires",
+    "Penetration: keys that never exist",
+    "Avalanche: many keys expire together"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Rule",
+   "items": [
+    "Size the DB for the miss path you allow",
+    "Test it with the cache flushed"
+   ]
+  }
+ ]
+}

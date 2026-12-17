@@ -1,0 +1,348 @@
+{
+ "id": "5.2",
+ "stage": 5,
+ "slug": "circuit-breakers",
+ "title": "Circuit Breakers",
+ "summary": "Timeouts, retries with capped jittered backoff, circuit breakers and bulkheads: how to stop one slow dependency from cascading into a full outage.",
+ "readingMinutes": 24,
+ "level": "core",
+ "prerequisites": [
+  "5.1"
+ ],
+ "learningGoals": [
+  "Explain why a slow dependency is more dangerous than a failed one, using Little's Law",
+  "Set timeouts from latency percentiles and calculate how retries amplify load across layers",
+  "Implement capped exponential backoff with full jitter and a retry budget",
+  "Describe the CLOSED, OPEN and HALF-OPEN states of a circuit breaker and tune its thresholds",
+  "Decide when to use bulkheads, load shedding and fallbacks, and when a fallback is itself a risk"
+ ],
+ "hook": "<p>Your checkout service handles 1,000 requests per second. Each request calls a recommendations service that normally answers in 50 ms. The checkout service runs 200 worker threads, and on a normal day about 50 of them are busy.</p><p>At 14:02 the recommendations service gets slow, not dead, just slow: 2 seconds per call. Nothing errors. But now every checkout thread spends 2 s waiting, and 200 threads can only finish 100 requests per second. Within a few seconds all 200 threads are stuck, new checkouts queue, the queue times out, and the load balancer sees checkout failing its health checks. The website's front end, waiting on checkout, runs out of threads next.</p><p>A non-essential widget has just taken down checkout and then the whole site. This is a <strong>cascading failure</strong>, and it is one of the most common ways large systems go down. This chapter covers the small set of patterns that contain it: timeouts, careful retries, circuit breakers and bulkheads.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>The fuse box in your house</strong><p>When a faulty kettle shorts out, a breaker in the fuse box trips and cuts power to that one circuit. Your fridge and lights stay on. Without the breaker, the fault would overheat the wiring and could burn the house down. Later you flip the breaker back on carefully, and if the kettle is still faulty it trips again immediately.</p></div><p>A software circuit breaker does the same for remote calls. It sits in the caller, watches calls to one dependency, and when that dependency is clearly failing it <em>trips</em>: further calls fail instantly without waiting, so the caller's threads stay free for everything else. After a pause it lets a few test calls through to see if the dependency has recovered.</p><p>The breaker is the last line of a layered defence. First you stop waiting forever (timeouts). Then you retry only in ways that do not make things worse (backoff, jitter, budgets). Then you stop calling a dependency that is clearly broken (breaker), and you wall off each dependency so it can only exhaust its own share of resources (bulkheads).</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting all of it: plain blocking calls, no timeouts, no breakers. That is genuinely fine when a call is in-process, when the dependency is on the same host and fails together with you anyway, or when you are a batch job that can simply be rerun. It is also fine at very low traffic, where a hung call ties up one thread and nobody else.</p><p>It breaks as soon as a <em>shared, finite</em> pool of threads or connections serves many requests that call a remote dependency. Then the dependency's latency becomes your capacity limit, and its outage becomes yours.</p>",
+  "essence": "<p>A caller's resources (threads, connections, memory) are finite and shared across all of its dependencies, and waiting is not free. Resiliency here means <strong>bounding how much of the caller any one dependency can consume</strong>, in time and in concurrency, and not adding load to something that is already overloaded.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"Errors are the main danger.\" A dependency that fails fast is cheap; one that hangs holds your resources for the whole timeout.",
+    "\"Retries make things more reliable.\" They help with brief, random faults, but with overload they multiply load: 3 tries at each of 5 layers is 3^5 = 243x at the bottom.",
+    "\"A fallback is always better than an error.\" Rarely used fallback paths are untested and can create surprising new load; AWS advises avoiding them where possible.",
+    "\"Hystrix is the standard library.\" Netflix Hystrix has been in maintenance mode since 2018; Netflix recommends resilience4j or adaptive concurrency limits."
+   ],
+   "kept": [
+    "Little's Law holds: in-flight requests = arrival rate x time in system.",
+    "Availability multiplies across serial dependencies, so every dependency subtracts from yours unless isolated.",
+    "Clients that fail together tend to retry together, producing synchronised load spikes."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "Little's Law: in-flight = RPS x latency. 1,000 RPS x 50 ms = 50 in flight; at 2 s it is 2,000",
+    "why": "Latency growth converts directly into thread and connection exhaustion. A 200-thread pool at 2 s latency caps out at 100 RPS."
+   },
+   {
+    "fact": "30 dependencies at 99.99% each: 0.9999^30 = 99.7% if any failure fails the request",
+    "why": "That is roughly 2 hours of downtime a month from dependencies alone (the Hystrix wiki's motivating example). Isolation keeps a failure in one from failing everything."
+   },
+   {
+    "fact": "Retries multiply across layers: 3 attempts per layer over 5 layers = 243 attempts at the bottom",
+    "why": "Retry at one layer only, and budget it."
+   },
+   {
+    "fact": "Without jitter, backoff keeps clients in lockstep",
+    "why": "All clients that failed at t = 0 retry at exactly t = 1 s, 2 s, 4 s. Jitter spreads them out; AWS found full jitter cut total client work by more than half versus no jitter."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: a blocking call with no timeout",
+    "text": "<p>Call the dependency and wait for the answer. Simplest possible code.</p>",
+    "breaks": "When the dependency hangs, threads wait forever. At 1,000 RPS, a 200-thread pool is exhausted in a fraction of a second, and the caller is down."
+   },
+   {
+    "title": "v1: add timeouts",
+    "text": "<p>Separate connect and request timeouts, set from the dependency's latency percentiles (for example its p99.9), so a hung call frees its thread after a bounded time.</p>",
+    "breaks": "During a brownout every request still pays the full timeout. With a 2 s timeout and 200 threads, throughput is capped at 100 RPS, a tenth of normal."
+   },
+   {
+    "title": "v2: add retries",
+    "text": "<p>Retry failed or timed-out calls, since many faults are transient: a dropped packet, a single restarting instance.</p>",
+    "breaks": "If the dependency failed because it was overloaded, retries add load. Layered retries multiply it (243x across 5 layers), and synchronised retry waves keep it down even after the original trigger is gone."
+   },
+   {
+    "title": "v3: backoff, jitter and a retry budget",
+    "text": "<p>Retry at one layer only, only for idempotent operations, waiting <code>random(0, min(cap, base x 2^attempt))</code> between attempts, and stop retrying when retries exceed about 10% of calls.</p>",
+    "breaks": "The caller still sends every request to a dependency that is clearly dead, paying a timeout each time and holding threads while it waits."
+   },
+   {
+    "title": "v4: circuit breaker plus bulkheads",
+    "text": "<p>A breaker per dependency fails fast once the failure or slow-call rate passes a threshold, then probes for recovery. Separate thread pools or semaphores per dependency mean a bad one can only exhaust its own slice. On the server side, load shedding and propagated deadlines reject work that cannot finish in time.</p>",
+    "breaks": "Bad thresholds make breakers flap or never trip, and an untested fallback may overload something else. You validate these with fault injection, not by reading config."
+   }
+  ],
+  "validate": "<p>Inject <em>latency</em>, not just errors, into one dependency in a test environment (for example 2 s added to 50% of calls). Then check: the caller's thread or connection usage for that dependency stays capped (bulkhead); other endpoints keep their latency target; the breaker opens within its window and closes again through half-open after you remove the fault; and the number of calls reaching the dependency during the incident is at most (1 + retry budget) x normal.</p><p>What breaks it: retries configured at several layers by different teams, timeouts longer than the caller's own deadline, breaker thresholds based on too few calls, and fallbacks that have never run in production.</p>"
+ },
+ "sections": [
+  {
+   "id": "slow-is-worse",
+   "heading": "Why slow is worse than dead",
+   "body": "<p>Suppose recommendations crashes outright. Connections are refused within a millisecond, checkout gets an error, skips the widget and carries on. Annoying, but cheap. Now suppose it hangs instead. Every call holds a checkout thread until something gives up. The dependency's problem has become checkout's problem.</p><p><strong>Little's Law</strong> makes this precise: the average number of requests in flight equals the arrival rate times the time each one spends in the system (L = &lambda;W). At 1,000 RPS and 50 ms, checkout needs 50 threads for this call. At 2 s it needs 2,000. With only 200 threads, the maximum throughput becomes 200 / 2 s = <strong>100 RPS</strong>. The remaining 900 RPS queue up, time out, and fail, even for customers whose requests would not have needed recommendations at all, because they share the same pool.</p><p>Then the failure climbs. The front end calls checkout, checkout is now slow, so the front end's threads fill up too. A failure in a leaf service has propagated up the call graph: a <strong>cascading failure</strong>. The Google SRE book devotes a whole chapter to this pattern, and in practice it very often begins with something getting <em>slow</em> rather than failing outright.</p><div class=\"callout note\"><strong>Metastable failures</strong><p>Sometimes the system stays down even after the trigger goes away. A brief slowdown causes timeouts, timeouts cause retries, and retries keep load high enough that the system cannot catch up, so timeouts continue. Researchers call this a metastable failure (Bronson et al., HotOS 2021): the overload sustains itself. You cannot fix it by adding capacity after the fact; you fix it by removing the feedback loop, which is exactly what backoff, retry budgets and circuit breakers do.</p></div>"
+  },
+  {
+   "id": "timeouts",
+   "heading": "Timeouts and deadlines",
+   "body": "<p>Every remote call needs a timeout. Most HTTP clients and database drivers default to <em>no</em> timeout or to something enormous such as 60 s, so a missing timeout is the single most common resiliency bug.</p><p><strong>Choose the value from data, not hope.</strong> The Amazon Builders' Library approach: pick an acceptable false-timeout rate, such as 0.1% of good requests, and set the timeout at the matching latency percentile of the dependency, here p99.9. If the dependency's p99.9 is 300 ms, a 300 to 400 ms timeout cuts off only genuinely stuck calls. Set the <em>connect</em> timeout separately and much shorter (tens of ms inside a data centre), because a connection that cannot be established quickly usually never will be.</p><p><strong>Propagate deadlines.</strong> If the user's browser gives up after 3 s, any work still running for that request after 3 s is waste. Pass an absolute deadline downstream (gRPC does this natively; with HTTP, use a header such as a request-deadline timestamp). Each layer subtracts the time it has already used, refuses to start work that cannot finish in time, and sets its own call timeouts to the remaining budget. This stops the classic mismatch where an inner service has a 10 s timeout but its caller gave up after 2 s.</p><div class=\"callout tip\"><strong>Timeout budget example</strong><p>The edge promises 1 s. The API spends 50 ms, then calls Order with 950 ms remaining. Order spends 100 ms and calls Inventory with 850 ms remaining, minus a safety margin, so 800 ms. If Inventory sees the deadline has already passed, it returns an error immediately instead of querying the database.</p></div>"
+  },
+  {
+   "id": "retries",
+   "heading": "Retries: helpful, dangerous and multiplicative",
+   "body": "<p>Retries fix <em>transient</em> faults: a lost packet, a connection to an instance that was just being replaced. They do nothing for persistent faults, and for overload they make things worse, because each retry is more load on something that is failing because it has too much load.</p><p><strong>Amplification multiplies across layers.</strong> If every layer makes up to 3 attempts (1 try plus 2 retries), a single user request can become 3 calls at the second layer, 9 at the third, 27 at the fourth and 81 at the fifth. With 5 retrying layers above the database, it can receive <strong>3^5 = 243</strong> times its normal load at exactly the moment it is struggling. The Amazon Builders' Library uses this example to argue for retrying at <em>one</em> layer of the stack, usually the edge or the client closest to the user, and letting inner layers fail fast.</p><p><strong>Only retry idempotent operations</strong>: calls that are safe to repeat, such as reads or writes with an idempotency key. Retrying a non-idempotent payment because its response timed out can charge the card twice. The request may well have succeeded; only the reply was lost.</p><p><strong>Use a retry budget.</strong> Instead of a fixed number of retries per request, cap retries as a fraction of total calls, for example a token bucket that earns 0.1 token per successful call and spends 1 token per retry. In normal operation, occasional failures get retried. When the dependency is broken, the bucket empties and retries stop, so the extra load is bounded at about 10%. AWS SDKs use this kind of token-bucket retry throttling.</p>",
+   "diagram": "retry-amplification"
+  },
+  {
+   "id": "backoff-jitter",
+   "heading": "Exponential backoff with jitter (and a cap)",
+   "body": "<p>When you do retry, do not retry immediately. <strong>Exponential backoff</strong> doubles the wait after each failure: 100 ms, 200 ms, 400 ms, 800 ms. This gives the dependency time to recover and reduces load as failures continue.</p><p>Backoff alone has two problems. First, without a <strong>cap</strong>, the wait grows without bound: at a 100 ms base, attempt 20 would wait 100 ms x 2^20, about 29 hours. Second, if 10,000 clients all failed at the same moment, they all retry at exactly 100 ms, then all at 200 ms, and so on, hitting the recovering service in synchronised waves. This is the <strong>thundering herd</strong>.</p><p><strong>Jitter</strong> randomises the wait. The \"full jitter\" formula from the AWS Architecture Blog is:</p><pre><code>sleep = random_between(0, min(cap, base * 2 ** attempt))</code></pre><p>With base = 100 ms and cap = 10 s, attempt 3 waits a random time between 0 and 800 ms, and attempt 10 waits between 0 and 10 s instead of 102 s. In AWS's simulation of many contending clients, full jitter cut the total number of calls by more than half compared with backoff without jitter, and finished the work sooner. \"Equal jitter\" (half fixed, half random) and \"decorrelated jitter\" (based on the previous sleep) behave similarly; the important part is <em>some</em> randomness plus a cap.</p><div class=\"callout warn\"><strong>Common bug</strong><p>Many hand-written retry loops compute <code>random(0, base * 2 ** attempt)</code> and forget the <code>min(cap, ...)</code>. It works in testing and then, after a long outage, leaves clients asleep for hours. Always cap both the delay and the number of attempts, and stop retrying when the caller's deadline has passed.</p></div>"
+  },
+  {
+   "id": "breaker-states",
+   "heading": "The circuit breaker state machine",
+   "body": "<p>The pattern was named by Michael Nygard in <em>Release It!</em> and popularised by Martin Fowler. A breaker wraps calls to one dependency and has three states.</p><ul><li><strong>CLOSED</strong> (normal): calls pass through. The breaker records each outcome in a rolling window, either the last N calls (count-based) or the last T seconds (time-based). It counts failures <em>and</em> slow calls, because slowness is the dangerous case.</li><li><strong>OPEN</strong> (tripped): when the failure or slow-call rate exceeds a threshold, say 50%, <em>and</em> the window holds at least a minimum number of calls (so 1 failure out of 2 calls does not trip it), the breaker opens. Calls fail immediately with no network call. Threads are not held, and the dependency gets breathing room.</li><li><strong>HALF-OPEN</strong> (probing): after a cool-down, for example 30 s, the breaker lets a small number of trial calls through. If they succeed, it closes. If any fails, it re-opens for another cool-down.</li></ul><p>Typical knobs, using resilience4j names: <code>failureRateThreshold</code>, <code>slowCallRateThreshold</code> and <code>slowCallDurationThreshold</code>, <code>minimumNumberOfCalls</code>, <code>slidingWindowSize</code>, <code>waitDurationInOpenState</code> and <code>permittedNumberOfCallsInHalfOpenState</code>. Shopify's Semian library calls the equivalents <code>error_threshold</code>, <code>error_timeout</code>, <code>success_threshold</code> and <code>half_open_resource_timeout</code>.</p><p><strong>Tuning matters more than having one.</strong> Shopify's post \"Your Circuit Breaker is Misconfigured\" models a service whose breaker had a long half-open timeout: each probe to a still-dead dependency hung for the full timeout, so the breaker \"protected\" the service while it still lost most of its capacity. Their fix was a short timeout specifically for half-open trial calls, plus thresholds derived from the actual worker count and traffic. Too-sensitive breakers flap (open and close repeatedly on normal noise); too-lax ones never open.</p><div class=\"callout note\"><strong>\"Circuit breaking\" in Envoy is different</strong><p>Envoy and many service meshes use the term for <em>concurrency limits</em>: maximum connections, pending requests and active requests per upstream cluster (1,024 each by default), plus outlier detection that ejects bad hosts. There is no three-state machine. Both ideas bound how much a caller invests in a failing dependency; know which one your tool means.</p></div>",
+   "diagram": "breaker-states"
+  },
+  {
+   "id": "bulkheads-shedding",
+   "heading": "Bulkheads, load shedding and the trouble with fallbacks",
+   "body": "<p><strong>Bulkheads</strong> are named after the watertight compartments in a ship's hull: a leak floods one compartment, not the ship. In software, give each dependency its own bounded pool: a thread pool of 20 for recommendations, 50 for payments, or a semaphore limiting concurrent calls. When recommendations hangs, it can tie up at most its 20 threads, and payments keeps working. Hystrix popularised both styles: thread-pool isolation (true timeouts, but a thread handoff per call) and semaphore isolation (cheap, but cannot interrupt a stuck call).</p><p><strong>Load shedding</strong> is the server-side complement. The client-side tools above protect the <em>caller</em>; the dependency also needs to protect itself. An overloaded server should reject excess work early and cheaply, with HTTP 429 or 503, rather than accept everything and time out on all of it. Rejecting 20% of requests in a millisecond each keeps the other 80% fast; accepting 100% makes all of them slow. Adaptive approaches such as Netflix's <code>concurrency-limits</code> library adjust the limit automatically from observed latency, like TCP congestion control.</p><p><strong>Fallbacks need care.</strong> When the breaker is open, what does the caller return? Options include an error, a cached or stale value, a default (an empty recommendations list), or a call to an alternative service. The Amazon Builders' Library advises <em>avoiding</em> fallback logic that is rarely exercised: it is code that runs only during incidents, so it is effectively untested, and it may shift load onto something else (\"if the cache is down, query the database\" can overload the database just when you need it). Prefer designs that need no special mode: fail fast with a clear error, serve stale data you already have, or make the feature optional so its absence is the normal degraded state. If you do have a fallback, exercise it regularly in production.</p><div class=\"callout tip\"><strong>Static stability</strong><p>A statically stable system keeps working in the same way when a dependency disappears, because it already has what it needs: pre-provisioned capacity, cached config, data pushed ahead of time. It is the safest \"fallback\" because it is not a different mode at all.</p></div>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "breaker-states",
+   "type": "lifecycle",
+   "title": "Circuit breaker states",
+   "caption": "CLOSED counts outcomes, OPEN fails fast for a cool-down, HALF-OPEN lets a few trial calls decide whether to close or re-open. Open each state to see what it does to traffic."
+  },
+  {
+   "id": "retry-amplification",
+   "type": "dataflow",
+   "title": "Retry amplification across layers",
+   "caption": "Top row: every layer makes up to 3 attempts, so one click becomes 81 database queries (243 with one more layer). Bottom row: only the client retries, with jitter, so the database sees at most 3."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "Netflix Hystrix",
+   "scenario": "Netflix's API service in 2011 to 2012 fanned each request out to dozens of backend services; any one going slow could exhaust its threads and take down streaming for everyone.",
+   "how": "<p>Hystrix wrapped each dependency call in its own thread pool or semaphore (bulkhead), with a timeout, a circuit breaker and an optional fallback, and streamed real-time metrics to dashboards. At its peak it ran tens of billions of thread-isolated calls a day. The project has been in maintenance mode since 2018; Netflix moved toward adaptive concurrency limits that react to real latency instead of static thresholds, and recommends resilience4j for the classic pattern.</p>"
+  },
+  {
+   "name": "Shopify Semian",
+   "scenario": "Shopify's Ruby monolith talks to MySQL, Redis and many HTTP services; they found breakers that were present but misconfigured still let one slow resource cut capacity drastically.",
+   "how": "<p>Semian combines circuit breakers with bulkheads (limiting concurrent access per resource). Shopify's engineering post works through a model showing how <code>error_timeout</code>, <code>success_threshold</code> and, above all, a short <code>half_open_resource_timeout</code> decide whether a breaker actually protects capacity, and gives a method to choose them from worker counts and traffic.</p>"
+  },
+  {
+   "name": "AWS SDKs and services",
+   "scenario": "AWS services and their clients must not turn a brief overload into a retry storm across millions of callers.",
+   "how": "<p>The Amazon Builders' Library describes timeouts chosen from latency percentiles, retrying at a single layer, capped exponential backoff with jitter, and token-bucket retry throttling built into the AWS SDKs, so that retries stop when most calls are failing. Services also shed load early rather than accepting work they cannot finish.</p>"
+  },
+  {
+   "name": "A large payments company's thundering herd",
+   "scenario": "Clients of a recovering service retried in synchronised waves, so every time it came back it was flattened again.",
+   "how": "<p>Arpit Bhayani's breakdown of PayPal's case walks through the fix: exponential backoff, jitter so clients spread out, and limits on retry volume, so the service can recover gradually instead of being hit by the whole herd at once.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Which tool contains which failure",
+  "headers": [
+   "Tool",
+   "Protects against",
+   "Costs or risks",
+   "Example"
+  ],
+  "rows": [
+   [
+    "Timeout",
+    "Calls that hang forever",
+    "Too short: false failures; too long: threads held",
+    "Set from p99.9 of the dependency"
+   ],
+   [
+    "Retry with backoff + jitter",
+    "Transient, random faults",
+    "Multiplies load; unsafe for non-idempotent calls",
+    "One layer only, token-bucket budget"
+   ],
+   [
+    "Circuit breaker",
+    "Repeatedly calling a broken dependency",
+    "Mis-tuned thresholds flap or never trip",
+    "resilience4j, Polly, Semian"
+   ],
+   [
+    "Bulkhead",
+    "One dependency exhausting all workers",
+    "Pools must be sized; idle reserved capacity",
+    "Per-dependency thread pool or semaphore"
+   ],
+   [
+    "Load shedding",
+    "Server accepting more work than it can finish",
+    "Some requests rejected on purpose",
+    "HTTP 429/503, adaptive concurrency limits"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "Retry amplification",
+   "value": "3^5 = 243x",
+   "note": "3 attempts per layer across 5 layers, at the bottom tier"
+  },
+  {
+   "label": "Thread-pool ceiling",
+   "value": "200 threads / 2 s = 100 RPS",
+   "note": "down from 4,000 RPS at 50 ms: Little's Law"
+  },
+  {
+   "label": "Dependency availability",
+   "value": "0.9999^30 = 99.7%",
+   "note": "about 2 hours a month of failures without isolation"
+  },
+  {
+   "label": "Timeout choice",
+   "value": "0.1% false timeouts = p99.9",
+   "note": "Amazon Builders' Library method"
+  },
+  {
+   "label": "Full jitter benefit",
+   "value": "more than 50% fewer calls",
+   "note": "vs un-jittered exponential backoff, AWS simulation"
+  },
+  {
+   "label": "Retry budget",
+   "value": "about 10% of calls",
+   "note": "token bucket: retries stop when most calls fail"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "No timeout, or the library default of 30 to 60 s",
+   "fix": "Set explicit connect and request timeouts on every client from measured percentiles, and propagate the caller's deadline."
+  },
+  {
+   "mistake": "Retries at every layer",
+   "fix": "Multiplies load exponentially (243x for 3 tries over 5 layers). Retry at one layer, use a retry budget, and have inner layers fail fast."
+  },
+  {
+   "mistake": "Backoff without a cap or without jitter",
+   "fix": "Use sleep = random(0, min(cap, base x 2^attempt)) with a maximum attempt count and a deadline check."
+  },
+  {
+   "mistake": "Retrying non-idempotent writes",
+   "fix": "A timed-out payment may have succeeded. Retry only idempotent calls, or send an idempotency key the server uses to de-duplicate."
+  },
+  {
+   "mistake": "Trusting a fallback that never runs",
+   "fix": "Untested fallback paths fail or overload something else during the incident. Prefer fail-fast, stale data or static stability; if you keep a fallback, exercise it regularly."
+  }
+ ],
+ "interview": "<p>When an interviewer asks \"what if service X is slow?\", walk the layers: timeouts from percentiles and deadline propagation; retries only at the edge, only for idempotent calls, with capped jittered backoff and a budget; a circuit breaker per dependency with sensible thresholds; bulkheads so a non-critical dependency cannot starve critical ones; and server-side load shedding. Quote the 243x amplification and Little's Law thread math. Strong candidates also say what the user sees when the breaker is open, and why that degraded behaviour is tested.</p>",
+ "quiz": [
+  {
+   "q": "A service has 100 worker threads and receives 400 RPS. Each request calls a dependency whose latency rises from 20 ms to 1 s. What happens to the service's maximum throughput, and why?",
+   "a": "<p>By Little's Law, threads needed = RPS x latency. At 20 ms: 400 x 0.02 = 8 threads, plenty. At 1 s, 100 threads can complete at most 100 / 1 s = <strong>100 RPS</strong>. The other 300 RPS queue and time out, so the service fails about 75% of traffic even though the dependency never returned an error. A bulkhead (say 20 threads for this dependency) and a breaker that trips on slow calls would keep the other 80 threads available for other work.</p>"
+  },
+  {
+   "q": "Four services call each other in a chain, A to B to C to D, and each makes up to 3 attempts. A user makes one request to A, which A's caller also retries up to 3 times. How many calls can D receive? How would you redesign it?",
+   "a": "<p>There are 4 retrying hops (caller to A, A to B, B to C, C to D), so D can receive 3^4 = <strong>81</strong> calls for one user action. Redesign: retry at one layer only (usually the outermost), make the inner services fail fast and return errors upward, add a retry budget so retries stop when failure rates are high, and propagate a deadline so inner calls stop once the user has given up.</p>"
+  },
+  {
+   "q": "Write the full-jitter backoff formula and compute the possible wait range for attempt 4 and attempt 12 with base 50 ms and cap 5 s.",
+   "a": "<p><code>sleep = random(0, min(cap, base x 2^attempt))</code>. Attempt 4: 50 ms x 16 = 800 ms, under the cap, so wait anywhere from 0 to 800 ms. Attempt 12: 50 ms x 4,096 = 204.8 s, capped at 5 s, so wait 0 to 5 s. Without the cap, attempt 12 could wait more than 3 minutes, and later attempts hours.</p>"
+  },
+  {
+   "q": "A breaker is configured with a 50% failure threshold but no minimum number of calls. At 3 a.m. traffic is 1 request per minute. What goes wrong, and what is the fix?",
+   "a": "<p>With no minimum, a single failed call out of two in the window is a 50% failure rate, so the breaker trips on noise and then rejects the next calls for the whole cool-down. Set <code>minimumNumberOfCalls</code> (for example 20) so the rate is computed only from a meaningful sample, and consider a time-based window so low traffic does not leave stale outcomes in the window.</p>"
+  },
+  {
+   "q": "Why does the Amazon Builders' Library advise against fallbacks such as \"if the cache cluster is down, read from the database\"?",
+   "a": "<p>The fallback only runs during incidents, so it is rarely tested and may not work. Worse, it creates a new load pattern exactly when the system is already stressed: the database was sized for cache-miss traffic, not for 100% of reads, so the fallback can overload it and turn a cache outage into a database outage. Safer alternatives are failing fast, serving stale data already held locally, or designing for static stability.</p>"
+  }
+ ],
+ "lab": {
+  "title": "Contain a slow dependency: timeouts, jittered retries, a breaker and a bulkhead",
+  "lang": "Python (asyncio) / Go / Java (resilience4j) / Node",
+  "goal": "<p>Build a toy two-service system, inject latency into the dependency, and watch the caller fall over. Then add each defence in turn and measure how much of the caller's capacity it saves. You will write the breaker yourself first, then compare it with a library.</p>",
+  "steps": [
+   "Write a <code>dependency</code> HTTP service whose latency and error rate you can change at runtime via an admin endpoint (for example <code>POST /chaos {\"latency_ms\": 2000, \"error_rate\": 0.3}</code>).",
+   "Write a <code>caller</code> service with a fixed pool of 50 workers and two endpoints: <code>/needs-dep</code> (calls the dependency) and <code>/independent</code> (does not). Load-test both at 200 RPS each and record p99 and error rate.",
+   "Inject 2 s latency. Observe that <code>/independent</code> also fails, because both endpoints share the worker pool. Note the Little's Law numbers.",
+   "Add a 300 ms request timeout and a 50 ms connect timeout. Then add retries with <code>random(0, min(cap, base * 2**attempt))</code>, base 50 ms, cap 2 s, max 3 attempts, and log how many calls actually reach the dependency.",
+   "Implement a circuit breaker class with CLOSED, OPEN and HALF-OPEN states: count-based window of 20 calls, minimum 10 calls, open at 50% failures or slow calls (over 300 ms), 10 s cool-down, 3 trial calls in half-open with a short timeout.",
+   "Add a bulkhead: a semaphore of 10 concurrent dependency calls; when full, reject immediately instead of queueing.",
+   "Repeat the latency injection, then remove it after 60 s. Graph the breaker state, the dependency's received RPS and both endpoints' p99 over time.",
+   "Optional: replace your breaker with resilience4j, Polly or pybreaker and compare behaviour under the same scenario."
+  ],
+  "checks": [
+   "With the bulkhead and breaker in place, /independent keeps its normal p99 during the injected slowness.",
+   "The breaker log shows CLOSED to OPEN within the window, then HALF-OPEN after 10 s, and back to CLOSED once latency is removed.",
+   "Calls reaching the dependency during the incident fall far below the caller's incoming rate, rather than rising with retries.",
+   "No retry sleep ever exceeds the 2 s cap."
+  ]
+ },
+ "keyTakeaways": [
+  "Slow dependencies are more dangerous than dead ones: by Little's Law, latency turns directly into exhausted threads and a cascading failure.",
+  "Every remote call needs a timeout chosen from latency percentiles, and deadlines should propagate so no one works on abandoned requests.",
+  "Retries multiply across layers (243x for 3 tries over 5 layers): retry at one layer, only idempotent calls, with capped full-jitter backoff and a retry budget.",
+  "A circuit breaker fails fast when a dependency is clearly broken (CLOSED, OPEN, HALF-OPEN), and bulkheads limit how much of the caller any one dependency can consume.",
+  "Fallbacks are not free: prefer fail-fast, stale data and static stability over rarely exercised alternative code paths."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "How to safely and gracefully handle timeouts in a microservices",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=Hxja4crycBg",
+    "note": "Practical timeout strategy between services."
+   },
+   {
+    "title": "Thundering Herd Problem and How not to do API retries",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=8sTuCPh3s0s",
+    "note": "Why synchronised retries hurt and how jitter helps."
+   },
+   {
+    "title": "How PayPal Beat the Thundering Herd Problem and Fixed Their Architecture",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=pFBCgFzS2W8",
+    "note": "A real retry storm and its fix."
+   }
+  ],
+  "read": [
+   {
+    "title": "Timeouts, retries, and backoff with jitter",
+    "source": "Amazon Builders' Library",
+    "url": "https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/",
+    "note": "Percentile-based timeouts, single-layer retries and the 243x example."
+   },
+   {
+    "title": "Exponential Backoff And Jitter",
+    "source": "AWS Architecture Blog",
+    "url": "https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/",
+    "note": "Simulations comparing full, equal and decorrelated jitter."
+   },
+   {
+    "title": "CircuitBreaker",
+    "source": "Martin Fowler",
+    "url": "https://martinfowler.com/bliki/CircuitBreaker.html",
+    "note": "The classic short description of the pattern."
+   },
+   {
+    "title": "Your Circuit Breaker is Misconfigured",
+    "source": "Shopify Engineering",
+    "url": "https://shopify.engineering/circuit-breaker-misconfigured",
+    "note": "How to tune breaker parameters from first principles."
+   }
+  ]
+ }
+}

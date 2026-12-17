@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "One log, two paths: a hot stream path and a cold batch path",
+    "output": "data-platform.html",
+    "quality_profile": "showcase"
+  },
+  "stages": [
+    { "label": "Sources" },
+    { "label": "Log" },
+    { "label": "Process / store" },
+    { "label": "Compute / serve" },
+    { "label": "Consumers" }
+  ],
+  "nodes": [
+    { "id": "oltp", "type": "database", "label": "OLTP databases", "sublabel": "orders, users", "stage": 0, "row": 0, "tag": "rows",
+      "explanation": "The production Postgres or MySQL databases. Change data capture (CDC) reads their write-ahead log and publishes every insert, update and delete as an event, so analytics never runs heavy queries against the primary." },
+    { "id": "apps", "type": "frontend", "label": "App events", "sublabel": "clicks, trips", "stage": 0, "row": 2, "tag": "events",
+      "explanation": "Clickstream and domain events emitted by apps and services. Each event carries an event time: when it actually happened on the device, which can be minutes earlier than when it arrives." },
+    { "id": "kafka", "type": "messagebus", "label": "Kafka log", "sublabel": "replayable, days", "stage": 1, "row": 1, "tag": "source of truth",
+      "explanation": "An append-only, partitioned log that keeps events for days or weeks. Both paths read the same log, and either can be rebuilt by replaying it. That replay is the core idea of the Kappa architecture." },
+    { "id": "flink", "type": "backend", "label": "Stream job", "sublabel": "Flink: windows, HLL", "stage": 2, "row": 0, "tag": "hot path",
+      "explanation": "Processes each event within seconds. It groups events into event-time windows (for example 1-minute tumbling windows), uses watermarks to decide when a window is complete, and keeps HyperLogLog and Count-Min sketches so distinct counts and top-K fit in fixed memory." },
+    { "id": "lake", "type": "database", "label": "Lake tables", "sublabel": "S3 Parquet + Iceberg", "stage": 2, "row": 2, "tag": "cold path",
+      "explanation": "Cheap object storage holding columnar Parquet files partitioned by date (dt=2026-12-17/). An open table format such as Iceberg, Delta or Hudi adds atomic commits, upserts, schema evolution and time travel on top of the files." },
+    { "id": "serving", "type": "database", "label": "Serving store", "sublabel": "pre-aggregated", "stage": 3, "row": 0, "tag": "ms reads",
+      "explanation": "Holds small, pre-computed results such as rides per city per minute, so dashboards read a few rows instead of scanning raw events." },
+    { "id": "spark", "type": "backend", "label": "Batch engine", "sublabel": "Spark / Trino SQL", "stage": 3, "row": 2, "tag": "TB scans",
+      "explanation": "Runs large jobs and SQL over the lake. It reads only the needed partitions and columns, and skips Parquet row groups whose min/max statistics cannot match the filter. Results are exact and can be recomputed from history." },
+    { "id": "dash", "type": "frontend", "label": "Live dashboard", "sublabel": "seconds fresh", "stage": 4, "row": 0, "tag": "approximate OK" },
+    { "id": "bi", "type": "frontend", "label": "BI + ML", "sublabel": "hourly / daily", "stage": 4, "row": 2, "tag": "exact" }
+  ],
+  "flows": [
+    { "id": "cdc", "from": "oltp", "to": "kafka", "label": "CDC changes", "variant": "emphasis" },
+    { "id": "events", "from": "apps", "to": "kafka", "label": "events", "variant": "emphasis" },
+    { "id": "stream", "from": "kafka", "to": "flink", "label": "per event", "variant": "emphasis" },
+    { "id": "sink", "from": "kafka", "to": "lake", "label": "files / 5 min", "variant": "dashed" },
+    { "id": "windows", "from": "flink", "to": "serving", "label": "window results", "variant": "emphasis" },
+    { "id": "scan", "from": "lake", "to": "spark", "label": "pruned scans", "variant": "default" },
+    { "id": "live", "from": "serving", "to": "dash", "label": "point reads", "variant": "default" },
+    { "id": "batch", "from": "spark", "to": "bi", "label": "aggregates", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Hot path", "items": ["Seconds of latency, bounded state", "Sketches give approximate answers"] },
+    { "dot": "orange", "title": "Cold path", "items": ["Minutes to hours, full history", "Exact answers; reprocess at will"] },
+    { "dot": "violet", "title": "Shared log", "items": ["Both paths read one Kafka log", "Replay it to rebuild either side"] }
+  ]
+}

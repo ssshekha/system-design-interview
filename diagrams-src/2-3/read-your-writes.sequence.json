@@ -1,0 +1,181 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "The disappearing comment, and the LSN fix",
+  "output": "read-your-writes.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "user",
+   "type": "external",
+   "label": "User",
+   "sublabel": "browser",
+   "explanation": "Posts a comment and immediately reloads the page. Expects to see it."
+  },
+  {
+   "id": "router",
+   "type": "backend",
+   "label": "App / router",
+   "sublabel": "remembers last write LSN",
+   "explanation": "After a write it stores the primary's log position (LSN in Postgres, GTID in MySQL) in the user's session. On the next read it only uses a replica whose replayed position is at least that value."
+  },
+  {
+   "id": "primary",
+   "type": "database",
+   "label": "Primary",
+   "sublabel": "WAL at LSN 105",
+   "explanation": "Accepts the INSERT and returns its commit position. pg_current_wal_lsn() reports it in Postgres."
+  },
+  {
+   "id": "replica",
+   "type": "database",
+   "label": "Replica",
+   "sublabel": "replayed to LSN 101",
+   "explanation": "Is 4 log records behind, perhaps 200 ms. pg_last_wal_replay_lsn() reports how far it has replayed."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 250,
+   "label": "Write goes to the primary"
+  },
+  {
+   "from": 260,
+   "to": 370,
+   "label": "Bug: naive read hits a lagging replica"
+  },
+  {
+   "from": 380,
+   "to": 540,
+   "label": "Fix: route by LSN watermark"
+  }
+ ],
+ "messages": [
+  {
+   "id": "post",
+   "from": "user",
+   "to": "router",
+   "y": 170,
+   "label": "POST comment",
+   "variant": "emphasis"
+  },
+  {
+   "id": "ins",
+   "from": "router",
+   "to": "primary",
+   "y": 200,
+   "label": "INSERT; COMMIT",
+   "variant": "emphasis"
+  },
+  {
+   "id": "lsn",
+   "from": "primary",
+   "to": "router",
+   "y": 230,
+   "label": "ok, LSN 105",
+   "variant": "return"
+  },
+  {
+   "id": "get",
+   "from": "user",
+   "to": "router",
+   "y": 280,
+   "label": "GET page"
+  },
+  {
+   "id": "rd",
+   "from": "router",
+   "to": "replica",
+   "y": 310,
+   "label": "SELECT comments"
+  },
+  {
+   "id": "miss",
+   "from": "replica",
+   "to": "user",
+   "y": 342,
+   "label": "page without comment",
+   "variant": "security"
+  },
+  {
+   "id": "get2",
+   "from": "user",
+   "to": "router",
+   "y": 400,
+   "label": "GET page"
+  },
+  {
+   "id": "chk",
+   "from": "router",
+   "to": "replica",
+   "y": 430,
+   "label": "replayed >= 105?"
+  },
+  {
+   "id": "no",
+   "from": "replica",
+   "to": "router",
+   "y": 460,
+   "label": "no, at 101",
+   "variant": "return"
+  },
+  {
+   "id": "pri",
+   "from": "router",
+   "to": "primary",
+   "y": 490,
+   "label": "read from primary",
+   "variant": "emphasis"
+  },
+  {
+   "id": "ok",
+   "from": "router",
+   "to": "user",
+   "y": 520,
+   "label": "page with comment",
+   "variant": "return"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "router",
+   "from": 170,
+   "to": 230,
+   "type": "backend"
+  },
+  {
+   "participant": "router",
+   "from": 400,
+   "to": 520,
+   "type": "backend"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "The bug",
+   "items": [
+    "Async replicas lag the primary",
+    "A read right after a write can go back in time"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Fixes",
+   "items": [
+    "Pin the user to the primary for N seconds after a write",
+    "Or compare LSN/GTID and wait, retry, or fall back"
+   ]
+  }
+ ]
+}

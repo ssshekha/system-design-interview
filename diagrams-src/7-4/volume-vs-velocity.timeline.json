@@ -1,0 +1,97 @@
+{
+ "schema_version": 1,
+ "diagram_type": "timeline",
+ "meta": {
+  "title": "Volume vs velocity: an evergreen tag and a breaking one",
+  "subtitle": "Illustrative counts per hour for one city.",
+  "output": "volume-vs-velocity.html",
+  "evidence": "illustrative",
+  "timezone": "UTC",
+  "quality_profile": "showcase"
+ },
+ "layout": {
+  "breaks": "auto"
+ },
+ "lanes": [
+  {
+   "id": "news",
+   "label": "#news (evergreen)"
+  },
+  {
+   "id": "quake",
+   "label": "#earthquake (breaking)"
+  },
+  {
+   "id": "rank",
+   "label": "What each ranking shows"
+  }
+ ],
+ "events": [
+  {
+   "id": "n1",
+   "at": "2026-03-02T06:00:00Z",
+   "title": "#news: 9,800/h",
+   "detail": "Normal for 6 am. Baseline 10,000/h, ratio about 1.0.",
+   "lane": "news",
+   "kind": "default"
+  },
+  {
+   "id": "q1",
+   "at": "2026-03-02T06:30:00Z",
+   "title": "#earthquake: 4/h",
+   "detail": "Baseline about 3/h. Too little support to score at all.",
+   "lane": "quake",
+   "kind": "default"
+  },
+  {
+   "id": "q2",
+   "at": "2026-03-02T08:12:00Z",
+   "title": "Quake felt",
+   "detail": "Count jumps to 2,100 in 10 minutes from 1,700 unique users.",
+   "lane": "quake",
+   "kind": "alert"
+  },
+  {
+   "id": "n2",
+   "at": "2026-03-02T08:30:00Z",
+   "title": "#news: 12,000/h",
+   "detail": "Up a little because of the quake. Ratio 1.2.",
+   "lane": "news",
+   "kind": "change"
+  },
+  {
+   "id": "r1",
+   "at": "2026-03-02T08:35:00Z",
+   "title": "Raw count: news first",
+   "detail": "A volume ranking still puts #news on top.",
+   "lane": "rank",
+   "kind": "change"
+  },
+  {
+   "id": "r2",
+   "at": "2026-03-02T08:40:00Z",
+   "title": "Velocity: quake first",
+   "detail": "Smoothed ratio about 550, versus about 1.2 for #news.",
+   "lane": "rank",
+   "kind": "action"
+  },
+  {
+   "id": "q3",
+   "at": "2026-03-02T12:00:00Z",
+   "title": "Decays",
+   "detail": "Still 3,000/h, but the baseline has caught up and the ratio falls.",
+   "lane": "quake",
+   "kind": "recovery"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "amber",
+   "title": "Lesson",
+   "items": [
+    "Trending = now vs this topic's normal",
+    "Raw volume rewards topics that are always big"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Stage 1 map: vocabulary, method, measurement",
+    "output": "stage-map.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "t11",
+      "type": "frontend",
+      "label": "1.1 What is design?",
+      "sublabel": "primitives, stateless vs stateful",
+      "explanation": "Gives you the vocabulary: compute, state, communication and the edge; vertical vs horizontal scaling; single points of failure; HLD vs LLD. Every later stage zooms into one of these primitives."
+    },
+    {
+      "id": "t12",
+      "type": "backend",
+      "label": "1.2 How to approach",
+      "sublabel": "clarify, estimate, day-0, break",
+      "explanation": "Gives you the method: turn vague requirements into numbers, start with the naive design, stress it, and deep-dive only the bottleneck."
+    },
+    {
+      "id": "t13",
+      "type": "security",
+      "label": "1.3 Is it good?",
+      "sublabel": "SLIs, SLOs, percentiles",
+      "explanation": "Gives you the yardstick: define good as user-perceived numbers, measure them as percentiles, and use an error budget to decide between shipping and fixing."
+    },
+    {
+      "id": "s2",
+      "type": "database",
+      "label": "Stage 2: Databases",
+      "sublabel": "the stateful bottleneck",
+      "explanation": "The box that 1.1 calls the hardest to scale and that 1.2's estimates usually flag first."
+    },
+    {
+      "id": "s3",
+      "type": "database",
+      "label": "Stage 3: Caching",
+      "sublabel": "latency + read load"
+    },
+    {
+      "id": "s4",
+      "type": "messagebus",
+      "label": "Stage 4: Async",
+      "sublabel": "queues + streams"
+    },
+    {
+      "id": "s5",
+      "type": "cloud",
+      "label": "Stage 5: Resiliency",
+      "sublabel": "meeting the SLO under failure"
+    }
+  ],
+  "connections": [
+    {
+      "id": "a",
+      "from": "t11",
+      "to": "t12",
+      "label": "names the parts",
+      "variant": "emphasis"
+    },
+    {
+      "id": "b",
+      "from": "t12",
+      "to": "t13",
+      "label": "targets to verify",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c",
+      "from": "t13",
+      "to": "t12",
+      "label": "missed SLO: redesign",
+      "variant": "dashed"
+    },
+    {
+      "id": "d",
+      "from": "t12",
+      "to": "s2",
+      "label": "bottleneck #1"
+    },
+    {
+      "id": "e",
+      "from": "t12",
+      "to": "s3",
+      "label": "read-heavy"
+    },
+    {
+      "id": "f",
+      "from": "t12",
+      "to": "s4",
+      "label": "slow side effects"
+    },
+    {
+      "id": "g",
+      "from": "t13",
+      "to": "s5",
+      "label": "availability target"
+    }
+  ]
+}

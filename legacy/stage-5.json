@@ -1,0 +1,322 @@
+{
+ "id": "mod-5",
+ "badge": "Stage 5 · Fault Tolerance & Recovery",
+ "title": "Resiliency — Designing for Resiliency",
+ "sub": "Core question: Because hardware, networks, and dependencies always fail partially, how do we stop one slow node from crashing the whole system?",
+ "chainQ": "How do we survive partial failures, partitions, and dead leaders?",
+ "storyCaption": "Stage 5: Route around dead nodes, trip circuit breakers to stop cascades, engineer RPO/RTO recovery, and enforce majority quorums against split-brain.",
+ "diagram": {
+  "title": "Circuit Breaker State Machine + 5-Node Raft Quorum",
+  "viewBox": "0 0 680 230",
+  "nodes": [
+   {
+    "id": "closed",
+    "x": 24,
+    "y": 48,
+    "w": 108,
+    "h": 52,
+    "label": "CLOSED",
+    "sub": "Normal Traffic",
+    "color": "teal",
+    "desc": "Requests flow normally. Sliding window tracks timeout and 5xx error rate."
+   },
+   {
+    "id": "open",
+    "x": 174,
+    "y": 48,
+    "w": 108,
+    "h": 52,
+    "label": "OPEN",
+    "sub": "Fail Fast",
+    "color": "rose",
+    "desc": "Threshold breached. Rejects calls instantly or invokes fallback without burning threads."
+   },
+   {
+    "id": "half",
+    "x": 99,
+    "y": 144,
+    "w": 108,
+    "h": 52,
+    "label": "HALF-OPEN",
+    "sub": "Probe Calls",
+    "color": "amber",
+    "desc": "After cooldown, lets limited probes through. Success → CLOSED; fail → OPEN."
+   },
+   {
+    "id": "n1",
+    "x": 374,
+    "y": 42,
+    "w": 82,
+    "h": 48,
+    "label": "Node A",
+    "sub": "Old Leader",
+    "color": "rose",
+    "desc": "Minority side (2/5). Cannot commit writes because it lacks majority quorum (3)."
+   },
+   {
+    "id": "n2",
+    "x": 374,
+    "y": 132,
+    "w": 82,
+    "h": 48,
+    "label": "Node B",
+    "sub": "Follower",
+    "color": "rose",
+    "desc": "Isolated with Node A. Rejects stale commits once partition heals via term/epoch."
+   },
+   {
+    "id": "n3",
+    "x": 522,
+    "y": 24,
+    "w": 112,
+    "h": 48,
+    "label": "Node C ★",
+    "sub": "New Leader",
+    "color": "teal",
+    "desc": "Majority side (3/5). Higher term & fencing token grant authoritative writes."
+   },
+   {
+    "id": "n4",
+    "x": 522,
+    "y": 90,
+    "w": 112,
+    "h": 48,
+    "label": "Node D",
+    "sub": "Follower",
+    "color": "teal",
+    "desc": "Votes in new election and replicates committed entries."
+   },
+   {
+    "id": "n5",
+    "x": 522,
+    "y": 156,
+    "w": 112,
+    "h": 48,
+    "label": "Node E",
+    "sub": "Follower",
+    "color": "teal",
+    "desc": "Completes quorum = ⌊5/2⌋ + 1 = 3 nodes."
+   }
+  ],
+  "edges": [
+   [
+    "closed",
+    "open"
+   ],
+   [
+    "open",
+    "half"
+   ],
+   [
+    "half",
+    "closed"
+   ],
+   [
+    "n3",
+    "n4"
+   ],
+   [
+    "n3",
+    "n5"
+   ],
+   [
+    "n1",
+    "n2"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "Breaker Trips Open",
+    "text": "When error rate spikes, CLOSED → OPEN stops cascading thread-pool exhaustion.",
+    "highlight": [
+     "closed",
+     "open"
+    ]
+   },
+   {
+    "title": "Safe Recovery Probe",
+    "text": "After cooldown, HALF-OPEN sends limited probes before restoring full traffic.",
+    "highlight": [
+     "open",
+     "half",
+     "closed"
+    ]
+   },
+   {
+    "title": "Network Split (2 vs 3)",
+    "text": "Partition isolates old Leader A + B. They cannot reach quorum of 3.",
+    "highlight": [
+     "n1",
+     "n2"
+    ]
+   },
+   {
+    "title": "Quorum Elects New Leader",
+    "text": "Nodes C, D, E form majority, elect C with a higher epoch/fencing token.",
+    "highlight": [
+     "n3",
+     "n4",
+     "n5"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "5.1",
+   "title": "Load Balancers",
+   "deleteFirst": "Try deleting the load balancer: if a single backend instance meets your availability and capacity needs, DNS pointing directly to it removes an entire hop. Add an LB the moment you need zero-downtime deploys or multi-instance horizontal scaling.",
+   "assumptions": "<strong>Dropped:</strong> \"Round-robin distributes load evenly\" (fails when request costs vary 100× or servers have heterogeneous specs). <strong>Kept:</strong> Active/passive health checks are mandatory to stop routing into black-hole instances.",
+   "groundTruths": "L4 (TCP/UDP) routes packets at kernel/XDP speed without TLS inspection; L7 (HTTP/gRPC) terminates TLS to inspect headers/paths at higher CPU cost; single LBs themselves are SPOFs without Anycast/BGP or active-passive failover.",
+   "validate": "Least-connections or EWMA latency routing traces to heterogeneous request cost; graceful connection draining traces to zero-downtime deploys. <strong>What breaks it:</strong> Misconfigured health checks that query the DB cause the LB to mark the entire healthy fleet down during a brief DB hiccup.",
+   "problem": "Clients hardcoded to a single server IP break on deploys and crashes; naive Round Robin piles slow requests onto already overloaded servers when endpoints have mixed latency.",
+   "solution": "<strong>L4 vs L7 Load Balancing:</strong> L4 (TCP/UDP, NAT/DSR) moves massive packet volume cheaply. L7 terminates TLS and routes by HTTP path/header. Algorithms: Round Robin, Weighted RR, <strong>Least Connections</strong> (ideal for mixed latency/WS), and Consistent Hash. Combine active <code>/healthz</code> probes with passive 5xx circuit ejection.",
+   "principle": "<strong>Match the balancing algorithm to request variance:</strong> Round Robin only balances well when every request costs the same work.",
+   "labLang": "Python / Go Load Balancer",
+   "lab": "Build a software <strong>L7 Load Balancer</strong> implementing Round Robin, Weighted RR, and Least Connections, with active health checks and passive consecutive-5xx ejection.",
+   "labChecks": [
+    "Send a mix of fast (fast path) and slow (blocked handler) requests across 3 backends; prove Least Connections yields much lower p99 than Round Robin.",
+    "Take down 1 backend and verify automatic removal from rotation + re-entry when healthy.",
+    "Inspect active connection counts logged per backend under concurrency."
+   ],
+   "watch": [
+    {
+     "title": "System Design Concepts Course",
+     "channel": "freeCodeCamp",
+     "note": "Proxies & Load Balancers",
+     "url": "https://www.youtube.com/watch?v=F2FmTdLtb_4"
+    },
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Load Balancing & Sticky Sessions",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "5.2",
+   "title": "Circuit Breakers",
+   "deleteFirst": "Try deleting circuit breakers: if a service has zero external network dependencies, you don't need one. Add circuit breakers, bounded timeouts, and bulkheads whenever calling a downstream dependency whose slowness could exhaust your caller's thread/connection pool.",
+   "assumptions": "<strong>Dropped:</strong> \"Retries always improve availability\" (blind retries during an overload multiply traffic 3–10× and cause retry storms). <strong>Kept:</strong> Fast failure preserves caller health far better than waiting 30 seconds for a timeout.",
+   "groundTruths": "Thread pools and socket pools are finite; by Little's Law, a 10× jump in downstream latency consumes 10× more caller concurrency until the caller collapses too.",
+   "validate": "Closed → Open → Half-Open state machine traces to halting cascading thread starvation; exponential backoff + full jitter traces to breaking synchronized retry waves. <strong>What breaks it:</strong> Setting the failure threshold too sensitive trips the breaker on normal transient noise.",
+   "problem": "When a downstream service hangs, callers block threads waiting on unbounded timeouts—and blind immediate retries multiply load into a <strong>retry storm</strong> that cascades across the entire platform.",
+   "solution": "<strong>Fail-fast state machine + defense stack:</strong> Closed → Open (fast fail / fallback) → Half-Open (probe) → Closed. Pair with explicit connect/read timeouts, exponential backoff with <strong>full jitter</strong> (<code>random(0, 2<sup>i</sup> × base)</code>), and <strong>bulkhead</strong> thread/connection pools.",
+   "principle": "<strong>Fail fast to heal fast:</strong> Protecting your own thread pool and degrading gracefully beats waiting on a doomed dependency.",
+   "labLang": "Python / Go / Java Wrapper",
+   "lab": "Implement a reusable <strong>Resilient RPC Client</strong> combining timeout, exponential backoff with full jitter, bulkhead semaphore, fallback handler, and a full Closed/Open/Half-Open circuit breaker.",
+   "labChecks": [
+    "Inject 70% failure rate into a mock dependency; confirm breaker trips OPEN and stops issuing upstream calls.",
+    "Verify fallback returns cached/default data while OPEN.",
+    "Restore dependency health, wait past cooldown, and confirm HALF-OPEN probes restore CLOSED cleanly."
+   ],
+   "watch": [
+    {
+     "title": "Top 5 Microservices Resilience Patterns",
+     "channel": "ByteMonk",
+     "note": "Breakers, retries, bulkheads & fallbacks",
+     "url": "https://www.youtube.com/watch?v=RfPNuaj5Ax0"
+    },
+    {
+     "title": "A Typical Journey Into Distributed Systems",
+     "channel": "Mizu",
+     "note": "Timeouts, Backoff/Jitter, Breakers",
+     "url": "https://www.youtube.com/watch?v=soJvwQnY-Uw"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "5.3",
+   "title": "Data Redundancy and Recovery",
+   "deleteFirst": "Try deleting multi-region active-active replication: if your RPO/RTO allows 15-minute failover from cross-AZ synchronous replicas and continuous WAL backups, active-active multi-region is massive complexity you should delete. Add multi-region only when regional outages or strict data-residency laws demand it.",
+   "assumptions": "<strong>Dropped:</strong> \"We have backups, so we can recover\" (untested backups are Schrödinger's backups). <strong>Kept:</strong> Replication protects against hardware loss, NOT accidental <code>DROP TABLE</code> or ransomware (which replicate instantly).",
+   "groundTruths": "RPO (max data loss) dictates synchronous vs asynchronous replication; RTO (max downtime) dictates hot standby vs cold backup restore; physical distance imposes unavoidable speed-of-light commit latency.",
+   "validate": "Point-in-Time Recovery (PITR = snapshot + WAL archive) traces to logical corruption; cross-AZ sync replicas trace to RPO=0 hardware failure. <strong>What breaks it:</strong> Split-brain promotion during a network partition creates divergent primaries and silent data loss.",
+   "problem": "Even flawless software loses data when a disk corrupts, an operator drops a table, or an entire availability zone/region loses power.",
+   "solution": "<strong>Explicit RPO & RTO engineering:</strong> Combine snapshots + WAL archiving for Point-In-Time Recovery (PITR). Choose replication topology (Single-Leader, Multi-Leader, Leaderless quorums), storage redundancy (<strong>Erasure Coding 8+4 = 50% overhead</strong> vs 3× replication = 200%), and DR tier (Backup/Restore → Pilot Light → Warm Standby → Active-Active).",
+   "principle": "<strong>An untested backup is not a backup:</strong> RPO and RTO are only real after you have rehearsed restoring under failure conditions.",
+   "labLang": "Python / Go Simulation",
+   "lab": "Implement an <strong>Erasure-Coding / RAID-style parity demo</strong> (or simple XOR + Reed-Solomon library) splitting a file into data + parity shards, deleting random shards, and reconstructing the exact original bytes.",
+   "labChecks": [
+    "Verify SHA-256 of reconstructed file matches the original after deleting allowed parity count.",
+    "Confirm data loss occurs when more than parity shards fail.",
+    "Compare storage overhead % vs 3× full replication for your chosen parameters."
+   ],
+   "watch": [
+    {
+     "title": "The Trouble with Distributed Systems",
+     "channel": "Aarchi Gandhi",
+     "note": "Partial failures, networks & clocks",
+     "url": "https://www.youtube.com/watch?v=0NN4mXoJ_N4"
+    },
+    {
+     "title": "Distributed Systems 2.4: Fault Tolerance",
+     "channel": "Martin Kleppmann",
+     "note": "Cambridge fault-model lecture",
+     "url": "https://www.youtube.com/watch?v=43TDfUNsM3E"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "5.4",
+   "title": "Leader Election for auto-recovery",
+   "deleteFirst": "Try deleting leader election: if your workers are stateless or can coordinate via an existing ACID database's unique constraint/advisory lock, don't run your own Raft/ZooKeeper cluster. Add consensus-based leader election only when you need fault-tolerant, single-writer coordination without a single point of failure.",
+   "assumptions": "<strong>Dropped:</strong> \"A lease lock alone guarantees only one leader writes at a time\" (GC pauses or clock drift let an expired leader keep writing). <strong>Kept:</strong> Storage must reject stale leaders via monotonically increasing fencing tokens.",
+   "groundTruths": "FLP impossibility proves no deterministic consensus terminates in an asynchronous network with 1 crash; Raft/Paxos achieve safety via strict majority quorums (⌊N/2⌋ + 1) and monotonic term numbers.",
+   "validate": "Odd cluster sizes (3 or 5) trace to maximizing fault tolerance per quorum; fencing tokens trace to defeating zombie leaders. <strong>What breaks it:</strong> Even-sized clusters (2 or 4) split into equal halves and lose availability on partition.",
+   "problem": "When a leader crashes or gets partitioned, two nodes can both believe they are the leader (<strong>split-brain</strong>), accepting conflicting writes that permanently fork system state.",
+   "solution": "<strong>Majority quorums + Raft + fencing tokens:</strong> With <code>2f + 1</code> nodes, any decision requires <code>⌊N/2⌋ + 1</code> votes—two disjoint majorities are mathematically impossible. Elect leaders via randomized timeouts and monotonically increasing <em>terms</em>. Attach fencing tokens/epochs so storage rejects zombie leaders.",
+   "principle": "<strong>Never trust a lease without a fencing token:</strong> A paused node can wake up thinking its old lease is still valid; downstream storage must reject stale epochs.",
+   "labLang": "Python / Go Simulator",
+   "lab": "Implement a <strong>5-node in-process Raft leader-election simulator</strong> with Follower/Candidate/Leader roles, term counters, randomized election timeouts, simulated network partition (A,B | C,D,E), and a mock storage server enforcing fencing tokens.",
+   "labChecks": [
+    "Kill the leader and prove remaining 4 nodes elect exactly 1 new leader with <code>term + 1</code>.",
+    "Partition into (2 nodes) vs (3 nodes); confirm only the 3-node majority commits writes.",
+    "Have the stale minority leader try writing with its old fencing token and verify storage rejects it."
+   ],
+   "watch": [
+    {
+     "title": "What Is Leader Election? Raft Algorithm Explained Simply",
+     "channel": "System Dost",
+     "note": "Quorum, split-brain, heartbeats, voting",
+     "url": "https://www.youtube.com/watch?v=NFLvxrRD0E0"
+    },
+    {
+     "title": "A Typical Journey Into Distributed Systems",
+     "channel": "Mizu",
+     "note": "Split Brain, Quorums & Fencing Tokens",
+     "url": "https://www.youtube.com/watch?v=soJvwQnY-Uw"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,151 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Round trips before the first response: TCP + TLS 1.3 vs QUIC",
+  "output": "handshakes.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "client",
+   "type": "frontend",
+   "label": "Client",
+   "sublabel": "phone, 100 ms RTT",
+   "explanation": "RTT means round-trip time: how long one message takes to reach the server and an answer to come back. On a mobile link 100 ms is ordinary, so every round trip saved is visible."
+  },
+  {
+   "id": "server",
+   "type": "backend",
+   "label": "Server",
+   "sublabel": "HTTPS endpoint",
+   "explanation": "The server cannot read the request until the transport is open and, for HTTPS, until both sides have agreed on encryption keys."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 336,
+   "label": "HTTP/2: TCP + TLS 1.3 = 2 RTT, then the request"
+  },
+  {
+   "from": 348,
+   "to": 458,
+   "label": "HTTP/3: QUIC = 1 RTT, then the request"
+  },
+  {
+   "from": 470,
+   "to": 576,
+   "label": "QUIC resumption: 0-RTT"
+  }
+ ],
+ "messages": [
+  {
+   "id": "syn",
+   "from": "client",
+   "to": "server",
+   "y": 168,
+   "label": "TCP SYN",
+   "note": "RTT 1 starts"
+  },
+  {
+   "id": "synack",
+   "from": "server",
+   "to": "client",
+   "y": 216,
+   "label": "SYN-ACK",
+   "variant": "return"
+  },
+  {
+   "id": "chello",
+   "from": "client",
+   "to": "server",
+   "y": 244,
+   "label": "ACK + TLS ClientHello (key share)",
+   "note": "RTT 2 starts"
+  },
+  {
+   "id": "shello",
+   "from": "server",
+   "to": "client",
+   "y": 292,
+   "label": "ServerHello + cert + Finished",
+   "variant": "return"
+  },
+  {
+   "id": "req1",
+   "from": "client",
+   "to": "server",
+   "y": 320,
+   "label": "GET /feed (encrypted)",
+   "variant": "emphasis"
+  },
+  {
+   "id": "qinit",
+   "from": "client",
+   "to": "server",
+   "y": 366,
+   "label": "QUIC Initial + TLS ClientHello",
+   "note": "transport and crypto in one flight"
+  },
+  {
+   "id": "qhs",
+   "from": "server",
+   "to": "client",
+   "y": 414,
+   "label": "Handshake + cert + Finished",
+   "variant": "return"
+  },
+  {
+   "id": "req2",
+   "from": "client",
+   "to": "server",
+   "y": 442,
+   "label": "GET /feed on stream 0",
+   "variant": "emphasis"
+  },
+  {
+   "id": "zrtt",
+   "from": "client",
+   "to": "server",
+   "y": 490,
+   "label": "ClientHello + early data: GET /feed",
+   "variant": "security",
+   "note": "replayable: idempotent requests only"
+  },
+  {
+   "id": "resp",
+   "from": "server",
+   "to": "client",
+   "y": 560,
+   "label": "200 OK after 1 RTT total",
+   "variant": "return"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "At 100 ms RTT",
+   "items": [
+    "TCP + TLS 1.2: 3 RTT = 300 ms before the request",
+    "TCP + TLS 1.3: 2 RTT = 200 ms",
+    "QUIC: 1 RTT = 100 ms; resumed: 0 RTT"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Amortise it",
+   "items": [
+    "Keep-alive and pooling pay the handshake once",
+    "Reuse matters more than protocol choice"
+   ]
+  }
+ ]
+}

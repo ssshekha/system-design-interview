@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Stage 8 map: four utilities, one pattern", "output": "stage-map.html", "quality_profile": "showcase", "legend": { "mode": "hidden" } },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "pattern", "type": "security", "label": "Hot path = lookup", "sublabel": "expensive work done earlier",
+      "explanation": "Every utility in this stage sits on a path that runs for every request. Each one moves the costly part (allocation, compilation, aggregation, scheduling) off that path and keeps the hot path a constant-time or linear-time lookup." },
+    { "id": "t81", "type": "database", "label": "8.1 URL shortener", "sublabel": "uniqueness: leased ID blocks",
+      "explanation": "Pre-allocate uniqueness: a server leases a block of a million IDs, so each new code is a local increment. Redirects are cache lookups at the edge." },
+    { "id": "t82", "type": "backend", "label": "8.2 Rate limiter", "sublabel": "fairness: approximate counters",
+      "explanation": "Approximate fairness: token buckets and sliding-window counters, atomic in Redis or local with batched sync, accepting a small bounded error." },
+    { "id": "t83", "type": "frontend", "label": "8.3 Abuse masker", "sublabel": "safety: precompiled automaton",
+      "explanation": "Compile the dictionary ahead of time into an Aho-Corasick automaton, swap it atomically, and scan each message in one pass. ML runs async." },
+    { "id": "t84", "type": "cloud", "label": "8.4 Web crawler", "sublabel": "politeness: per-host heap",
+      "explanation": "A heap of per-host next-allowed times turns politeness into a lookup. Dedup uses Bloom filters and fingerprints, accepting rare misses." },
+    { "id": "s9", "type": "external", "label": "Stage 9", "sublabel": "critical systems",
+      "explanation": "Stage 9 combines these utilities inside full products where correctness, money or safety are on the line." }
+  ],
+  "connections": [
+    { "id": "p1", "from": "pattern", "to": "t81", "label": "pre-allocate" },
+    { "id": "p2", "from": "pattern", "to": "t82", "label": "approximate" },
+    { "id": "p3", "from": "pattern", "to": "t83", "label": "precompile" },
+    { "id": "p4", "from": "pattern", "to": "t84", "label": "schedule" },
+    { "id": "x1", "from": "t82", "to": "t84", "label": "reused as per-host gate", "variant": "dashed" },
+    { "id": "x2", "from": "t81", "to": "s9", "label": "building blocks", "variant": "emphasis" }
+  ],
+  "cards": [
+    { "dot": "amber", "title": "Shared trade-off", "items": ["Exactness costs coordination", "Each utility accepts a small, bounded error"] }
+  ]
+}

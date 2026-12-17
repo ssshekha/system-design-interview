@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Geosharded recommendations: query only the shards near you", "output": "geoshard-recs.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "app", "type": "frontend", "label": "Mobile app", "sublabel": "swipes a local deck",
+      "explanation": "Holds a deck of about 20 to 50 profiles and swipes through it locally. When the deck runs low it asks for the next batch in the background, so the user never waits on a search." },
+    { "id": "recs", "type": "backend", "label": "Recs service", "sublabel": "location to S2 cover",
+      "explanation": "Turns the user's location and radius into a covering set of S2 cells, then maps those cells to the one to three geoshards that hold them. This mapping layer is what lets shards be split or merged without the app noticing." },
+    { "id": "shardA", "type": "database", "label": "Geoshard NYC", "sublabel": "dense: level-8 cells",
+      "explanation": "A dense city is cut into smaller S2 cells (level 8, about 22 miles across) and gets more replicas, so each shard carries roughly the same load." },
+    { "id": "shardB", "type": "database", "label": "Geoshard rural", "sublabel": "sparse: level-7 cells",
+      "explanation": "A sparse region uses bigger cells (level 7, about 45 miles across) grouped together, so a small population still fills a reasonably sized shard." },
+    { "id": "seen", "type": "security", "label": "Seen filter", "sublabel": "Bloom per user",
+      "explanation": "Removes profiles the user already swiped. A Bloom filter can wrongly say 'seen' (hiding an unseen profile, harmless) but never wrongly says 'unseen', so nobody is shown twice." },
+    { "id": "rank", "type": "backend", "label": "Ranker", "sublabel": "score + diversify",
+      "explanation": "Orders the few hundred eligible candidates by predicted mutual interest, activity and freshness, then mixes so the deck is not all one type." },
+    { "id": "swipes", "type": "messagebus", "label": "Swipe log", "sublabel": "Kafka, key = user",
+      "explanation": "Every swipe is an append-only event. Keying by user keeps one user's swipes in order. Consumers update the swipe store, the seen filter and the match service." },
+    { "id": "match", "type": "database", "label": "Match store", "sublabel": "unique pair key",
+      "explanation": "A match row is keyed by (min(A,B), max(A,B)). A unique constraint means two simultaneous right swipes still create exactly one match." },
+    { "id": "users", "type": "database", "label": "Profile DB", "sublabel": "source of truth",
+      "explanation": "Profiles and last known locations. Location updates flow to the geoshards asynchronously, and a reconciliation job periodically repairs drift." }
+  ],
+  "connections": [
+    { "id": "c1", "from": "app", "to": "recs", "label": "next deck", "variant": "emphasis" },
+    { "id": "c2", "from": "recs", "to": "shardA", "label": "geo query", "variant": "emphasis" },
+    { "id": "c3", "from": "recs", "to": "shardB", "label": "geo query" },
+    { "id": "c4", "from": "recs", "to": "seen", "label": "drop seen" },
+    { "id": "c5", "from": "recs", "to": "rank", "label": "candidates" },
+    { "id": "c6", "from": "app", "to": "swipes", "label": "swipe events", "variant": "dashed" },
+    { "id": "c7", "from": "swipes", "to": "match", "label": "check mutual" },
+    { "id": "c8", "from": "users", "to": "shardA", "label": "location sync", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Why geoshard", "items": ["Almost every query is local", "1 to 3 shards per query, not all"] },
+    { "dot": "amber", "title": "What it costs", "items": ["Users who move must migrate shards", "Shard map needs rebalancing"] }
+  ]
+}

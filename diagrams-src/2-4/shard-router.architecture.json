@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "A shard router: key to logical shard to physical host",
+    "output": "shard-router.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "app", "type": "backend", "label": "App servers", "sublabel": "query with workspace_id",
+      "explanation": "The application includes the shard key (here workspace_id) in every query it can. A query that carries the key is routed to one shard; a query without it must be sent to every shard." },
+    { "id": "pool", "type": "backend", "label": "Connection pooler", "sublabel": "e.g. PgBouncer",
+      "explanation": "A pooler only multiplexes many client connections onto a few database connections. It does not parse SQL or know about shards. Drawn separately on purpose: pooling and routing are different jobs." },
+    { "id": "router", "type": "cloud", "label": "Shard router", "sublabel": "Vitess VTGate, DBProxy",
+      "explanation": "A SQL-aware proxy (or a library inside the app). It extracts the shard key, hashes it to a logical shard, looks up which host owns that logical shard, and forwards the query. For queries without a key it fans out to all shards and merges results (scatter-gather)." },
+    { "id": "map", "type": "database", "label": "Shard map", "sublabel": "logical shard to host",
+      "explanation": "The directory: a small, highly available table such as 'logical shards 0-14 live on host A'. Rebalancing means copying a logical shard to a new host and then updating one row here. Routers cache it and refresh on change." },
+    { "id": "hostA", "type": "database", "label": "Host A", "sublabel": "logical shards 0-14",
+      "explanation": "One physical Postgres or MySQL primary (with its own replicas) holding 15 logical shards, each a separate schema or database. Notion runs 480 logical shards on 32 hosts, i.e. 15 per host." },
+    { "id": "hostB", "type": "database", "label": "Host B", "sublabel": "logical shards 15-29",
+      "explanation": "Another independent primary. It shares nothing with Host A: no joins, no transactions and no unique constraints span the two." },
+    { "id": "hostC", "type": "database", "label": "Host C", "sublabel": "logical shards 30-44",
+      "explanation": "When Host C runs hot you can move some of its logical shards to a new host without rehashing any key: only the shard map changes." }
+  ],
+  "connections": [
+    { "id": "app-pool", "from": "app", "to": "pool", "label": "SQL", "variant": "emphasis" },
+    { "id": "pool-router", "from": "pool", "to": "router", "label": "pooled conns", "variant": "emphasis" },
+    { "id": "router-map", "from": "router", "to": "map", "label": "lookup (cached)", "variant": "dashed" },
+    { "id": "router-a", "from": "router", "to": "hostA", "label": "key in query", "variant": "emphasis" },
+    { "id": "router-b", "from": "router", "to": "hostB", "label": "scatter" },
+    { "id": "router-c", "from": "router", "to": "hostC", "label": "scatter" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Single-shard query", "items": ["hash(workspace_id) mod 480 picks a logical shard", "The map names its host; one round trip"] },
+    { "dot": "amber", "title": "Scatter-gather query", "items": ["No shard key: ask all hosts, merge results", "Latency = the slowest shard"] }
+  ]
+}

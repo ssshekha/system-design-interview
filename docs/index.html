@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System Design from First Principles</title>
+<meta name="description" content="A free, self-paced system design course. 9 stages and 35 topics, each derived from first principles, with diagrams, real-world use cases, quizzes and hands-on labs.">
+<meta property="og:title" content="System Design from First Principles">
+<meta property="og:description" content="A free, self-paced system design course. 9 stages and 35 topics, each derived from first principles, with diagrams, real-world use cases, quizzes and hands-on labs.">
+<meta name="theme-color" content="#4338ca">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234338ca'/%3E%3Ctext x='32' y='42' font-size='28' text-anchor='middle' fill='white' font-family='system-ui' font-weight='700'%3ESD%3C/text%3E%3C/svg%3E">
+<script>(function(){try{var t=localStorage.getItem('sdfp-theme');if(!t)t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}})()</script>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body class="home-page" data-rel="">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  
+  <a class="brand" href="index.html"><span class="brand-mark">SD</span><span class="brand-text">System Design from First Principles</span></a>
+  <div class="search" role="search">
+    <input id="searchInput" type="search" placeholder="Search topics…  ( / )" autocomplete="off" aria-label="Search the course">
+    <div id="searchResults" class="search-results" hidden></div>
+  </div>
+  <button class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+</header>
+<div class="shell">
+  
+  <main id="main" class="main">
+<div class="home">
+<section class="hero">
+  <p class="eyebrow">Free · Self-paced · 9 stages · 35 topics · ≈ 13 hours</p>
+  <h1>Learn system design by <em>deriving</em> it, not memorizing it.</h1>
+  <p class="lede">Every topic starts from a real problem, strips away assumptions, and rebuilds the solution from hard numbers. There are diagrams, real-world case studies, self-check quizzes and a hands-on lab for each topic. It is written to be read on your own, start to finish.</p>
+  <div class="hero-cta">
+    <a class="btn" id="continueBtn" href="stages/01-foundations/1-1-what-is-system-design.html">Start with 1.1: What is system design?</a>
+    <a class="btn ghost" href="method.html">How the method works</a>
+  </div>
+  <div class="progress-wide" aria-live="polite"><div class="bar"><span id="homeBar"></span></div><span id="homeProgressText"></span></div>
+</section>
+
+<section class="how">
+  <h2>How to use this course</h2>
+  <div class="cards three">
+    <div class="card"><div class="card-icon">①</div><h3>Read in order</h3><p>Each stage solves a problem the previous one created: one server, then storage, caching, async work, failures, scale primitives, and finally full system designs.</p></div>
+    <div class="card"><div class="card-icon">②</div><h3>Follow the same six phases</h3><p>Every topic uses the same structure: try to delete it, find the real problem, challenge assumptions, get the ground truths, evolve the design, then validate it. After 35 topics, this becomes your instinct.</p></div>
+    <div class="card"><div class="card-icon">③</div><h3>Prove it with a lab</h3><p>Quizzes check understanding. The labs check skill: small builds you run on your laptop that show the idea working, and breaking.</p></div>
+  </div>
+</section>
+
+<section class="method-strip">
+  <h2>The first-principles method, in one line per phase</h2>
+  <ol class="phase-strip">
+    <li><strong>0 · Delete first</strong><span>Can we not build this at all?</span></li>
+    <li><strong>1 · Essence</strong><span>What is the real problem, not the symptom?</span></li>
+    <li><strong>2 · Assumptions</strong><span>Which "best practices" are just habits?</span></li>
+    <li><strong>3 · Ground truths</strong><span>Physics, math, and numbers we can't argue with.</span></li>
+    <li><strong>4 · Reason upward</strong><span>Simplest design first, adding one fix per real failure.</span></li>
+    <li><strong>5 · Validate</strong><span>Measure it, and know exactly what breaks it.</span></li>
+  </ol>
+  <p><a href="method.html">Read the full method with a worked example →</a></p>
+</section>
+
+<section class="roadmap">
+  <h2>The roadmap</h2>
+  <div class="stage-grid">
+  <a class="stage-card" href="stages/01-foundations/index.html">
+    <div class="stage-card-top"><span class="stage-num">1</span><span class="eyebrow">Foundations</span></div>
+    <h3>Introduction to System Design</h3>
+    <p class="muted">Why does a single server stop being enough, how do we reason about what to build instead, and how do we prove the result is good?</p>
+    <ul><li data-topic="1.1"><span class="done-mark">✓</span>1.1 What is system design?</li><li data-topic="1.2"><span class="done-mark">✓</span>1.2 How to approach System Design?</li><li data-topic="1.3"><span class="done-mark">✓</span>1.3 How to understand that you have built a good system?</li></ul>
+    <div class="mini-bar"><span data-stage-bar="1.1,1.2,1.3"></span></div>
+  </a>
+  <a class="stage-card" href="stages/02-databases/index.html">
+    <div class="stage-card-top"><span class="stage-num">2</span><span class="eyebrow">Storage &amp; Consistency</span></div>
+    <h3>Databases</h3>
+    <p class="muted">Where does data live, and how do we keep it correct and fast as it grows?</p>
+    <ul><li data-topic="2.1"><span class="done-mark">✓</span>2.1 Relational databases</li><li data-topic="2.2"><span class="done-mark">✓</span>2.2 Database Isolation Levels</li><li data-topic="2.3"><span class="done-mark">✓</span>2.3 Scaling Databases</li><li data-topic="2.4"><span class="done-mark">✓</span>2.4 Sharding and Partitioning</li><li data-topic="2.5"><span class="done-mark">✓</span>2.5 Non-relational Databases</li><li data-topic="2.6"><span class="done-mark">✓</span>2.6 Picking the right database</li></ul>
+    <div class="mini-bar"><span data-stage-bar="2.1,2.2,2.3,2.4,2.5,2.6"></span></div>
+  </a>
+  <a class="stage-card" href="stages/03-caching/index.html">
+    <div class="stage-card-top"><span class="stage-num">3</span><span class="eyebrow">Latency &amp; Read Scaling</span></div>
+    <h3>Caching</h3>
+    <p class="muted">How do we answer repeated reads cheaply and quickly, without serving data that stays wrong?</p>
+    <ul><li data-topic="3.1"><span class="done-mark">✓</span>3.1 Understanding Caching</li><li data-topic="3.2"><span class="done-mark">✓</span>3.2 Populating and Scaling Caches</li><li data-topic="3.3"><span class="done-mark">✓</span>3.3 Caching at different levels of architecture</li></ul>
+    <div class="mini-bar"><span data-stage-bar="3.1,3.2,3.3"></span></div>
+  </a>
+  <a class="stage-card" href="stages/04-asynchronous-systems/index.html">
+    <div class="stage-card-top"><span class="stage-num">4</span><span class="eyebrow">Decoupling &amp; Streams</span></div>
+    <h3>Asynchronous Systems</h3>
+    <p class="muted">How do we keep user APIs fast and reliable when downstream work is slow, bursty, or temporarily offline?</p>
+    <ul><li data-topic="4.1"><span class="done-mark">✓</span>4.1 Message Queues</li><li data-topic="4.2"><span class="done-mark">✓</span>4.2 Message Streams and Kafka Essentials</li><li data-topic="4.3"><span class="done-mark">✓</span>4.3 Real-time PubSub</li></ul>
+    <div class="mini-bar"><span data-stage-bar="4.1,4.2,4.3"></span></div>
+  </a>
+  <a class="stage-card" href="stages/05-resiliency/index.html">
+    <div class="stage-card-top"><span class="stage-num">5</span><span class="eyebrow">Fault Tolerance &amp; Recovery</span></div>
+    <h3>Resiliency</h3>
+    <p class="muted">Hardware, networks and dependencies fail partially and all the time. How do we stop one slow or dead node from taking the whole system down, and get back to a correct state afterwards?</p>
+    <ul><li data-topic="5.1"><span class="done-mark">✓</span>5.1 Load Balancers</li><li data-topic="5.2"><span class="done-mark">✓</span>5.2 Circuit Breakers</li><li data-topic="5.3"><span class="done-mark">✓</span>5.3 Data Redundancy and Recovery</li><li data-topic="5.4"><span class="done-mark">✓</span>5.4 Leader Election for auto-recovery</li></ul>
+    <div class="mini-bar"><span data-stage-bar="5.1,5.2,5.3,5.4"></span></div>
+  </a>
+  <a class="stage-card" href="stages/06-essentials-at-scale/index.html">
+    <div class="stage-card-top"><span class="stage-num">6</span><span class="eyebrow">Essentials at Scale</span></div>
+    <h3>Essentials at Scale</h3>
+    <p class="muted">Which data structures, protocols and storage primitives let one design survive 100× growth without 100× the cost?</p>
+    <ul><li data-topic="6.1"><span class="done-mark">✓</span>6.1 Bloom Filters</li><li data-topic="6.2"><span class="done-mark">✓</span>6.2 Consistent Hashing</li><li data-topic="6.3"><span class="done-mark">✓</span>6.3 Client-server and Communication Protocols</li><li data-topic="6.4"><span class="done-mark">✓</span>6.4 Blob Storage and S3</li><li data-topic="6.5"><span class="done-mark">✓</span>6.5 Introduction to Big Data</li></ul>
+    <div class="mini-bar"><span data-stage-bar="6.1,6.2,6.3,6.4,6.5"></span></div>
+  </a>
+  <a class="stage-card" href="stages/07-consumer-systems/index.html">
+    <div class="stage-card-top"><span class="stage-num">7</span><span class="eyebrow">Real-World Consumer Systems</span></div>
+    <h3>Consumer-Facing Systems</h3>
+    <p class="muted">How do the primitives from earlier stages combine into search, feeds, notifications and trends that hundreds of millions of people use every day?</p>
+    <ul><li data-topic="7.1"><span class="done-mark">✓</span>7.1 Designing e-Commerce Product Listing</li><li data-topic="7.2"><span class="done-mark">✓</span>7.2 Designing Tinder Feed</li><li data-topic="7.3"><span class="done-mark">✓</span>7.3 Designing and Scaling Notifications</li><li data-topic="7.4"><span class="done-mark">✓</span>7.4 Designing Twitter Trends</li></ul>
+    <div class="mini-bar"><span data-stage-bar="7.1,7.2,7.3,7.4"></span></div>
+  </a>
+  <a class="stage-card" href="stages/08-common-utilities/index.html">
+    <div class="stage-card-top"><span class="stage-num">8</span><span class="eyebrow">Infrastructure Utilities</span></div>
+    <h3>Common Utilities</h3>
+    <p class="muted">How do we build sharp, reusable tools for uniqueness, fairness, safety and polite discovery that sit on every request's hot path?</p>
+    <ul><li data-topic="8.1"><span class="done-mark">✓</span>8.1 Designing URL Shorteners</li><li data-topic="8.2"><span class="done-mark">✓</span>8.2 Designing API Rate Limiter</li><li data-topic="8.3"><span class="done-mark">✓</span>8.3 Designing Realtime Abuse Masker</li><li data-topic="8.4"><span class="done-mark">✓</span>8.4 Designing Web Crawler</li></ul>
+    <div class="mini-bar"><span data-stage-bar="8.1,8.2,8.3,8.4"></span></div>
+  </a>
+  <a class="stage-card" href="stages/09-critical-systems/index.html">
+    <div class="stage-card-top"><span class="stage-num">9</span><span class="eyebrow">Critical Systems</span></div>
+    <h3>Critical Systems</h3>
+    <p class="muted">How do we build systems where storage shape, money or attention is at stake, and keep the expensive work off the critical path?</p>
+    <ul><li data-topic="9.1"><span class="done-mark">✓</span>9.1 Designing GitHub Gists</li><li data-topic="9.2"><span class="done-mark">✓</span>9.2 Designing Fraud Detection</li><li data-topic="9.3"><span class="done-mark">✓</span>9.3 Designing Recommendation Engine</li></ul>
+    <div class="mini-bar"><span data-stage-bar="9.1,9.2,9.3"></span></div>
+  </a>
+  </div>
+</section>
+
+<section class="cards two">
+  <a class="card link-card" href="capstones.html"><h3>Capstones &amp; 10-point design rubric →</h3><p>Three end-to-end builds that combine the stages, plus a checklist to review any design.</p></a>
+  <a class="card link-card" href="reading-list.html"><h3>Reading list: blogs &amp; papers →</h3><p>Curated engineering blogs, classic papers and arXiv research for every stage, with every link checked.</p></a>
+</section>
+</div>
+  </main>
+</div>
+<footer class="footer">
+  <p>System Design from First Principles · Free, self-paced, open source. Syllabus inspired by Arpit Bhayani's <em>System Design for Beginners</em>. Diagrams rendered with <a href="https://github.com/tt-a1i/archify" target="_blank" rel="noopener noreferrer">Archify</a>. Progress is stored only in your browser.</p>
+</footer>
+<script src="assets/search-index.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>

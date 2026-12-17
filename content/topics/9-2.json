@@ -1,0 +1,342 @@
+{
+ "id": "9.2",
+ "stage": 9,
+ "slug": "designing-fraud-detection",
+ "title": "Designing Fraud Detection",
+ "summary": "Design a real-time payment fraud scorer: rules plus ML inside a 100 ms budget, streaming velocity features, cost-based thresholds and months-late labels.",
+ "readingMinutes": 24,
+ "level": "case-study",
+ "prerequisites": [
+  "4.2",
+  "8.2",
+  "3.1"
+ ],
+ "learningGoals": [
+  "Separate the model's prediction (a probability) from the policy's decision (allow, step-up, review, block) and set a threshold from costs",
+  "Explain why accuracy is useless at a 0.1% fraud rate and evaluate with precision, recall and false-positive cost",
+  "Design a synchronous scoring path that fits a sub-100 ms budget using precomputed streaming features",
+  "Prevent training-serving skew and label leakage with shared feature definitions and point-in-time joins",
+  "Plan for delayed labels, adversarial drift, feedback-loop bias and scorer outages"
+ ],
+ "hook": "<p>At 02:14 on a Saturday, a script starts hitting a small online shop's checkout with stolen card numbers: $1 authorisations, 40 per minute, each from a different card but the same handful of devices. It is <em>card testing</em>: the fraudster is checking which stolen cards still work before using them for big purchases. Your rule \"block after 5 declines per card per hour\" never fires, because each card is used once.</p>\n<p>By Monday the shop has 3,000 test charges, a pile of chargeback fees (often around $15 each, whether you win or not) and a warning from its card network. Meanwhile your other safety rule has been blocking a loyal customer who just moved abroad. Fraud detection is the system that decides, in tens of milliseconds and with no time to ask a human, whether to let money move. It must catch the first case without punishing the second.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>The airport security lane</strong><p>Most travellers walk through a metal detector in seconds: cheap, fast, rule-based. A few get a bag swab or a short interview: a slower, smarter check, used only when something looks off. Very rarely someone is turned away. Meanwhile, a back office studies yesterday's incidents and updates the watch lists. Nobody rebuilds the airport every time a new trick appears; they retune the checks.</p></div>\n<p>A fraud system works the same way. Cheap rules and precomputed counters handle the obvious cases inline; a model adds judgement on the rest; a <em>policy</em> maps the result to an action, including the middle option of extra verification (a \"step-up\" such as 3-D Secure or a one-time code). Everything heavy (counting, labelling, retraining) happens off to the side, asynchronously, and feeds results back.</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting the fraud system. Card processors already check the CVV (the 3-digit security code) and AVS (address verification), and issuing banks run their own fraud models. For a small shop selling physical goods with low fraud and manual order review, that plus a few dashboard rules can be enough.</p>\n<p>What forces it back: card-testing waves that are invisible per card, chargebacks that cost the amount plus a fee, card networks that put merchants with high dispute rates into monitoring programmes, and digital goods where delivery is instant and irreversible. Once you process thousands of payments a second, a human cannot be in the loop, and the decision has to be automated inside the checkout's latency budget.</p>",
+  "essence": "<p>Decide inside a checkout's latency budget whether to let money move, using data that is incomplete, adversarial, extremely imbalanced and labelled months late, where both kinds of mistake cost real money.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"High accuracy means a good model.\" At a 0.1% fraud rate, predicting \"never fraud\" is 99.9% accurate and catches nothing.",
+    "\"The model decides.\" The model estimates a probability; a business policy turns it into an action, and the threshold is a cost trade-off.",
+    "\"Labels arrive quickly.\" Disputes are usually filed within about 120 days and resolved months later.",
+    "\"A model trained once keeps working.\" Fraudsters adapt to whatever you block, so the pattern drifts."
+   ],
+   "kept": [
+    "The checkout must answer in well under a second, so the fraud decision gets tens of milliseconds.",
+    "Blocking a good customer is a real cost (lost sale, lost customer), not a free safety margin.",
+    "Every decision must be explainable and repeatable for analysts, merchants and regulators."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "Fraud is on the order of 1 in 1,000 card payments (Stripe); a public research dataset has 492 frauds in 284,807 transactions (0.172%).",
+    "why": "Extreme imbalance: a 1% false-positive rate blocks about 10 good payments for every fraudster."
+   },
+   {
+    "fact": "Stripe Radar scores each payment in under 100 ms using over 1,000 characteristics, and wrongly blocks about 0.1% of legitimate payments.",
+    "why": "Sets a realistic latency and quality bar, and proves features must be precomputed."
+   },
+   {
+    "fact": "Cardholders usually have up to about 120 days to dispute; the issuer's decision can take a further 2 to 3 months.",
+    "why": "Labels for today's payments mature 4 to 6+ months later, so the newest data always looks cleaner than it is."
+   },
+   {
+    "fact": "Scanning a card's or device's raw history inline means reading thousands of rows per payment.",
+    "why": "At thousands of payments per second that blows the budget; aggregates must be maintained ahead of time."
+   },
+   {
+    "fact": "Card testing sends many small authorisations within minutes.",
+    "why": "Velocity features must be fresh within seconds, not refreshed by a nightly batch."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: trust the processor",
+    "text": "<p>No fraud logic of your own. Rely on CVV and AVS checks and the issuer's decline.</p>",
+    "breaks": "The first card-testing wave: each stolen card has the right CVV, so every check passes. Chargebacks and fees pile up within a weekend."
+   },
+   {
+    "title": "v1: rules in the app with Redis counters",
+    "text": "<p>Add rules like \"more than 10 payments from one device in 10 minutes → block\" and \"billing country differs from card country and amount over $500 → review\". Counters are Redis keys with expiry, incremented on every attempt. Sub-millisecond and explainable.</p>",
+    "breaks": "Attackers learn the thresholds and stay just under them. The rule list grows into hundreds of interacting rules nobody dares delete, and false positives rise because rules cannot weigh many weak signals together."
+   },
+   {
+    "title": "v2: an offline-trained model scored inline",
+    "text": "<p>Train a gradient-boosted tree model on historical payments with fraud labels. At checkout, compute features with SQL queries against the payments database and call the model.</p>",
+    "breaks": "Inline SQL over 24 hours of history takes hundreds of milliseconds at peak. Features computed nightly are hours stale. The training pipeline computes \"payments in the last hour\" slightly differently from the live code (training-serving skew), so offline accuracy does not survive production."
+   },
+   {
+    "title": "v3: streaming features, a feature store and a model server",
+    "text": "<p>Every attempt goes to an event log. A stream processor keeps windowed counts (5 minutes, 1 hour, 24 hours) per card, device, IP and account and writes them to an online key-value store. Features are defined once and used both for serving and for building training data with point-in-time joins. The rules engine stays in front; the model server answers in a few milliseconds.</p>",
+    "breaks": "Fraud patterns drift and labels arrive months late, so the model silently decays. Blocked payments never get labels, which biases the next model."
+   },
+   {
+    "title": "vN: a learning loop with humans and fallbacks",
+    "text": "<p>Shadow-test and canary new models; keep a small random holdout to collect unbiased labels; retrain frequently; give analysts a case-review tool and mine candidate rules from anomalies for human approval; add network and graph features; use step-up authentication as the middle action; fail over to rules-only when the scorer times out.</p>",
+    "breaks": "Now the limits are business ones: how much friction good customers will tolerate, and how quickly analysts can respond to a brand-new attack."
+   }
+  ],
+  "validate": "<p>Measure what money cares about, not accuracy:</p>\n<ul><li><strong>Recall at a fixed false-positive rate:</strong> for example, fraud caught while blocking at most 0.1% of good payments.</li>\n<li><strong>Dispute rate</strong> per merchant, kept well under card-network monitoring thresholds.</li>\n<li><strong>p99 scoring latency</strong> well under the budget (say 50 ms of a 100 ms allowance), and the fallback rate when it is exceeded.</li>\n<li><strong>Feature freshness:</strong> lag between an event and its counter update, in seconds.</li>\n<li><strong>Online/offline parity:</strong> recompute a sample of served features offline and diff the values.</li>\n<li><strong>Attack replay:</strong> inject a synthetic card-testing burst and confirm decisions flip to block within a handful of events.</li></ul>\n<p>What would break it: feature pipelines that disagree between training and serving, a threshold set by accuracy instead of cost, or evaluating new models only on payments the old model allowed.</p>"
+ },
+ "sections": [
+  {
+   "id": "requirements-and-math",
+   "heading": "Requirements and capacity math",
+   "body": "<p><strong>Functional:</strong> for every payment attempt, return one of ALLOW, STEP_UP (ask for 3-D Secure, a one-time code or ID), REVIEW (hold for an analyst) or BLOCK, with reasons. Let analysts write rules, review cases and label outcomes. Ingest disputes and chargebacks as labels. <strong>Non-functional:</strong> p99 decision latency under about 100 ms, high availability (a fraud outage must not stop all sales), idempotency (a retried request returns the same decision, never a second evaluation), and auditability.</p>\n<p>Size it with assumed round numbers:</p>\n<ul><li>2,000 payments/s on average, 10,000/s at peak (holiday sales).</li>\n<li>2,000 × 86,400 ≈ 173 million payments/day.</li>\n<li>Fraud rate 0.1% → about 173,000 fraudulent attempts/day, about 2 per second.</li></ul>\n<p><strong>Why accuracy fails:</strong> a model with a 1% false-positive rate wrongly flags 1% of 172.8 million good payments ≈ 1.7 million per day, about 10 good customers for every fraud. Even if it caught all fraud it would be a disaster. That is why serious systems talk about false-positive rates of 0.1% or less.</p>\n<p><strong>Feature state:</strong> say 100 million active cards, devices and accounts × 50 counters × 8 bytes ≈ 40 GB. That fits in RAM across a small key-value cluster, so one feature read per entity costs about a millisecond.</p>\n<p><strong>Stream load:</strong> 10,000 events/s × 5 keys (card, device, IP, account, merchant) × 3 windows ≈ 150,000 counter updates/s. A partitioned stream processor handles that easily; the database behind checkout could not.</p>\n<p><strong>Latency budget</strong> (illustrative): network and parsing 5 ms, feature fetch 5–10 ms (one batched read), rules 1 ms, model inference 5–20 ms, policy and logging 2 ms. Total p99 about 40–50 ms, leaving headroom inside 100 ms.</p>"
+  },
+  {
+   "id": "decision-not-prediction",
+   "heading": "Decision, not prediction: thresholds from costs",
+   "body": "<p>The model outputs a number, P(fraud), for example 0.83. It does not decide anything. A <strong>policy</strong> turns scores and rule hits into actions, and that policy encodes business choices. Stripe's machine learning guide uses the example \"block if P(fraud) &gt; 0.7\"; raising the threshold lets more fraud through, lowering it blocks more good customers.</p>\n<p>Pick the threshold from costs, not intuition. For a $100 order:</p>\n<ul><li>Allowing a fraud costs roughly the $100 of goods plus a $15 dispute fee: L ≈ $115.</li>\n<li>Blocking a good customer costs the lost margin plus some chance they never return: say C ≈ $30.</li></ul>\n<p>Block when the expected loss of allowing exceeds the expected loss of blocking: p × L &gt; (1 − p) × C, which gives p &gt; C ÷ (L + C) = 30 ÷ 145 ≈ 0.21. For a $1,000 laptop, if blocking still costs about $30, the threshold falls to 30 ÷ 1,045 ≈ 0.03; for a $5 song it rises a lot. So the threshold depends on amount, margin and merchant, not just on the model.</p>\n<p><strong>The middle band.</strong> Between \"clearly fine\" and \"clearly fraud\" sits a band where asking for more evidence is cheaper than either mistake. Step-up authentication (3-D Secure, a one-time code) adds a few seconds of friction for a few percent of customers and shifts liability. Airbnb calls this <em>targeted friction</em>: add a check only for the risky slice instead of a binary yes or no.</p>\n<p><strong>Measuring it.</strong> With 1-in-1,000 fraud, use <em>precision</em> (of the payments we blocked, what fraction was fraud) and <em>recall</em> (of all fraud, what fraction we caught). Plot them across thresholds, or better, plot recall against the false-positive rate on good payments, and report the dollar cost at the chosen operating point.</p>"
+  },
+  {
+   "id": "sync-async",
+   "heading": "Two paths: a fast synchronous decision, a slow asynchronous brain",
+   "diagram": "fraud-paths",
+   "body": "<p>The architecture splits work by deadline. The <strong>synchronous path</strong> (top of the diagram) does only cheap things while the customer waits: one batched read from the online feature store, in-memory rules, one call to the model server, the policy. Nothing on this path scans history or calls a slow service.</p>\n<p>The <strong>asynchronous path</strong> does all the heavy lifting. Every attempt and decision is appended to an event log. A stream job updates windowed counters within seconds; the same log is archived to an offline lake where late labels (disputes, chargebacks, analyst verdicts) are joined in, and training produces the next model.</p>\n<p>Three details make it production-grade:</p>\n<ul><li><strong>Rules in front of the model.</strong> Rules catch known attacks instantly and explainably, and analysts can ship a rule in minutes during an attack, long before a model can be retrained. Meta's Sigma, a rule and policy engine for spam and abuse, serves over a million requests per second.</li>\n<li><strong>Fail open or fail closed, on purpose.</strong> If the model server times out, fall back to rules only, then allow or step-up according to the merchant's risk appetite. A fraud outage must not stop every sale.</li>\n<li><strong>Idempotent decisions.</strong> Store the decision keyed by payment ID. When the client retries after a network blip, return the stored decision instead of re-scoring; otherwise the retry might get a different answer, and counters would double-count the attempt.</li></ul>"
+  },
+  {
+   "id": "features",
+   "heading": "Features are the product: velocity, network and freshness",
+   "body": "<p>Most of the power of a fraud model comes from features, not from the algorithm. Typical families:</p>\n<ul><li><strong>Velocity:</strong> number of attempts, declines and distinct amounts per card, device, IP and email over 5 minutes, 1 hour and 24 hours. Card testing lights these up.</li>\n<li><strong>Cardinality:</strong> distinct cards per device, distinct devices per account, distinct shipping addresses per card. One device with 40 different cards is not a family sharing a laptop.</li>\n<li><strong>Mismatch and geography:</strong> card country versus IP country versus shipping country; \"impossible travel\" between two attempts.</li>\n<li><strong>History and age:</strong> account age, days since the card was first seen, prior disputes.</li>\n<li><strong>Network:</strong> how this card behaved at <em>other</em> merchants. Stripe describes its view across millions of businesses as Radar's biggest strength; a card that failed at 20 other shops this morning is suspicious at yours.</li></ul>\n<p><strong>Computing them in time.</strong> A <em>sliding window</em> counts events in the last N minutes at any moment; a <em>tumbling window</em> resets at fixed boundaries (every hour on the hour), which is cheaper but lets an attacker straddle the boundary. v1 can use Redis sorted sets or bucketed counters (the same trick as a sliding-window rate limiter). At scale, a stream processor such as Flink or Kafka Streams partitions events by key and maintains windows by <em>event time</em> (when it happened) rather than <em>processing time</em> (when we saw it), handling late events correctly.</p>\n<div class=\"callout warn\"><strong>Training-serving skew</strong><p>If training computes \"attempts in the last hour\" with a SQL query over the lake and serving reads a Flink counter, the two will disagree in subtle ways (time zones, retries, late events). The model learns one feature and is served another. A <em>feature store</em> (Uber's Michelangelo popularised the idea; Feast is an open-source one) defines each feature once and materialises it to both the online store and the training data.</p></div>\n<p><strong>Point-in-time correctness.</strong> When building a training row for a payment made at 14:03, every feature must use only data available at 14:03. Joining today's \"has this card ever disputed?\" onto last year's payment leaks the answer into the input (label leakage): offline metrics look brilliant and production performance collapses.</p>"
+  },
+  {
+   "id": "labels-and-drift",
+   "heading": "Late labels, drift and the feedback loop",
+   "diagram": "label-life",
+   "body": "<p>A model learns from labels, and fraud labels are slow. Follow one stolen-card payment in the timeline: it is allowed in January, the cardholder notices in February and disputes it, and the dispute is only resolved in spring. Stripe's documentation says customers usually have up to 120 days to dispute, and the issuer decision can take another 2 to 3 months. Labels for a given week are only trustworthy 4 to 6 months later.</p>\n<p>Consequences:</p>\n<ul><li><strong>Immature data looks clean.</strong> Last week's payments show almost no fraud simply because nobody has reported it yet. Training on it teaches the model that recent patterns are safe. Uber's RADAR system explicitly projects losses forward to account for immature data.</li>\n<li><strong>Use faster proxy signals.</strong> Early fraud warnings from issuers, analyst verdicts and refunds requested within days arrive sooner than chargebacks.</li>\n<li><strong>Drift.</strong> Fraudsters adapt to whatever you block (<em>concept drift</em>: the link between features and fraud changes). Retrain often, monitor score distributions, and deploy new models in <em>shadow mode</em> (scoring live traffic without acting) before a canary rollout.</li>\n<li><strong>New attacks need fast tools.</strong> Because the model always learns from the past, rules and anomaly detection on live metrics are the first line against a brand-new pattern. Uber's RADAR mines candidate rules from anomalies, and humans approve them before they go live.</li></ul>\n<p><strong>The feedback loop.</strong> If you block a payment, you never learn whether it was fraud: no goods ship, no dispute arrives. The next model is trained only on what the previous one allowed, a biased sample. Fix it by letting a tiny random fraction of would-be blocks through (or step them up instead) as a <em>holdout</em>, and weight those examples to estimate true performance. Stripe's guide covers this when discussing how to evaluate policies.</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "fraud-paths",
+   "type": "architecture",
+   "title": "Synchronous decision path and asynchronous feature path",
+   "caption": "Only cheap work happens while the customer waits: one feature read, rules, one model call and a policy. Counting, labelling and training happen asynchronously and feed back through the online store and the model server."
+  },
+  {
+   "id": "label-life",
+   "type": "timeline",
+   "title": "Life of a fraud label",
+   "caption": "A January fraud becomes a usable training label in May. Recent data is always immature, which is why rules and anomaly alerts must cover fresh attacks."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "Stripe Radar",
+   "scenario": "Score every payment across millions of merchants, quickly, without blocking good customers.",
+   "how": "<p>Radar evaluates each payment in under 100 ms with over 1,000 characteristics and wrongly blocks about 0.1% of legitimate payments. Its edge is the network view of a card across many businesses. Stripe moved from a combined tree-and-neural-network ensemble to a pure deep neural network for faster training, and noted that naively dropping the tree model would have cost 1.5% recall: small recall points are worth real engineering. Merchants can add their own rules on top.</p>"
+  },
+  {
+   "name": "Uber Project RADAR",
+   "scenario": "Payment fraud attacks appear suddenly, and labels for them arrive late.",
+   "how": "<p>RADAR runs time-series anomaly detection on payment losses, accounting for immature data, then mines candidate rules (with frequent-pattern mining) that describe the attack. Humans review and approve the rules before they go into Uber's rule engine. The trade-off: a human in the loop adds minutes, but avoids auto-deploying a rule that blocks thousands of good riders.</p>"
+  },
+  {
+   "name": "Airbnb targeted friction",
+   "scenario": "A binary allow-or-block decision either lets fraud through or insults real guests.",
+   "how": "<p>Airbnb's risk system scores actions in real time and, for the uncertain slice, adds friction such as identity or payment verification instead of blocking. Good users pass the check; fraudsters drop out. The trade-off accepted: a little friction for a small share of good users in exchange for far fewer outright blocks.</p>"
+  },
+  {
+   "name": "Meta Sigma",
+   "scenario": "Spam and abuse checks must run on every action at enormous request rates.",
+   "how": "<p>Sigma is a rule and policy engine, rewritten in Haskell, serving over a million requests per second. Its Haxl library batches and deduplicates the data fetches that rules need, which is the same lesson as the feature store: fetching data is the expensive part of each decision.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Rules vs models vs anomaly detection",
+  "headers": [
+   "Technique",
+   "Great for",
+   "Hurts when",
+   "Example"
+  ],
+  "rows": [
+   [
+    "Hand-written rules",
+    "Known attacks, instant response, explainability",
+    "Attackers learn thresholds; hundreds of rules interact",
+    "\"&gt; 10 attempts per device in 10 min → block\""
+   ],
+   [
+    "Supervised model",
+    "Weighing many weak signals together",
+    "Labels are late and the pattern drifts",
+    "Gradient-boosted trees or a neural net on 1,000 features"
+   ],
+   [
+    "Anomaly detection + mined rules",
+    "Brand-new attacks with no labels yet",
+    "Normal spikes (sales, holidays) cause false alarms",
+    "Uber RADAR"
+   ],
+   [
+    "Step-up authentication",
+    "The uncertain middle band",
+    "Too much friction loses good customers",
+    "3-D Secure, one-time codes"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "Fraud base rate",
+   "value": "≈ 0.1% of payments",
+   "note": "about 1 in 1,000 (Stripe); varies a lot by industry"
+  },
+  {
+   "label": "Decision budget",
+   "value": "< 100 ms",
+   "note": "Stripe Radar, with 1,000+ characteristics"
+  },
+  {
+   "label": "Good payments wrongly blocked",
+   "value": "≈ 0.1%",
+   "note": "Radar's stated false-block rate"
+  },
+  {
+   "label": "Label delay",
+   "value": "4–6+ months",
+   "note": "up to ~120 days to dispute, then 2–3 months to resolve"
+  },
+  {
+   "label": "Worked threshold, $100 order",
+   "value": "block if p > 0.21",
+   "note": "loss $115 if fraud allowed, $30 if good customer blocked"
+  },
+  {
+   "label": "Rule engine scale",
+   "value": "> 1M requests/s",
+   "note": "Meta Sigma"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "Reporting accuracy (\"99.9%!\").",
+   "fix": "Report recall at a fixed false-positive rate, precision, and the dollar cost at the chosen threshold."
+  },
+  {
+   "mistake": "Computing features inline with SQL over raw history.",
+   "fix": "Precompute windowed aggregates with a stream processor and read them with one key-value lookup."
+  },
+  {
+   "mistake": "Building training data with today's feature values.",
+   "fix": "Use point-in-time joins so each training row only sees data available at decision time."
+  },
+  {
+   "mistake": "Training only on payments the old model allowed.",
+   "fix": "Keep a small random holdout of would-be blocks (or step them up) to collect unbiased labels."
+  },
+  {
+   "mistake": "Letting a scorer timeout fail the whole checkout.",
+   "fix": "Fall back to rules only, with a per-merchant allow or step-up default, and store decisions by payment ID for idempotent retries."
+  }
+ ],
+ "interview": "<p>A strong answer starts by separating prediction from decision and naming the costs of both errors. Do the imbalance math (1% false positives at 0.1% fraud is 10 good customers per fraudster), then draw the two paths: an inline path with a hard latency budget, and an async path for streaming features, labels and training. Mention training-serving skew and point-in-time joins, late labels and drift, the holdout for feedback-loop bias, step-up as the middle action, and fail-open to rules on timeout. Candidates who only talk about which model to use miss most of the system.</p>",
+ "quiz": [
+  {
+   "q": "A model has 99.9% accuracy on a dataset with a 0.1% fraud rate. What can you conclude?",
+   "a": "<p>Almost nothing. A model that always predicts \"not fraud\" also scores 99.9% accuracy and catches zero fraud. You need recall (what fraction of fraud it catches), precision (what fraction of its blocks are really fraud) and the false-positive rate on good payments, ideally converted into dollars at the threshold you will actually use.</p>"
+  },
+  {
+   "q": "For a $400 order, allowing fraud costs $415 and blocking a good customer costs $40. Above what fraud probability should you block? What would you do in a band just below it?",
+   "a": "<p>Block when p × 415 &gt; (1 − p) × 40, so p &gt; 40 ÷ 455 ≈ 0.088. Just below that, where both mistakes are similarly expensive, a step-up (3-D Secure or a one-time code) is usually cheaper than either: good customers pass with a few seconds of friction, fraudsters typically cannot.</p>"
+  },
+  {
+   "q": "Why can't the fraud service compute \"distinct cards used on this device in the last 24 hours\" with a SQL query at checkout time?",
+   "a": "<p>It requires scanning every attempt from that device in the last day. At 10,000 payments/s, those scans add many milliseconds each and compete with the payments database, blowing a sub-100 ms budget at the tail. Instead, a stream processor maintains the count (for example a windowed distinct-count per device) as events arrive and writes it to an online key-value store, so checkout does one lookup.</p>"
+  },
+  {
+   "q": "Your new model looks much better offline than the current one, but performs worse in production. Name two likely causes in a fraud system and how to detect each.",
+   "a": "<p><strong>Training-serving skew:</strong> features are computed differently offline and online. Detect it by logging served feature values and diffing them against offline recomputation for the same payments. <strong>Label leakage:</strong> training features used information not available at decision time (no point-in-time join). Detect it by checking feature timestamps against decision times and looking for suspiciously predictive features. Immature labels (recent fraud not yet reported) can also distort offline evaluation; evaluate on mature periods.</p>"
+  },
+  {
+   "q": "Why does blocking create a feedback-loop problem for future models, and how do you counter it?",
+   "a": "<p>Blocked payments never complete, so you never observe whether they were fraud. The next model trains only on payments the previous model allowed, which under-represents exactly the risky region it most needs to learn. Counter it with a small random holdout: let a tiny, controlled fraction of would-be blocks through (or step them up instead) and weight those labelled outcomes to estimate true performance.</p>"
+  }
+ ],
+ "lab": {
+  "title": "Build a streaming fraud scorer and survive a card-testing attack",
+  "lang": "Python (pandas, scikit-learn) or any language with a Redis client",
+  "goal": "<p>Build a small fraud scorer with velocity features maintained as events stream in, a trained model, a cost-based policy and a rules fallback. Then replay a synthetic card-testing burst and watch decisions flip within seconds.</p>",
+  "steps": [
+   "Generate 1 million synthetic payments with fields <code>ts, card, device, ip, amount, country</code> and a 0.1% fraud label. Include a card-testing pattern: one device, many cards, $1 amounts, within minutes.",
+   "Implement sliding-window counters (in-process dicts of time buckets, or Redis sorted sets) for attempts per device, distinct cards per device and declines per card over 5 min and 1 h. Update them as you replay events in timestamp order.",
+   "Build training rows with point-in-time features: for each payment, record the counter values <em>before</em> applying that payment. Split train and test by time, not randomly.",
+   "Train a gradient-boosted tree classifier. Report precision, recall and false-positive rate at several thresholds, and plot recall against the false-positive rate. Never report accuracy alone.",
+   "Write a policy: compute the cost-based threshold <code>C / (L + C)</code> per payment from its amount; ALLOW below a lower band, STEP_UP in the band, BLOCK above.",
+   "Wrap it in a scoring function with a 50 ms timeout. If the model call exceeds it, fall back to rules only. Store decisions by payment ID and return the stored decision on retry.",
+   "Replay a fresh card-testing burst (200 cards from 3 devices in 5 minutes) and log the decision for each attempt."
+  ],
+  "checks": [
+   "On the time-based test set, recall at a 0.5% false-positive rate is clearly better than a rules-only baseline.",
+   "During the replayed burst, decisions flip from ALLOW to STEP_UP or BLOCK within the first 10 to 20 attempts from each device.",
+   "Retrying the same payment ID returns the identical decision without incrementing the counters again.",
+   "Forcing the model to sleep past the timeout still returns a rules-based decision within the budget."
+  ]
+ },
+ "keyTakeaways": [
+  "The model predicts a probability; a cost-based policy decides, and a step-up middle band is often the cheapest action.",
+  "At a 0.1% fraud rate, accuracy is meaningless: use recall at a fixed false-positive rate and dollars.",
+  "Keep the synchronous path cheap (one feature read, rules, one model call) and push counting, labelling and training to an asynchronous path.",
+  "Define features once for training and serving, and build training data with point-in-time joins.",
+  "Labels arrive months late and fraud adapts, so rules, anomaly alerts, holdouts and frequent retraining are part of the design, not extras."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "Detecting and Mitigating Fraud in Realtime at Airbnb, Eric Levine - CodeConf 2015",
+    "channel": "GitHub",
+    "url": "https://www.youtube.com/watch?v=gSbLvgof-f8",
+    "note": "How a real company combines real-time rules and models against fraud."
+   },
+   {
+    "title": "Stripe Machine Learning with Michael Manapat",
+    "channel": "Software Engineering Daily",
+    "url": "https://www.youtube.com/watch?v=1XV3849vx44",
+    "note": "Radar's ML lead on features, labels and evaluation."
+   },
+   {
+    "title": "Designing Idempotent API Endpoints for Payments at Stripe",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=J2IcD9FZvZU",
+    "note": "Why a retried payment must return the same result, from first principles."
+   }
+  ],
+  "read": [
+   {
+    "title": "How we built it: Stripe Radar",
+    "source": "Stripe",
+    "url": "https://stripe.com/blog/how-we-built-it-stripe-radar",
+    "note": "Sub-100 ms scoring, 1,000+ features and the model architecture evolution."
+   },
+   {
+    "title": "Stripe Radar technical guide: machine learning for fraud protection",
+    "source": "Stripe",
+    "url": "https://stripe.com/guides/primer-on-machine-learning-for-fraud-protection",
+    "note": "Precision, recall, thresholds and evaluating policies, for beginners."
+   },
+   {
+    "title": "Project RADAR: Intelligent Early Fraud Detection System with Humans in the Loop",
+    "source": "Uber Engineering",
+    "url": "https://www.uber.com/blog/project-radar-intelligent-early-fraud-detection/",
+    "note": "Anomaly detection, rule mining and handling immature labels."
+   },
+   {
+    "title": "How disputes work",
+    "source": "Stripe Docs",
+    "url": "https://docs.stripe.com/disputes/how-disputes-work",
+    "note": "Where the 120-day label delay comes from."
+   }
+  ]
+ }
+}

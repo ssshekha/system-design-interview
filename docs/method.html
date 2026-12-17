@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The first-principles method · System Design from First Principles</title>
+<meta name="description" content="A free, self-paced system design course. 9 stages and 35 topics, each derived from first principles, with diagrams, real-world use cases, quizzes and hands-on labs.">
+<meta property="og:title" content="The first-principles method">
+<meta property="og:description" content="A free, self-paced system design course. 9 stages and 35 topics, each derived from first principles, with diagrams, real-world use cases, quizzes and hands-on labs.">
+<meta name="theme-color" content="#4338ca">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234338ca'/%3E%3Ctext x='32' y='42' font-size='28' text-anchor='middle' fill='white' font-family='system-ui' font-weight='700'%3ESD%3C/text%3E%3C/svg%3E">
+<script>(function(){try{var t=localStorage.getItem('sdfp-theme');if(!t)t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}})()</script>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body class="" data-rel="">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <button class="icon-btn menu-btn" id="menuBtn" aria-label="Toggle course contents" aria-controls="sidebar">☰</button>
+  <a class="brand" href="index.html"><span class="brand-mark">SD</span><span class="brand-text">System Design from First Principles</span></a>
+  <div class="search" role="search">
+    <input id="searchInput" type="search" placeholder="Search topics…  ( / )" autocomplete="off" aria-label="Search the course">
+    <div id="searchResults" class="search-results" hidden></div>
+  </div>
+  <button class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+</header>
+<div class="shell with-sidebar">
+  <nav class="sidebar" id="sidebar" aria-label="Course contents">
+  <div class="sidebar-head"><a href="index.html" class="sidebar-home">Course home</a><span class="sidebar-progress" data-progress-total="35"></span></div>
+  <a class="side-link active" href="method.html">The first-principles method</a>
+  <details class="side-stage">
+    <summary><span class="side-num">1</span><span>Introduction to System Design</span></summary>
+    <a class="side-link stage-link" href="stages/01-foundations/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="1.1" href="stages/01-foundations/1-1-what-is-system-design.html"><span class="side-id">1.1</span>What is system design?</a>
+    <a class="side-link topic-link" data-topic="1.2" href="stages/01-foundations/1-2-how-to-approach-system-design.html"><span class="side-id">1.2</span>How to approach System Design?</a>
+    <a class="side-link topic-link" data-topic="1.3" href="stages/01-foundations/1-3-how-to-know-you-built-a-good-system.html"><span class="side-id">1.3</span>How to understand that you have built a good system?</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">2</span><span>Databases</span></summary>
+    <a class="side-link stage-link" href="stages/02-databases/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="2.1" href="stages/02-databases/2-1-relational-databases.html"><span class="side-id">2.1</span>Relational databases</a>
+    <a class="side-link topic-link" data-topic="2.2" href="stages/02-databases/2-2-database-isolation-levels.html"><span class="side-id">2.2</span>Database Isolation Levels</a>
+    <a class="side-link topic-link" data-topic="2.3" href="stages/02-databases/2-3-scaling-databases.html"><span class="side-id">2.3</span>Scaling Databases</a>
+    <a class="side-link topic-link" data-topic="2.4" href="stages/02-databases/2-4-sharding-and-partitioning.html"><span class="side-id">2.4</span>Sharding and Partitioning</a>
+    <a class="side-link topic-link" data-topic="2.5" href="stages/02-databases/2-5-non-relational-databases.html"><span class="side-id">2.5</span>Non-relational Databases</a>
+    <a class="side-link topic-link" data-topic="2.6" href="stages/02-databases/2-6-picking-the-right-database.html"><span class="side-id">2.6</span>Picking the right database</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">3</span><span>Caching</span></summary>
+    <a class="side-link stage-link" href="stages/03-caching/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="3.1" href="stages/03-caching/3-1-understanding-caching.html"><span class="side-id">3.1</span>Understanding Caching</a>
+    <a class="side-link topic-link" data-topic="3.2" href="stages/03-caching/3-2-populating-and-scaling-caches.html"><span class="side-id">3.2</span>Populating and Scaling Caches</a>
+    <a class="side-link topic-link" data-topic="3.3" href="stages/03-caching/3-3-caching-at-different-levels-of-architecture.html"><span class="side-id">3.3</span>Caching at different levels of architecture</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">4</span><span>Asynchronous Systems</span></summary>
+    <a class="side-link stage-link" href="stages/04-asynchronous-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="4.1" href="stages/04-asynchronous-systems/4-1-message-queues.html"><span class="side-id">4.1</span>Message Queues</a>
+    <a class="side-link topic-link" data-topic="4.2" href="stages/04-asynchronous-systems/4-2-message-streams-and-kafka-essentials.html"><span class="side-id">4.2</span>Message Streams and Kafka Essentials</a>
+    <a class="side-link topic-link" data-topic="4.3" href="stages/04-asynchronous-systems/4-3-real-time-pubsub.html"><span class="side-id">4.3</span>Real-time PubSub</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">5</span><span>Resiliency</span></summary>
+    <a class="side-link stage-link" href="stages/05-resiliency/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="5.1" href="stages/05-resiliency/5-1-load-balancers.html"><span class="side-id">5.1</span>Load Balancers</a>
+    <a class="side-link topic-link" data-topic="5.2" href="stages/05-resiliency/5-2-circuit-breakers.html"><span class="side-id">5.2</span>Circuit Breakers</a>
+    <a class="side-link topic-link" data-topic="5.3" href="stages/05-resiliency/5-3-data-redundancy-and-recovery.html"><span class="side-id">5.3</span>Data Redundancy and Recovery</a>
+    <a class="side-link topic-link" data-topic="5.4" href="stages/05-resiliency/5-4-leader-election.html"><span class="side-id">5.4</span>Leader Election for auto-recovery</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">6</span><span>Essentials at Scale</span></summary>
+    <a class="side-link stage-link" href="stages/06-essentials-at-scale/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="6.1" href="stages/06-essentials-at-scale/6-1-bloom-filters.html"><span class="side-id">6.1</span>Bloom Filters</a>
+    <a class="side-link topic-link" data-topic="6.2" href="stages/06-essentials-at-scale/6-2-consistent-hashing.html"><span class="side-id">6.2</span>Consistent Hashing</a>
+    <a class="side-link topic-link" data-topic="6.3" href="stages/06-essentials-at-scale/6-3-client-server-and-communication-protocols.html"><span class="side-id">6.3</span>Client-server and Communication Protocols</a>
+    <a class="side-link topic-link" data-topic="6.4" href="stages/06-essentials-at-scale/6-4-blob-storage-and-s3.html"><span class="side-id">6.4</span>Blob Storage and S3</a>
+    <a class="side-link topic-link" data-topic="6.5" href="stages/06-essentials-at-scale/6-5-introduction-to-big-data.html"><span class="side-id">6.5</span>Introduction to Big Data</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">7</span><span>Consumer-Facing Systems</span></summary>
+    <a class="side-link stage-link" href="stages/07-consumer-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="7.1" href="stages/07-consumer-systems/7-1-ecommerce-product-listing.html"><span class="side-id">7.1</span>Designing e-Commerce Product Listing</a>
+    <a class="side-link topic-link" data-topic="7.2" href="stages/07-consumer-systems/7-2-tinder-feed.html"><span class="side-id">7.2</span>Designing Tinder Feed</a>
+    <a class="side-link topic-link" data-topic="7.3" href="stages/07-consumer-systems/7-3-scaling-notifications.html"><span class="side-id">7.3</span>Designing and Scaling Notifications</a>
+    <a class="side-link topic-link" data-topic="7.4" href="stages/07-consumer-systems/7-4-twitter-trends.html"><span class="side-id">7.4</span>Designing Twitter Trends</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">8</span><span>Common Utilities</span></summary>
+    <a class="side-link stage-link" href="stages/08-common-utilities/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="8.1" href="stages/08-common-utilities/8-1-designing-url-shorteners.html"><span class="side-id">8.1</span>Designing URL Shorteners</a>
+    <a class="side-link topic-link" data-topic="8.2" href="stages/08-common-utilities/8-2-designing-api-rate-limiter.html"><span class="side-id">8.2</span>Designing API Rate Limiter</a>
+    <a class="side-link topic-link" data-topic="8.3" href="stages/08-common-utilities/8-3-designing-realtime-abuse-masker.html"><span class="side-id">8.3</span>Designing Realtime Abuse Masker</a>
+    <a class="side-link topic-link" data-topic="8.4" href="stages/08-common-utilities/8-4-designing-web-crawler.html"><span class="side-id">8.4</span>Designing Web Crawler</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">9</span><span>Critical Systems</span></summary>
+    <a class="side-link stage-link" href="stages/09-critical-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="9.1" href="stages/09-critical-systems/9-1-designing-github-gists.html"><span class="side-id">9.1</span>Designing GitHub Gists</a>
+    <a class="side-link topic-link" data-topic="9.2" href="stages/09-critical-systems/9-2-designing-fraud-detection.html"><span class="side-id">9.2</span>Designing Fraud Detection</a>
+    <a class="side-link topic-link" data-topic="9.3" href="stages/09-critical-systems/9-3-designing-recommendation-engine.html"><span class="side-id">9.3</span>Designing Recommendation Engine</a>
+  </details>
+  <a class="side-link" href="capstones.html">Capstones &amp; design rubric</a>
+  <a class="side-link" href="reading-list.html">Reading list: blogs &amp; papers</a>
+</nav>
+  <main id="main" class="main">
+<article class="article">
+<nav class="crumbs"><a href="index.html">Home</a> / <span>Method</span></nav>
+<header class="article-head"><p class="eyebrow">Start here · 10 min read</p><h1>The first-principles method</h1>
+<p class="lede">Most system design material hands you a finished architecture and a list of buzzwords. This course does the opposite: we start from what is physically and mathematically true and add complexity only when something concrete breaks.</p></header>
+
+<h2>Why first principles?</h2>
+<p>"Reasoning by analogy" means copying what others did: <em>Netflix uses microservices, so we should too.</em> It is fast, but it imports their constraints, not yours. Reasoning from first principles means breaking a problem down to facts you can't argue with (RAM is ~1000× faster than SSD, a network round trip across an ocean costs ~100 ms, a disk will eventually fail) and building up from there.</p>
+<div class="callout analogy"><strong>Analogy</strong><p>A cook who memorizes recipes can make the dishes in the book. A cook who understands heat, acid, salt and fat can make a good meal from whatever is in the fridge. This course aims to make you the second cook.</p></div>
+
+<h2>The six phases</h2>
+<ol class="phases">
+  <li class="phase"><div class="phase-tag">Phase 0 · Delete first</div><p>Before adding anything, ask: <strong>what if we don't build this?</strong> One Postgres box handles tens of thousands of simple queries per second. Many systems never need a cache, a queue or shards. A component earns its place only when you can name the number at which the simpler system fails.</p></li>
+  <li class="phase"><div class="phase-tag">Phase 1 · Problem essence</div><p>Separate the <em>symptom</em> ("the site is slow") from the <em>root cause</em> ("80% of requests read the same 1% of rows from disk"). Write the essence in one sentence. If you can't, you don't understand the problem yet.</p></li>
+  <li class="phase"><div class="phase-tag">Phase 2 · Challenge assumptions</div><p>List what you are taking for granted and sort each item: <strong>drop</strong> it (habit, hype, "everyone does it") or <strong>keep</strong> it (forced by physics, math, law or the business). Watch for three traps: the <em>analogy trap</em> (copying big tech), the <em>complexity trap</em> (believing more parts means more robust) and the <em>legacy trap</em> ("we've always done it this way").</p></li>
+  <li class="phase"><div class="phase-tag">Phase 3 · Ground truths</div><p>Write down the irreducible facts, with numbers: latencies, throughput, failure rates, data sizes, and probability laws such as availability multiplying across dependencies. These are your axioms. Everything later must be consistent with them.</p></li>
+  <li class="phase"><div class="phase-tag">Phase 4 · Reason upward</div><p>Start from the simplest design (<strong>v0</strong>) and push load or failure at it until something breaks. Add the <em>one</em> mechanism that fixes that break (v1), and repeat. Each component in the final design should trace back to a specific failure it prevents.</p></li>
+  <li class="phase"><div class="phase-tag">Phase 5 · Validate</div><p>Prove it: back-of-the-envelope math, load tests, chaos tests and SLOs. Then write down what would break the design, such as a 10× traffic spike, a hot key or a region outage. Knowing your limits is part of the design.</p></li>
+</ol>
+
+<h2>A worked example: "Should we add a cache?"</h2>
+<ol class="evolve">
+  <li><h4>Phase 0: delete</h4><p>Product pages are served from Postgres. At 300 requests/s with a 3 ms indexed lookup, a single 8-core database is ~10% busy. <strong>No cache needed.</strong> We stop here, unless the numbers change.</p></li>
+  <li><h4>Phase 1: essence</h4><p>Black Friday: traffic rises to 30,000 requests/s and the database CPU hits 100%. The essence is "the same few thousand product rows are re-read from the database millions of times," not "the DB is slow."</p></li>
+  <li><h4>Phase 2: assumptions</h4><p>Drop "caches are always good" (they add staleness and a new failure mode). Keep "prices must be accurate at checkout" (business rule).</p></li>
+  <li><h4>Phase 3: ground truths</h4><p>A Redis GET takes ~0.2–0.5 ms over the network; 10,000 products × 5 KB = 50 MB, which fits in RAM trivially; read:write ratio ≈ 1000:1.</p></li>
+  <li><h4>Phase 4: reason upward</h4><p>v1: cache-aside with a 60 s TTL takes the database from 30k to ~300 reads/s. That breaks when a popular key expires and 5,000 requests stampede the DB, so v2 adds request coalescing and jittered TTLs. Checkout still reads the price from the DB: accuracy is kept where it matters.</p></li>
+  <li><h4>Phase 5: validate</h4><p>Load test at 2× peak; watch hit ratio (> 95%), DB CPU (&lt; 50%), p99 latency. Known breaking point: a cold cache after a Redis restart, so we pre-warm the top 1,000 keys.</p></li>
+</ol>
+
+<h2>How each topic page is laid out</h2>
+<table class="data"><thead><tr><th>Section</th><th>What it gives you</th></tr></thead><tbody>
+<tr><td>The problem</td><td>A concrete scenario with numbers, so you feel why the topic exists.</td></tr>
+<tr><td>Build the intuition</td><td>An everyday analogy and a plain-language mental model.</td></tr>
+<tr><td>Derive it from first principles</td><td>The six phases applied to this topic, including the design evolving v0 → vN.</td></tr>
+<tr><td>Core concepts + diagrams</td><td>The depth. Click any diagram to open an interactive version.</td></tr>
+<tr><td>Where you will see this</td><td>Real-world use cases from companies and well-known systems.</td></tr>
+<tr><td>Trade-offs · Numbers · Mistakes</td><td>The things you'll need in real decisions and interviews.</td></tr>
+<tr><td>Quiz · Lab · Takeaways</td><td>Self-checks, a build you run yourself, and a summary to revisit.</td></tr>
+</tbody></table>
+<div class="callout tip"><strong>Study tip</strong><p>Read the topic, close the tab, and try to redraw the main diagram from memory, explaining each box with the failure it prevents. If you can, mark the topic complete.</p></div>
+<nav class="pager"><a class="pager-prev" href="index.html"><span>← Home</span><strong>Course overview</strong></a><a class="pager-next" href="stages/01-foundations/1-1-what-is-system-design.html"><span>Next →</span><strong>1.1 What is system design?</strong></a></nav>
+</article>
+  </main>
+</div>
+<footer class="footer">
+  <p>System Design from First Principles · Free, self-paced, open source. Syllabus inspired by Arpit Bhayani's <em>System Design for Beginners</em>. Diagrams rendered with <a href="https://github.com/tt-a1i/archify" target="_blank" rel="noopener noreferrer">Archify</a>. Progress is stored only in your browser.</p>
+</footer>
+<script src="assets/search-index.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,353 @@
+{
+  "id": "6.4",
+  "stage": 6,
+  "slug": "blob-storage-and-s3",
+  "title": "Blob Storage and S3",
+  "summary": "Why big immutable files live in object storage, how S3-like systems stay durable cheaply, and how presigned multipart uploads keep bytes off your servers.",
+  "readingMinutes": 22,
+  "level": "core",
+  "prerequisites": [
+    "2.1",
+    "3.3",
+    "5.3"
+  ],
+  "learningGoals": [
+    "Distinguish block, file and object storage and pick the right one for a workload",
+    "Design an upload path where your API is the control plane and object storage carries the bytes, using presigned URLs and multipart upload",
+    "Calculate the storage overhead and failure tolerance of 3× replication versus Reed-Solomon erasure coding such as RS(10,4)",
+    "Choose storage classes and lifecycle rules from access patterns, including their minimum-duration and retrieval costs",
+    "Explain S3's strong read-after-write consistency and what it still does not give you (locks, CDN freshness)"
+  ],
+  "hook": "<p>Your photo-sharing app has 2 million users. Each uploads about 3 photos a day at 4 MB each, so you take in roughly <strong>24 TB a month</strong>. You started by saving them in a <code>BYTEA</code> column in Postgres, because it was one line of code. Now the database is 40 TB, the nightly backup takes 19 hours, and a new read replica needs two days to catch up.</p>\n<p>Then the product team adds video. A 2 GiB clip over a 20 Mbps phone uplink takes about 14 minutes to send. Your API servers hold each upload open the whole time, so 300 concurrent uploads tie up 300 connections and push 6 Gbps through machines sized for small JSON requests. One dropped connection at 95% means the user starts again from zero.</p>\n<p>None of these problems is about your business logic. They are about where large, opaque bytes should live and how they should travel. This chapter derives the answer: object storage, with your servers signing permission slips while the bytes go straight to the store.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>The coat check, not the filing cabinet</strong><p>A filing cabinet (a filesystem) lets you open a folder, edit page 7 in place and lock the drawer while you work. A coat check (object storage) does less: you hand over the whole coat, you get a ticket (the key), and later the ticket gets the whole coat back. You cannot alter the sleeve while it hangs there; you swap in a new coat. Because the coat check promises so little, it can be enormous, cheap and almost never lose anything.</p></div>\n<p>Object storage keeps <strong>blobs</strong> (binary large objects: opaque bytes such as images, video, backups, logs or Parquet files) in a flat namespace: a <strong>bucket</strong> plus a <strong>key</strong> string. You use plain HTTP verbs: <code>PUT</code> the whole object, <code>GET</code> it (or a byte range of it), <code>DELETE</code> it. The \"folders\" you see in a console are an illusion; <code>photos/2026/12/a.jpg</code> is just a key that happens to contain slashes.</p>\n<p>The mental model for every design in this chapter: <strong>your database stores facts about the bytes</strong> (owner, size, type, checksum, status), and <strong>the object store stores the bytes</strong>. Your API decides <em>who may</em> move bytes; it should almost never move them itself.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting object storage. If your files are small (a few KB of avatars or config), few (thousands, not millions) and rarely read, a database column or the local disk of a single server is genuinely fine and simpler to operate. Many internal tools never need more.</p>\n<p>It comes back the moment any of these happen: blobs make up most of your database size, so backups, restores and replica builds slow to hours; you add a second app server and need every server to see every file; a disk failure would lose user data; or uploads become large enough that one network hiccup ruins them. Each of these is a property of bulky, write-once bytes, not of your app.</p>",
+    "essence": "<p>Large bytes are written once, read many times, and must never be lost, while app servers and relational databases are built for small, mutable, transactional records. Separate the two: keep tiny metadata where transactions live, put immutable bytes in a store that is optimised for durability per dollar, and let clients move the bytes directly.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Uploads should go through our API so we can check them.\" Proxying gigabytes burns API memory, connections and bandwidth; you can authorise before the upload and validate after it instead.",
+        "\"Durability means keeping three copies.\" Erasure coding gives comparable or better fault tolerance at roughly half the raw storage.",
+        "\"S3 is eventually consistent, so read-after-write needs workarounds.\" That was true before December 2020; S3 now gives strong read-after-write consistency for PUT, DELETE and LIST.",
+        "\"Folders are real.\" Keys are flat strings; a slash is an ordinary character, and renaming a \"folder\" means copying every object under it."
+      ],
+      "kept": [
+        "Disks fail and bits rot, so every byte needs redundancy across independent failure domains and continuous checking.",
+        "Networks drop long transfers, so large uploads must be resumable in small pieces.",
+        "Whoever holds a valid presigned URL can use it, so URLs must be narrow and short-lived."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "A hard disk delivers roughly 120 random I/O operations per second regardless of its capacity, while drive sizes have grown to 26 TB and beyond.",
+        "why": "I/O per terabyte falls every year, so a large store must spread every object's pieces over many drives to keep hot data fast. Andy Warfield describes one customer's data spread over more than a million S3 drives."
+      },
+      {
+        "fact": "Storing 3 full copies costs 3× the raw bytes; RS(10,4) erasure coding costs 1.4× and survives any 4 lost pieces.",
+        "why": "At petabyte scale the difference is hundreds of terabytes of disks, power and floor space, which is why warm and cold data is erasure-coded."
+      },
+      {
+        "fact": "A 2 GiB upload over a 20 Mbps uplink takes about 14 minutes (2 × 8.6 Gb ÷ 20 Mb/s ≈ 860 s).",
+        "why": "Over that long a window a dropped connection is likely, so the protocol must let you retry one small piece instead of the whole file."
+      },
+      {
+        "fact": "Small-object first-byte latency from S3 is roughly 100–200 ms (AWS performance guide).",
+        "why": "That is fine for a download but too slow for a hot image on every page view, so reads of popular objects go through a CDN or cache."
+      },
+      {
+        "fact": "S3 supports at least 3,500 PUT/COPY/POST/DELETE and 11,000 GET/HEAD requests per second per partitioned prefix, and scales up gradually, returning 503 Slow Down while it does.",
+        "why": "Request throughput is a per-prefix budget, so key naming decides how far a single workload can burst."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: a BLOB column in Postgres",
+        "text": "<p>Store the bytes next to the row: one transaction writes both, and access control is your existing SQL. It is the simplest possible design and fine for thousands of small files.</p>",
+        "breaks": "At tens of terabytes: blob pages crowd hot index pages out of the buffer pool (the database's in-memory page cache), backups and restores take most of a day, and replicas lag behind every large write."
+      },
+      {
+        "title": "v1: files on the app server's local disk",
+        "text": "<p>Move the bytes to <code>/var/uploads</code> and keep only the path in the database. The database shrinks back to gigabytes and reads are fast.</p>",
+        "breaks": "The moment you add a second app server: a request for a file lands on a server that does not have it. And when that one disk dies, the files are gone."
+      },
+      {
+        "title": "v2: a shared NFS file server",
+        "text": "<p>Mount one network filesystem on every app server so they all see the same files.</p>",
+        "breaks": "It is a single point of failure, and one box runs out of capacity and IOPS. Filesystem semantics (directories, locks, in-place edits) cost coordination you do not need for write-once photos."
+      },
+      {
+        "title": "v3: an object store with 3× replication",
+        "text": "<p>A flat key → object service: a metadata index maps each key to locations, and storage nodes keep three full copies in different racks or Availability Zones (separate data centres within a region). It scales out by adding nodes and survives two lost copies.</p>",
+        "breaks": "Cost. Every petabyte of user data needs 3 PB of disks. Most of those bytes are rarely read after their first month, yet they pay hot-data prices."
+      },
+      {
+        "title": "v4: erasure coding, tiering and direct uploads",
+        "text": "<p>Split each object into data and parity shards (for example 10 + 4, 1.4× overhead) spread across zones, scrub continuously and repair fast. Move ageing objects to cheaper storage classes with lifecycle rules. Clients upload with presigned multipart URLs, a CDN serves hot reads, and an event triggers validation and thumbnails. Your API never touches the bytes.</p>",
+        "breaks": "New limits are softer: per-prefix request rates for very hot keys, retrieval fees and delays for cold tiers, and the security of URLs that act as bearer tokens. The rest of the chapter covers how to manage each."
+      }
+    ],
+    "validate": "<p>Prove it with numbers, not hope. Track upload success rate and time-to-ready per size bucket; a multipart design should keep success above 99% even on mobile networks. Watch API server bandwidth: it should stay flat as upload volume grows, because bytes bypass it. Alarm on 503 Slow Down rates per prefix and on the count and age of incomplete multipart uploads. Check storage cost per TB monthly against your lifecycle plan.</p>\n<p>What breaks the design: long-lived or over-broad presigned URLs (anyone holding one can use it), serving objects before the worker has validated them, every write landing on one hot key prefix, and lifecycle rules that move small or short-lived objects into tiers with minimum-size or minimum-duration charges.</p>"
+  },
+  "sections": [
+    {
+      "id": "block-file-object",
+      "heading": "Block, file and object storage",
+      "body": "<p>Three storage models sit on the same physical disks but promise very different things. Choosing well starts with knowing what each promises.</p>\n<ul>\n<li><strong>Block storage</strong> is a raw virtual disk, an array of fixed-size blocks addressed by number (for example Amazon EBS attached to one server). The operating system puts a filesystem on it. It gives the lowest latency and supports in-place updates, so databases run on it. It is normally attached to one machine at a time.</li>\n<li><strong>File storage</strong> is a shared POSIX filesystem (POSIX is the Unix standard for files: directories, permissions, open/seek/write, locks), such as NFS or Amazon EFS. Many servers can mount it and edit byte 4,096 of a file in place. That flexibility needs coordination for locks and directory updates, which limits scale.</li>\n<li><strong>Object storage</strong> stores whole objects under keys in a flat namespace, reached over HTTP. An object has bytes, system metadata (size, ETag, last-modified) and user metadata (for example <code>content-type</code>). You cannot edit part of an object; you replace it, or keep a new version.</li>\n</ul>\n<p>Why does dropping in-place edits help so much? Immutable objects need no locks, no partial-write recovery and no cache invalidation for half-changed files. Every copy of an object is either the old version or the new one. That is what lets a system like S3 spread objects across millions of drives and many buildings with simple rules.</p>\n<div class=\"callout note\"><strong>Why not keep the bytes in the database?</strong><p>Large blobs bloat rows and backups, evict hot index pages from the buffer pool and make replicas lag. The standard pattern is a metadata row in the database (<code>id, owner_id, s3_key, size, sha256, content_type, status</code>) and the bytes in object storage. The row is a few hundred bytes; the object may be gigabytes.</p></div>"
+    },
+    {
+      "id": "inside-object-store",
+      "heading": "Inside an S3-like store: metadata, data and durability",
+      "diagram": "s3-internals",
+      "body": "<p>An object store splits into two planes. The <strong>metadata plane</strong> is a sharded, replicated index that maps <code>(bucket, key, version)</code> to where the pieces live, plus size, checksum and permissions. The <strong>data plane</strong> is a fleet of storage nodes that hold the pieces. A request first hits a front end that authenticates it, then the index, then the storage nodes. Keeping metadata separate means the index stays small and fast while the data plane grows by adding disks.</p>\n<p><strong>Replication</strong> keeps full copies. <strong>Erasure coding</strong> splits an object into <em>k</em> data shards, computes <em>m</em> parity shards with a code such as Reed-Solomon, and stores all <em>k + m</em> on different drives. Any <em>k</em> shards rebuild the object, so it survives <em>m</em> lost shards.</p>\n<div class=\"callout tip\"><strong>Worked calculation: 1 PB of user data</strong><p><strong>3× replication:</strong> raw storage = 3 × 1 PB = <strong>3 PB</strong>. Survives losing any 2 copies. Repairing one lost copy reads 1 copy.</p><p><strong>RS(10,4):</strong> each object becomes 10 data + 4 parity shards, each one tenth of the object. Raw storage = 14/10 × 1 PB = <strong>1.4 PB</strong>, a saving of 1.6 PB. Survives losing <em>any 4</em> of the 14 shards. Repairing one lost shard reads 10 shards, so repair traffic is about 10× higher.</p><p><strong>Where the shards go matters:</strong> spread 14 shards across 3 zones as 5 + 5 + 4 and losing an entire zone removes at most 5 shards, one more than RS(10,4) tolerates. To survive a whole-zone loss with margin, systems either use more parity, more zones, or replicate across zones on top. Placement is part of the durability design, not an afterthought.</p></div>\n<p>The trade-off is clear: erasure coding is cheaper per byte but costs CPU to encode, more network to repair, and a read may touch several drives. That is why Facebook kept hot photos replicated in Haystack and moved warm photos to f4, cutting the effective replication factor from 3.6 to 2.8 or 2.1. Exact S3 internals are not published; treat 1.2–1.5× as typical for erasure-coded stores in general.</p>\n<p>S3 Standard is <strong>designed</strong> for 99.999999999% (11 nines) annual object durability. That number is a design target that comes from the whole system: redundancy across at least three Availability Zones, constant background integrity checking (scrubbing) that finds bit rot, and fast repair so a second failure rarely arrives before the first is fixed. In AWS's own framing, if you store 10 million objects you can expect to lose one about every 10,000 years. Durability is not availability: the S3 Standard availability SLA is 99.9%, so your data can be safe yet briefly unreachable.</p>"
+    },
+    {
+      "id": "presigned-urls",
+      "heading": "Presigned URLs: control plane in your API, data plane in S3",
+      "body": "<p>A <strong>presigned URL</strong> is a normal S3 URL with a signature in its query string. Your server, which holds AWS credentials, computes an HMAC signature (a keyed hash that S3 can recompute) over the method, bucket, key, chosen headers and an expiry time. Anyone presenting that exact URL before it expires can perform that one operation, and nothing else. The client never sees your credentials.</p>\n<p>This splits the job cleanly. Your API is the <strong>control plane</strong>: it authenticates the user, checks quota and file type, chooses the key, writes a <code>pending</code> metadata row and hands out the URL. S3 is the <strong>data plane</strong>: it receives the bytes directly from the phone. Your API handles a few kilobytes per upload whatever the file size, so 1,000 concurrent video uploads cost it nothing more than 1,000 small JSON calls.</p>\n<div class=\"callout warn\"><strong>A presigned URL is a bearer token</strong><p>Anyone who obtains it can use it until it expires: from logs, a browser history or a shared link. So: keep buckets private (Block Public Access on), keep expiry short (minutes for uploads), sign the exact key you chose (never let the client pick it), constrain content type and length where the API allows it (presigned POST policies can enforce a <code>content-length-range</code>), and validate the object after upload. Never mark an object usable just because a PUT succeeded.</p></div>\n<p>After the upload, S3 emits an <strong>event notification</strong> (such as <code>s3:ObjectCreated:*</code>) to a queue like SQS or to a function. A worker reads the object, checks its real size and type, scans it and generates thumbnails, then flips the row to <code>ready</code>. Downloads work the same way: the API checks the user may see the photo and returns a short-lived presigned GET, or a CDN URL for public content.</p>"
+    },
+    {
+      "id": "multipart-upload",
+      "heading": "Multipart upload: resumable, parallel, and sized correctly",
+      "diagram": "presigned-multipart",
+      "body": "<p>A single <code>PUT</code> can carry at most 5 GiB, and it is all-or-nothing. <strong>Multipart upload</strong> fixes both. You call <code>CreateMultipartUpload</code> to get an <code>UploadId</code>, upload numbered parts independently (in parallel, in any order, retrying any that fail), then call <code>CompleteMultipartUpload</code> with the list of part numbers and their ETags (the checksum-like identifier S3 returns per part). Only then does the object appear, atomically: readers see either nothing or the whole object.</p>\n<p>The limits, from the AWS limits page: parts are <strong>5 MiB to 5 GiB</strong>, the <strong>last part may be smaller</strong> than 5 MiB, an upload has at most <strong>10,000 parts</strong>, and the maximum object size is <strong>48.8 TiB</strong> (10,000 × 5 GiB). AWS suggests considering multipart from about 100 MB.</p>\n<div class=\"callout tip\"><strong>Worked calculation: choosing a part size</strong><p><strong>The 2 GiB video:</strong> with 16 MiB parts you get 2,048 MiB ÷ 16 = <strong>128 parts</strong>. Six parallel streams keep the link full. If the connection drops during part 37, you resend 16 MiB (about 7 seconds at 20 Mbps), not 2 GiB (about 14 minutes).</p><p><strong>A 1 TiB database backup:</strong> the 10,000-part limit sets a floor on part size: 1 TiB ÷ 10,000 ≈ <strong>105 MiB</strong>. Pick 128 MiB, giving 8,192 parts. With the minimum 5 MiB part you could only reach about 48.8 GiB, so the part size must grow with the object.</p></div>\n<p>Two operational details matter. First, parts of an upload that is never completed are <strong>stored and billed</strong> but invisible in normal listings, so add a lifecycle rule such as <code>AbortIncompleteMultipartUpload</code> after 7 days. Second, have the client compute a checksum per part (S3 can verify CRC32, CRC32C, SHA-1 or SHA-256 checksums you send) so corruption in transit is caught on that part rather than discovered later.</p>\n<p>The diagram puts both halves together: the API signs, the client sends parts straight to S3, completion makes the object visible, and an asynchronous worker validates it before anything is served.</p>"
+    },
+    {
+      "id": "classes-and-lifecycle",
+      "heading": "Storage classes and lifecycle: paying for how often bytes are read",
+      "body": "<p>Most blobs follow the same curve: read heavily in the first days, rarely after a month, almost never after a year. Storage classes let you pay for that curve. Cheaper classes charge less per GB-month but add a per-GB retrieval fee, a minimum storage duration (you pay for it even if you delete early), sometimes a minimum billable object size, and sometimes a delay before you can read.</p>\n<ul>\n<li><strong>S3 Standard</strong>: hot data, millisecond access, no retrieval fee.</li>\n<li><strong>S3 Standard-IA</strong> (Infrequent Access): cheaper storage, per-GB retrieval fee, 30-day minimum, 128 KB minimum billable size. Good for backups you restore rarely.</li>\n<li><strong>S3 Glacier Instant Retrieval</strong>: archive pricing with millisecond reads, 90-day minimum.</li>\n<li><strong>S3 Glacier Flexible Retrieval</strong> and <strong>Glacier Deep Archive</strong>: the cheapest tiers; objects must be <em>restored</em> before reading, taking minutes to hours (Deep Archive standard restores take up to about 12 hours), with 90- and 180-day minimums.</li>\n<li><strong>S3 Intelligent-Tiering</strong>: S3 moves each object between tiers based on its observed access, for a small per-object monitoring fee. Useful when you cannot predict access.</li>\n</ul>\n<p>A <strong>lifecycle configuration</strong> is a set of rules per bucket or prefix: \"transition <code>logs/</code> to Standard-IA after 30 days, to Deep Archive after 180, expire after 7 years\", or \"delete non-current versions after 30 days\". This is the same hot → warm → cold idea that Facebook implemented with Haystack and f4.</p>\n<div class=\"callout warn\"><strong>Tiering can cost more, not less</strong><p>Moving millions of 10 KB thumbnails to Standard-IA bills each as 128 KB and adds a transition request charge per object. Moving data you will delete in two weeks into a 90-day class bills 90 days. Check object size and lifetime before writing a rule. For tiny objects, pack them into larger archives first.</p></div>"
+    },
+    {
+      "id": "consistency-and-performance",
+      "heading": "Consistency, request rates and fast reads",
+      "body": "<p><strong>Consistency.</strong> Since December 2020, S3 provides <strong>strong read-after-write consistency</strong> for all PUTs and DELETEs of objects and for LIST operations, automatically and at no extra cost. Once a PUT returns 200, any later GET returns the new bytes and any LIST includes the key. Older tutorials that recommend waiting or retrying for eventual consistency are out of date.</p>\n<p>Strong consistency is not coordination, though. Two clients writing the same key at the same time get last-writer-wins, with no lock. If you need \"create only if absent\" or \"update only if unchanged\", use conditional writes (S3 supports <code>If-None-Match</code> and <code>If-Match</code> on writes) or keep the rule in your database. And a CDN in front of S3 has its own cache: overwriting <code>avatar.jpg</code> does not refresh copies already cached at the edge. The usual fix is <strong>immutable, content-addressed keys</strong> such as <code>avatars/7/3f9a…c2.jpg</code> (named by a hash of the content), with long cache lifetimes, and pointing the metadata row at the new key.</p>\n<p><strong>Request rates.</strong> S3 supports at least <strong>3,500 PUT/COPY/POST/DELETE</strong> or <strong>11,000 GET/HEAD</strong> requests per second <em>per partitioned prefix</em>, and partitions more prefixes as traffic grows. Scaling is gradual: a sudden burst onto a new prefix sees 503 Slow Down responses until it catches up. A prefix is any leading part of the key, and <code>/</code> is not special. To ingest 20,000 small writes per second you need traffic spread over at least 20,000 ÷ 3,500 ≈ 6 partitioned prefixes, for example by starting keys with a short hash. Clients should retry 503s with exponential backoff and jitter.</p>\n<p><strong>Throughput and latency.</strong> One connection is limited, but parallel connections and byte-range GETs scale: a single large EC2 instance can reach up to 100 Gb/s. Small-object latency is about 100–200 ms first byte, so put CloudFront or another CDN in front of hot public objects and a cache such as ElastiCache in front of hot private ones.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "s3-internals",
+      "type": "architecture",
+      "title": "Inside an S3-like object store",
+      "caption": "The front end authenticates, the metadata index maps keys to shard locations, and placement spreads erasure-coded shards across three zones. The scrubber is as important to durability as the code itself."
+    },
+    {
+      "id": "presigned-multipart",
+      "type": "sequence",
+      "title": "Presigned multipart upload, end to end",
+      "caption": "Follow the bytes: they go from the client straight to S3 in parts, while the API only signs URLs and records metadata. Note that the object becomes visible only at CompleteMultipartUpload, and becomes servable only after the worker validates it."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Amazon S3 at scale",
+      "scenario": "Serve hundreds of trillions of objects at over 100 million requests per second on hard drives that each manage only about 120 random I/Os per second.",
+      "how": "<p>Andy Warfield describes spreading every object's erasure-coded shards across many drives, so one customer's burst is served by over a million disks and no single drive is a hotspot. Durability comes from redundancy across zones, continuous scrubbing and fast repair. The trade-off is enormous engineering in placement and \"heat management\" so that tail latency stays low.</p>"
+    },
+    {
+      "name": "Dropbox Magic Pocket",
+      "scenario": "Move multiple exabytes of user files off a third-party cloud onto in-house storage without losing durability.",
+      "how": "<p>Files are split into blocks of up to 4 MB addressed by their SHA-256 hash, so identical blocks are stored once. Blocks are grouped into 1 GB buckets, kept in at least two zones, and indexed in sharded MySQL. A storage node offline for 15 minutes triggers repair. The trade-off is running their own hardware and software, accepted for cost and control at their scale.</p>"
+    },
+    {
+      "name": "Facebook Haystack and f4",
+      "scenario": "Photo reads needed several disk seeks just for filesystem metadata, and keeping every photo triple-replicated was too expensive as photos aged.",
+      "how": "<p>Haystack packed millions of photos into large files with an in-memory index, so a read takes one seek. f4 then moved <em>warm</em> photos (rarely read after the first weeks) to Reed-Solomon erasure coding, cutting the effective replication factor from 3.6 to 2.8 or 2.1 across 65+ PB. The trade-off: slower reconstruction when a shard is lost, which is acceptable for rarely read data.</p>"
+    },
+    {
+      "name": "User uploads in a typical mobile app",
+      "scenario": "A chat or social app accepts photos and videos from millions of phones on unreliable networks.",
+      "how": "<p>The API authenticates the user and returns presigned multipart URLs; the app uploads parts directly to the bucket and resumes after a dropped connection. An ObjectCreated event triggers scanning and transcoding, and a CDN serves the results from content-addressed keys. The trade-off is more moving parts (events, workers, a pending state) in exchange for API servers that never carry media bytes.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Which storage model fits which job",
+    "headers": [
+      "Option",
+      "Great for",
+      "Hurts when",
+      "Example"
+    ],
+    "rows": [
+      [
+        "Block storage",
+        "Databases, boot disks, low-latency random I/O with in-place updates",
+        "You need many servers to share data or petabytes of capacity",
+        "Amazon EBS volume under Postgres"
+      ],
+      [
+        "File storage",
+        "Shared POSIX workloads: legacy apps, home directories, content tools that edit in place",
+        "Billions of files or very high request rates; locks and directories become bottlenecks",
+        "NFS, Amazon EFS"
+      ],
+      [
+        "Object storage",
+        "Write-once blobs: media, backups, logs, data-lake files; unlimited scale and high durability",
+        "You need in-place edits, POSIX locks or single-digit-millisecond small reads without a cache",
+        "Amazon S3, Google Cloud Storage, MinIO"
+      ],
+      [
+        "3× replication",
+        "Hot data: fast reads and cheap repair",
+        "Storage cost: 3 bytes on disk per byte stored",
+        "Haystack for hot photos"
+      ],
+      [
+        "Erasure coding (e.g. RS(10,4))",
+        "Warm and cold data: 1.4× overhead, survives several failures",
+        "Small objects or hot reads; repair reads many shards",
+        "f4, Backblaze Vaults"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Multipart limits",
+      "value": "5 MiB–5 GiB parts, ≤ 10,000 parts",
+      "note": "last part may be smaller; max object 48.8 TiB; consider multipart from ~100 MB"
+    },
+    {
+      "label": "Single PUT maximum",
+      "value": "5 GiB",
+      "note": "anything larger must use multipart"
+    },
+    {
+      "label": "Request rate per partitioned prefix",
+      "value": "≥ 3,500 writes/s, ≥ 11,000 reads/s",
+      "note": "scales gradually; expect 503 Slow Down during bursts"
+    },
+    {
+      "label": "S3 Standard durability / availability",
+      "value": "11 nines designed / 99.9% SLA",
+      "note": "durability is a design target, not an availability promise"
+    },
+    {
+      "label": "Storage overhead",
+      "value": "3× replication vs 1.4× for RS(10,4)",
+      "note": "f4 cut effective replication from 3.6 to 2.1–2.8"
+    },
+    {
+      "label": "Small-object latency",
+      "value": "≈ 100–200 ms first byte",
+      "note": "put a CDN or cache in front of hot reads"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Proxying uploads and downloads through the API servers",
+      "fix": "Return presigned URLs so bytes go directly between client and bucket. The API authorises and records metadata only."
+    },
+    {
+      "mistake": "Treating a successful PUT as a safe, ready file",
+      "fix": "Write the row as pending, then let an event-driven worker check real size and type and scan the file before marking it ready or serving it."
+    },
+    {
+      "mistake": "Long-lived or client-chosen presigned URLs",
+      "fix": "Sign server-chosen keys with minute-scale expiry and size/type constraints; treat the URL like a password."
+    },
+    {
+      "mistake": "Forgetting incomplete multipart uploads",
+      "fix": "Orphan parts are billed but hidden from normal listings. Add an AbortIncompleteMultipartUpload lifecycle rule (for example 7 days)."
+    },
+    {
+      "mistake": "Overwriting the same key behind a CDN",
+      "fix": "Use immutable, content-addressed or versioned keys with long cache lifetimes and update the database pointer instead of the object."
+    }
+  ],
+  "interview": "<p>Any design with images, video, files or backups (Instagram, YouTube, Dropbox, a chat app) expects you to say: metadata in the database, bytes in object storage, presigned multipart uploads straight from the client, an event-driven pipeline for processing, and a CDN for reads. A strong answer adds numbers: part size versus the 10,000-part limit, storage cost of replication versus erasure coding, per-prefix request limits, and a lifecycle policy. If asked to design S3 itself, separate the metadata index from the data plane, explain erasure coding and placement across zones, and mention scrubbing and repair as the source of durability.</p>",
+  "quiz": [
+    {
+      "q": "Your API currently receives uploads and then writes them to S3. Uploads average 200 MB and peak at 500 concurrent. What changes with presigned multipart URLs, and what do you lose?",
+      "a": "<p>The API stops carrying bytes: at 500 concurrent 200 MB uploads it no longer needs to hold 500 long connections or move up to 100 GB of data, so it can be sized for small JSON requests. Clients upload parts in parallel and resume after failures. What you lose is the chance to inspect bytes inline, so you must authorise before (sign narrow, short-lived URLs for server-chosen keys) and validate after (an ObjectCreated event triggers a worker that checks size, type and malware before marking the row ready).</p>"
+    },
+    {
+      "q": "Compute the raw storage for 2 PB of data under 3× replication and RS(10,4). How many failures does each survive, and what does repairing one failure cost?",
+      "a": "<p>3× replication: 6 PB raw; survives losing any 2 copies; repairing a lost copy reads one copy. RS(10,4): 2 × 14/10 = 2.8 PB raw, saving 3.2 PB; survives any 4 lost shards of the 14; repairing one lost shard reads 10 shards (about 10× the repair traffic of replication) and costs CPU to decode. Durability in practice also depends on placing shards across independent zones and repairing quickly.</p>"
+    },
+    {
+      "q": "You must upload a 3 TiB file. What is the smallest allowed part size, and what would you pick?",
+      "a": "<p>With at most 10,000 parts, each part must be at least 3 TiB ÷ 10,000 ≈ 315 MiB (3 × 1,048,576 MiB ÷ 10,000 ≈ 314.6 MiB). Pick a round size above that, such as 320 MiB or 512 MiB. Parts can be up to 5 GiB; only the last part may be smaller than 5 MiB. Smaller parts mean cheaper retries; fewer parts mean fewer requests, so choose the smallest size that stays under the part limit with headroom.</p>"
+    },
+    {
+      "q": "S3 is strongly consistent. Why might a user still see their old profile picture after uploading a new one?",
+      "a": "<p>S3's guarantee covers S3 itself: a GET after a successful PUT returns the new bytes. But if the picture is served through a CDN, edge caches still hold the old object under the same key until its cache lifetime expires, and the browser may have cached it too. Fix it by writing each version under a new content-addressed key (for example including a hash) and updating the database pointer, or by invalidating the CDN path, which is slower and costs more.</p>"
+    },
+    {
+      "q": "A team moves 50 million 8 KB thumbnails, mostly deleted within 3 weeks, to Standard-IA to save money. Why does the bill go up?",
+      "a": "<p>Standard-IA has a 128 KB minimum billable object size, so each 8 KB thumbnail is billed as 128 KB, 16× its real size. It also has a 30-day minimum storage duration, so objects deleted after 3 weeks are still billed for 30 days, and each transition is a per-object request charge. Infrequent-access tiers suit large, long-lived, rarely read objects; small short-lived ones should stay in Standard or be packed into larger archives.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a presigned multipart upload service",
+    "lang": "Python or Node, with MinIO (local S3-compatible server) or a pure in-memory mock",
+    "goal": "<p>Build the control plane and data plane from this chapter: an API that issues HMAC-signed, expiring part URLs, a store that accepts parts out of order and assembles them atomically, and an event that triggers validation. You will feel why the API never needs to see the bytes, and why the 10,000-part limit drives part size.</p>",
+    "steps": [
+      "Write <code>sign(method, key, part_no, expires_at)</code> that returns a URL whose query string includes <code>expires</code> and <code>sig = HMAC-SHA256(secret, method|key|part_no|expires)</code>. Write <code>verify(url)</code> that recomputes the signature with a constant-time compare and rejects expired timestamps.",
+      "Implement <code>POST /uploads {size, content_type}</code>: reject disallowed types, choose the key yourself (for example <code>uploads/&lt;user&gt;/&lt;uuid&gt;</code>), compute a part size of at least <code>ceil(size / 10000)</code> and at least 5 MiB, insert a <code>pending</code> row in SQLite, and return the upload ID plus one signed URL per part.",
+      "Implement <code>PUT /parts/&lt;upload&gt;/&lt;n&gt;</code> on a separate \"storage\" process: verify the signature, enforce the part size (only the last part may be smaller than 5 MiB), store the part with its SHA-256 as its ETag, and allow re-uploading the same part number to replace it.",
+      "Implement <code>POST /uploads/&lt;id&gt;/complete</code> taking a list of <code>(part_no, etag)</code>: check every ETag matches, concatenate in part-number order into the final object, then make it visible in one atomic rename. Emit an <code>ObjectCreated</code> message onto an in-process queue.",
+      "Write a worker that consumes the queue, checks the real size and the file's magic bytes against the declared type, and flips the row to <code>ready</code> or <code>rejected</code>.",
+      "Write a client that splits a 200 MB random file into parts, uploads them with 6 threads in shuffled order, and randomly fails 10% of part uploads so they must be retried.",
+      "Optional: point the same client at MinIO using an S3 SDK's real presigned URLs and <code>CompleteMultipartUpload</code>, and add a lifecycle rule that aborts incomplete uploads after 1 day."
+    ],
+    "checks": [
+      "A tampered signature or an expired URL returns HTTP 403, and the storage process logs no bytes written.",
+      "The assembled file's SHA-256 equals the original's even though parts arrived out of order and some were retried; only the failed parts were resent.",
+      "No reader can see the object before <code>complete</code>, and the row only becomes <code>ready</code> after the worker runs.",
+      "The API process's network bytes stay roughly constant (kilobytes per upload) whether the file is 2 MB or 200 MB."
+    ]
+  },
+  "keyTakeaways": [
+    "Keep facts about bytes (owner, size, checksum, status) in the database and the bytes themselves in object storage.",
+    "Your API is the control plane: it authorises and signs short-lived, narrow presigned URLs; clients move the bytes directly, and a worker validates them before anything is served.",
+    "Multipart upload makes large transfers parallel and resumable: 5 MiB–5 GiB parts, at most 10,000, so part size must grow with the object.",
+    "Erasure coding such as RS(10,4) gives multi-failure tolerance at 1.4× storage versus 3× for replication; durability also needs zone placement, scrubbing and fast repair.",
+    "S3 is strongly consistent for reads after writes, but it does not lock, and CDNs cache by key, so use conditional writes and immutable keys."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "AWS re:Invent 2024 - Dive deep on Amazon S3 (STG302)",
+        "channel": "AWS Events",
+        "url": "https://www.youtube.com/watch?v=NXehLy7IiPM",
+        "note": "S3 engineers on how the service is built: drives, erasure coding, heat and consistency."
+      },
+      {
+        "title": "AWS re:Invent 2025 - Deep dive on Amazon S3 (STG407)",
+        "channel": "AWS Events",
+        "url": "https://www.youtube.com/watch?v=S4swTRi1i0w",
+        "note": "A newer look at S3 internals and performance at scale."
+      },
+      {
+        "title": "The Google File System - Paper Explained",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=LXhgFAZroG8",
+        "note": "Chunked storage, a metadata leader and replication, the ancestors of today's blob stores."
+      }
+    ],
+    "read": [
+      {
+        "title": "Building and operating a pretty big storage system called S3",
+        "source": "All Things Distributed (Andy Warfield)",
+        "url": "https://www.allthingsdistributed.com/2023/07/building-and-operating-a-pretty-big-storage-system.html",
+        "note": "First-hand account of S3's drives, heat management and erasure coding."
+      },
+      {
+        "title": "S3-like storage system",
+        "source": "ByteByteGo",
+        "url": "https://blog.bytebytego.com/p/design-a-s3-like-storage-system",
+        "note": "Interview-style walk-through of metadata, data nodes and durability."
+      },
+      {
+        "title": "Uploading objects with presigned URLs",
+        "source": "AWS documentation",
+        "url": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/PresignedUrlUploadObject.html",
+        "note": "The official mechanics and security notes for presigned uploads."
+      },
+      {
+        "title": "f4: Facebook's Warm BLOB Storage System",
+        "source": "USENIX OSDI 2014",
+        "url": "https://www.usenix.org/conference/osdi14/technical-sessions/presentation/muralidhar",
+        "note": "Why and how hot replication gives way to erasure coding for warm data."
+      }
+    ]
+  }
+}

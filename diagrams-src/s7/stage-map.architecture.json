@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Stage 7: four consumer systems, one pattern", "output": "stage-map.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "users", "type": "frontend", "label": "Users", "sublabel": "browse, swipe, post",
+      "explanation": "Hundreds of millions of people doing small actions. Every topic in this stage splits their reads from their writes." },
+    { "id": "write", "type": "backend", "label": "Write path", "sublabel": "authoritative, idempotent",
+      "explanation": "Orders, swipes, posts: the actions that must be correct. They go to a source-of-truth database with atomic checks (stock > 0, unique match key)." },
+    { "id": "log", "type": "messagebus", "label": "Event log", "sublabel": "Kafka / CDC",
+      "explanation": "Every committed change becomes an event. Independent consumers build their own read-optimized views from it and can be rebuilt by replay." },
+    { "id": "search", "type": "database", "label": "7.1 Search index", "sublabel": "inverted index + facets",
+      "explanation": "Product listing: an index derived from the catalog via CDC, with live price and stock joined at read time." },
+    { "id": "geo", "type": "database", "label": "7.2 Geoshards", "sublabel": "S2 cells + decks",
+      "explanation": "Tinder feed: a location-partitioned index queried for nearby, unseen, eligible people, served as precomputed decks." },
+    { "id": "notify", "type": "backend", "label": "7.3 Notifications", "sublabel": "decide, queue, deliver",
+      "explanation": "Turns events into a few well-timed messages through isolated priority lanes with at-least-once delivery and dedup." },
+    { "id": "trends", "type": "backend", "label": "7.4 Trends", "sublabel": "windowed sketches",
+      "explanation": "Counts topics per minute with probabilistic sketches and scores them against their own baseline." },
+    { "id": "read", "type": "backend", "label": "Read path", "sublabel": "precomputed, cached",
+      "explanation": "Fast, slightly stale answers from the derived views, usually behind a cache or CDN." }
+  ],
+  "connections": [
+    { "id": "c1", "from": "users", "to": "write", "label": "actions", "variant": "emphasis" },
+    { "id": "c2", "from": "write", "to": "log", "label": "committed events", "variant": "emphasis" },
+    { "id": "c3", "from": "log", "to": "search", "label": "index" },
+    { "id": "c4", "from": "log", "to": "geo", "label": "location sync" },
+    { "id": "c5", "from": "log", "to": "notify", "label": "triggers" },
+    { "id": "c6", "from": "log", "to": "trends", "label": "stream" },
+    { "id": "c7", "from": "search", "to": "read", "label": "results" },
+    { "id": "c8", "from": "geo", "to": "read", "label": "decks" },
+    { "id": "c9", "from": "trends", "to": "read", "label": "top-K" },
+    { "id": "c10", "from": "read", "to": "users", "label": "fast reads", "variant": "dashed" }
+  ]
+}

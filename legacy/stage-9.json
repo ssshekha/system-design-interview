@@ -1,0 +1,285 @@
+{
+ "id": "mod-9",
+ "badge": "Stage 9 · High-Stakes & ML Systems",
+ "title": "Critical Systems — Designing systems that matter",
+ "sub": "Core question: How do we build split-storage versioning systems, real-time fraud scorers, and multi-stage neural recommendation funnels?",
+ "chainQ": "How do we unite streaming features, ML inference, and strict safety SLAs?",
+ "storyCaption": "Stage 9: High-stakes systems pair strict synchronous decision paths with continuous async feature pipelines and graceful fallbacks.",
+ "diagram": {
+  "title": "Dual-Path Fraud Detection & 3-Stage RecSys Funnel",
+  "viewBox": "0 0 680 230",
+  "nodes": [
+   {
+    "id": "tx",
+    "x": 14,
+    "y": 36,
+    "w": 96,
+    "h": 52,
+    "label": "Checkout Txn",
+    "sub": "Sync Path",
+    "color": "accent",
+    "desc": "Synchronous authorization call requiring ALLOW, STEP_UP, or BLOCK."
+   },
+   {
+    "id": "rules",
+    "x": 144,
+    "y": 36,
+    "w": 102,
+    "h": 52,
+    "label": "Rules + ML",
+    "sub": "XGBoost/ONNX",
+    "color": "rose",
+    "desc": "Deterministic velocity checks + calibrated fraud probability model."
+   },
+   {
+    "id": "fs",
+    "x": 282,
+    "y": 36,
+    "w": 108,
+    "h": 52,
+    "label": "Feature Store",
+    "sub": "Redis Online",
+    "color": "amber",
+    "desc": "Serves precomputed streaming features: txn_count_5m, distinct_cards_1h."
+   },
+   {
+    "id": "stream",
+    "x": 282,
+    "y": 126,
+    "w": 108,
+    "h": 52,
+    "label": "Kafka → Flink",
+    "sub": "Async Path",
+    "color": "violet",
+    "desc": "Updates sliding windows & point-in-time historical copies to avoid leakage."
+   },
+   {
+    "id": "cand",
+    "x": 432,
+    "y": 36,
+    "w": 104,
+    "h": 52,
+    "label": "1. Retrieval",
+    "sub": "M → Hundreds",
+    "color": "teal",
+    "desc": "Two-Tower embeddings + ANN (HNSW/FAISS) + popularity fallback."
+   },
+   {
+    "id": "rank",
+    "x": 432,
+    "y": 126,
+    "w": 104,
+    "h": 52,
+    "label": "2. Heavy Rank",
+    "sub": "Multi-Task",
+    "color": "accent",
+    "desc": "Transformer/DCN predicts CTR, watch-time, share minus report probability."
+   },
+   {
+    "id": "rerank",
+    "x": 562,
+    "y": 80,
+    "w": 102,
+    "h": 56,
+    "label": "3. Re-Rank",
+    "sub": "Top 20 Rules",
+    "color": "teal",
+    "desc": "Bloom-filter seen exclusion, diversity, freshness & exploration budget."
+   }
+  ],
+  "edges": [
+   [
+    "tx",
+    "rules"
+   ],
+   [
+    "rules",
+    "fs"
+   ],
+   [
+    "stream",
+    "fs"
+   ],
+   [
+    "tx",
+    "stream"
+   ],
+   [
+    "cand",
+    "rank"
+   ],
+   [
+    "rank",
+    "rerank"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "Sync Fraud Path",
+    "text": "Checkout calls rules engine + ONNX scorer using live online Redis features.",
+    "highlight": [
+     "tx",
+     "rules",
+     "fs"
+    ]
+   },
+   {
+    "title": "Async Streaming Features",
+    "text": "Kafka + Flink update sliding aggregates continuously without blocking checkout.",
+    "highlight": [
+     "tx",
+     "stream",
+     "fs"
+    ]
+   },
+   {
+    "title": "Candidate Retrieval",
+    "text": "Two-Tower ANN search narrows millions of items down to hundreds cheaply.",
+    "highlight": [
+     "cand"
+    ]
+   },
+   {
+    "title": "Rank & Re-Rank Funnel",
+    "text": "Multi-task model scores top 50; business rules & diversity pick final 20.",
+    "highlight": [
+     "rank",
+     "rerank"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "9.1",
+   "title": "Designing GitHub Gists",
+   "deleteFirst": "Try deleting Git-backed revision repos and separate blob storage: if you only need an editable single-text paste with no history or forking, one Postgres table is plenty. Add content-addressed blobs/Git trees and async secret scanning when multi-file diffs, copy-on-write forks, and leak prevention are required.",
+   "assumptions": "<strong>Dropped:</strong> \"Store full multi-MB file contents inside relational rows\" (destroys DB buffer pool and backup speed) and \"Secret gists are private by auth\" (secret URLs rely on high-entropy unguessable tokens). <strong>Kept:</strong> Separate hot metadata from immutable content blobs.",
+   "groundTruths": "Content-addressed storage (SHA-256) automatically deduplicates unchanged files across revisions and forks (copy-on-write); 128+ bits of cryptographic entropy prevents brute-force URL enumeration.",
+   "validate": "Metadata DB + content-addressed blob store traces to fast forks and compact storage; read-your-writes routing traces to instant post-save rendering. <strong>What breaks it:</strong> Serving raw user HTML/JS from the main app domain creates instant XSS account takeover—must isolate on a sandbox domain.",
+   "problem": "Putting multi-file code revisions inside SQL rows bloats the database; duplicating full files on every fork wastes disk; short sequential IDs expose \"secret\" unlisted snippets to enumeration.",
+   "solution": "<strong>Split storage + COW forks + High-entropy slugs:</strong> Keep metadata/revisions in Postgres; store file blobs/diffs content-addressed in S3 or bare Git repos. Public gists use short Base62 IDs; secret gists use 128-bit cryptographic tokens. Forks copy metadata pointers only (Copy-On-Write). Async Kafka scans commits for leaked API keys.",
+   "principle": "<strong>Content-address immutable blobs and reference-count forks:</strong> Deduplication and zero-copy branching come almost for free.",
+   "labLang": "Python / Go + SQLite + disk blobs",
+   "lab": "Build a mini <strong>GitHub Gist engine</strong>: SHA-256 content-addressed blob directory, SQLite metadata/revisions table, COW fork operation, Base62 public vs UUIDv4 secret slugs, and a regex secret scanner.",
+   "labChecks": [
+    "Fork a 5-file gist and confirm <strong>0 new blob files</strong> are created on disk until a file is edited.",
+    "Compute unified diffs between revision 1 and revision 2.",
+    "Commit a fake AWS key pattern and verify the async scanner flags it."
+   ],
+   "watch": [
+    {
+     "title": "Top 10 System Design Interview Questions",
+     "channel": "Generalist Programmer",
+     "note": "Pastebin blob + metadata pattern",
+     "url": "https://www.youtube.com/watch?v=k8JcjVVgbww"
+    },
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Presigned Upload URLs",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "9.2",
+   "title": "Designing Fraud Detection",
+   "deleteFirst": "Try deleting real-time ML feature stores and Flink: if your payment volume is low and basic velocity rules (max 5 failed cards/hr, AVS/CVV checks) block 90% of fraud, start with deterministic rules in Postgres/Redis. Add low-latency streaming ML scoring only when fraudsters adapt faster than static rules.",
+   "assumptions": "<strong>Dropped:</strong> \"100% ML replaces deterministic rules\" (rules stop known attacks instantly in 0.1 ms and are auditable for regulators) and \"Batch-only fraud detection is fine\" (chargebacks happen after money leaves). <strong>Kept:</strong> Inline scoring must finish within the payment latency budget (&lt;100 ms).",
+   "groundTruths": "False negatives lose direct money; false positives reject legitimate customers and destroy revenue; training/serving feature skew silently ruins model accuracy unless online and offline feature definitions match.",
+   "validate": "Fast rule engine + Redis online feature store + shadow-mode model rollout traces to the &lt;100 ms budget and safe iteration. <strong>What breaks it:</strong> Feedback labels (chargebacks) arrive 30–90 days late, causing concept drift if models aren't continuously retrained.",
+   "problem": "Batch fraud detection spots stolen cards hours after money is gone. Yet running heavy historical joins inline breaks checkout latency—and severe class imbalance (&lt;0.1% fraud) makes raw accuracy useless.",
+   "solution": "<strong>Dual-path sync/async scoring:</strong> Sync path evaluates deterministic rules + precomputed online Feature Store aggregates + calibrated ML score (ALLOW / STEP_UP / BLOCK). Async Kafka→Flink path computes sliding windows (<code>txn_count_5m</code>, <code>distinct_cards_1h</code>, geo velocity). Use Precision-Recall AUC and point-in-time joins.",
+   "principle": "<strong>Compute features continuously, score instantaneously:</strong> Prevent training-serving skew by sharing identical feature definitions across offline training and live serving.",
+   "labLang": "Python / Go",
+   "lab": "Build a <strong>streaming fraud velocity detector</strong> tracking sliding-window card-testing attacks (≥5 micro-charges &lt;$2 across distinct merchants), returning ALLOW / STEP_UP / BLOCK, with a rules-only fallback if the ML scorer times out.",
+   "labChecks": [
+    "Replay a synthetic card-testing burst and confirm the decision switches to STEP_UP/BLOCK immediately on the 5th transaction.",
+    "Compute Precision & Recall (not accuracy) on an imbalanced dataset with 1% fraud.",
+    "Inject artificial timeout on the ML scorer and confirm graceful fallback to deterministic rules."
+   ],
+   "watch": [
+    {
+     "title": "ML System Design / Harmful Content & Thresholding",
+     "channel": "Hello Interview",
+     "note": "Data, features, inference & evaluation",
+     "url": "https://www.youtube.com/watch?v=9KUC_nHydZg"
+    }
+   ],
+   "read": [
+    {
+     "title": "How Real-Time Streaming Prevents Fraud",
+     "note": "Confluent",
+     "url": "https://www.confluent.io/blog/real-time-streaming-prevents-fraud/"
+    },
+    {
+     "title": "Real-Time Fraud Detection with Feature Views",
+     "note": "Databricks Blog",
+     "url": "https://www.databricks.com/blog/real-time-fraud-detection-feature-views"
+    },
+    {
+     "title": "Real-Time Fraud Detection with Kafka Streams",
+     "note": "Medium",
+     "url": "https://medium.com/@bubu.tripathy/real-time-fraud-detection-with-kafka-streams-and-spring-boot-8f358e55e5c3"
+    }
+   ]
+  },
+  {
+   "id": "9.3",
+   "title": "Designing Recommendation Engine",
+   "deleteFirst": "Try deleting deep-learning multi-stage ranking pipelines: for a new product with &lt;10,000 items or sparse interaction history, popularity + category affinity + simple item-item co-occurrence beats complex neural rankers that starve on cold-start data. Add 4-stage retrieval/ranking funnels only when corpus size makes scoring every item impossible.",
+   "assumptions": "<strong>Dropped:</strong> \"Score all 10 million items with one heavy ML model per request\" (physically impossible within 100 ms). <strong>Kept:</strong> Funnel architecture (Candidate Retrieval → Light Filter → Heavy Ranking → Re-ranking/Diversity) trades exactness for sub-100 ms latency.",
+   "groundTruths": "Scoring latency scales linearly with candidate count N; ANN vector search (HNSW/IVF) retrieves top-500 candidates from millions in &lt;10 ms; cold-start users/items have zero collaborative signal.",
+   "validate": "Funnel reduction (10<sup>7</sup> → 500 → 50 → 10) traces to the p99 latency budget; diversity/freshness re-ranking traces to avoiding filter bubbles. <strong>What breaks it:</strong> Optimizing pure click-through rate (CTR) without guardrails promotes clickbait and hurts long-term retention.",
+   "problem": "Running a deep neural ranker over millions of items for every user request is computationally impossible—and new users/items suffer from the cold-start problem.",
+   "solution": "<strong>Multi-stage funnel:</strong> (1) <em>Candidate Generation</em> (co-occurrence, Two-Tower embeddings + ANN vector search) narrows millions → hundreds. (2) <em>Feature Enrichment</em> from online store. (3) <em>Heavy Ranking</em> (multi-objective: <code>w<sub>1</sub>P(Click) + w<sub>2</sub>P(Watch) + w<sub>3</sub>P(Share) − w<sub>4</sub>P(Report)</code>). (4) <em>Re-Ranking</em> (Bloom-filter seen exclusion, diversity, cold-start exploration).",
+   "principle": "<strong>Coarse cheap funnels protect expensive precision models:</strong> Spend heavy compute only on the top few hundred candidates, and always maintain a cached popularity fallback.",
+   "labLang": "Python (NumPy / pure Python)",
+   "lab": "Build an end-to-end <strong>4-stage mini Recommendation Engine</strong>: (1) item co-occurrence + cosine similarity retrieval, (2) feature join, (3) multi-objective linear ranker, (4) re-ranker applying seen-filter + max-2-per-category diversity + popularity fallback.",
+   "labChecks": [
+    "Verify a cold-start user (0 history) still gets a populated regional trending feed.",
+    "Confirm re-ranking enforces diversity so the top 10 never show 5 items from the exact same category.",
+    "Simulate a ranker timeout and confirm graceful fallback to candidate retrieval cache."
+   ],
+   "watch": [
+    {
+     "title": "Google ML System Design: YouTube Recommendations",
+     "channel": "Jay Feng",
+     "note": "Collaborative filtering & cold start",
+     "url": "https://www.youtube.com/watch?v=uF1V2MqX2U0"
+    },
+    {
+     "title": "Design TikTok: Algorithmic Feed Engine",
+     "channel": "TechPrep",
+     "note": "Algorithmic Feed Engine",
+     "url": "https://www.youtube.com/watch?v=c_oEJ14jW8A"
+    }
+   ],
+   "read": [
+    {
+     "title": "How to Build an Online Recommendation System",
+     "note": "Databricks Blog",
+     "url": "https://www.databricks.com/blog/guide-to-building-online-recommendation-system"
+    },
+    {
+     "title": "Recommendation Engines: How They Work",
+     "note": "Aerospike",
+     "url": "https://aerospike.com/blog/recommendation-engines-how-they-work/"
+    },
+    {
+     "title": "Building a Recommendation Engine from Scratch",
+     "note": "Medium",
+     "url": "https://medium.com/@olivier.koch/building-a-recommendation-engine-from-scratch-6f4b4935b888"
+    }
+   ]
+  }
+ ]
+}

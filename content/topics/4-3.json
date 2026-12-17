@@ -1,0 +1,359 @@
+{
+  "id": "4.3",
+  "stage": 4,
+  "slug": "real-time-pubsub",
+  "title": "Real-time PubSub",
+  "summary": "Push events to connected users: polling vs SSE vs WebSockets, stateful gateways, a pub/sub backplane, fan-out math, replay by sequence number, and presence.",
+  "readingMinutes": 22,
+  "level": "core",
+  "prerequisites": [
+    "4.1",
+    "4.2"
+  ],
+  "learningGoals": [
+    "Choose between polling, long polling, Server-Sent Events, WebSockets and webhooks from the latency and direction you actually need",
+    "Calculate connections per gateway node, memory per connection, polling cost and fan-out egress for a real-time feature",
+    "Design the gateway + stateless service + pub/sub backplane split, and explain why Redis Pub/Sub alone loses messages",
+    "Make clients recover after a disconnect with per-channel sequence numbers and replay, and protect gateways from slow clients and reconnect storms",
+    "Explain how presence and heartbeats work and why presence fan-out is expensive"
+  ],
+  "hook": "<p>You run a ride-hailing app with 1 million riders watching a map of their driver. Version one polls: every rider's phone asks <code>GET /trip/status</code> every 5 seconds. That is 1,000,000 ÷ 5 = <strong>200,000 requests per second</strong>, and on most of them nothing has changed. The driver still appears to jump up to 5 seconds late, and the polling drains batteries. Uber reported that before it built a push platform, polling made up about <strong>80%</strong> of the requests hitting its API gateway.</p>\n<p>The alternative is to <em>push</em>: keep a connection open to each phone and send an update only when something changes. That flips the problem. Now you must hold a million long-lived connections, know which of your 30 servers holds a given rider's connection, get each event to that exact server within a fraction of a second, and cope when a phone drives into a tunnel and silently disappears.</p>\n<p>This chapter builds that system: the protocols, the gateway servers that hold connections, the pub/sub backplane that routes events to them, and the sequence numbers that let a client catch up after it reconnects.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>A radio station and its listeners</strong><p>Polling is calling the radio station every five minutes to ask “Has anything happened?” Push is leaving your radio on. The station (the publisher) broadcasts on a frequency (a channel), and whoever is tuned in (subscribed) hears it immediately. Nobody is told what they missed while their radio was off, unless the station also keeps a written log of every bulletin that you can read when you get home.</p></div>\n<p><strong>Pub/sub</strong> (publish/subscribe) means publishers send messages to a named <strong>channel</strong> or <strong>topic</strong> without knowing who is listening, and every current <strong>subscriber</strong> of that channel gets a copy. In real-time systems, the subscribers you care about are ultimately <em>people's devices</em>, connected by a long-lived connection to a <strong>gateway</strong> server.</p>\n<p>So there are really two hops. First, inside your data centre: get the event from the service that produced it to every gateway that has an interested user (the <strong>backplane</strong>). Second, over the internet: get it from the gateway down each user's open connection. And because radios get switched off, you need the written log too: a durable store the client can read to fill in what it missed.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting push first. If updates are rare or a few seconds of delay is fine (a nightly report is ready, an order has shipped), <strong>polling every 30–60 seconds</strong>, or simply refreshing when the user opens the screen, is far simpler: stateless servers, ordinary HTTP caching and load balancing, nothing to drain on deploy. For server-to-server notifications, use <strong>webhooks</strong> (an HTTP POST to the other system's URL) rather than holding sockets.</p>\n<p>Push comes back when the latency target is under a second <em>and</em> many clients wait for changes that are relatively rare per client (chat, live location, collaborative editing, trading screens, multiplayer games). Then polling either wastes enormous request volume or misses the latency target. Pick the least powerful mechanism that meets the need: SSE before WebSockets if the server is the only one talking.</p>",
+    "essence": "<p>The server learns about a change before the client does. With pull-based HTTP, the client must guess <em>when</em> to ask, wasting requests when nothing changed and adding delay when something did. Push requires the server side to hold a path to every online client and to <strong>route each event to whichever machine holds that path</strong>, while tolerating clients that vanish without saying goodbye.</p>",
+    "assumptions": {
+      "dropped": [
+        "“A server can hold only a few thousand sockets.” Tuned servers hold 100,000+ connections; the limits are memory, file descriptors and CPU, not sockets as such.",
+        "“Redis Pub/Sub delivers my messages reliably.” It is at-most-once: a subscriber that is disconnected at publish time never receives the message.",
+        "“A closed connection is always noticed.” Mobile networks drop silently; only heartbeats detect a dead connection.",
+        "“SNS+SQS gives each user replay.” It gives a durable queue per subscribing service, not per end user; client catch-up needs per-channel sequence numbers."
+      ],
+      "kept": [
+        "Each TCP connection costs a file descriptor, kernel buffers and application memory (tens of KB with TLS).",
+        "Polling costs N ÷ T requests per second whether or not anything changed.",
+        "Fan-out cost is online subscribers per message × message rate.",
+        "Humans perceive updates under about 100–200 ms as instant; chat products target well under a second end to end."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "1M clients polling every 5 s = 200,000 requests/s",
+        "why": "Polling cost scales with clients, not with change rate."
+      },
+      {
+        "fact": "LinkedIn holds about 100,000 persistent connections per node, at roughly 20 KB of memory per TLS connection on the JVM",
+        "why": "Sets the order of magnitude for gateway fleet size: 100K × 20 KB ≈ 2 GB of RAM just for connection state."
+      },
+      {
+        "fact": "Redis Pub/Sub is at-most-once; classic PUBLISH in Redis Cluster is broadcast to every node",
+        "why": "The backplane alone cannot provide catch-up, and its cost can grow with cluster size."
+      },
+      {
+        "fact": "Browsers allow only 6 HTTP/1.1 connections per domain; SSE over HTTP/1.1 counts against that",
+        "why": "Several tabs with SSE can starve the page's other requests unless you use HTTP/2 or share one connection."
+      },
+      {
+        "fact": "Uber's push platform sends a server heartbeat every 4 s and the client reconnects after 7 s of silence",
+        "why": "Heartbeat interval bounds how quickly a dead connection is detected."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: short polling every 5 s",
+        "text": "<p>Each client calls a status endpoint on a timer. Stateless and trivially load-balanced.</p>",
+        "breaks": "1M clients = 200K requests/s, mostly empty, with 0–5 s of added latency and drained batteries."
+      },
+      {
+        "title": "v1: long polling or SSE on the app servers",
+        "text": "<p>The server holds each request open until there is news (long polling) or streams events over one HTTP response (SSE). Latency drops to the time it takes to send.</p>",
+        "breaks": "Each connection is pinned to one server. An event produced on server A cannot reach a client connected to server B."
+      },
+      {
+        "title": "v2: WebSockets/SSE plus a Redis Pub/Sub backplane",
+        "text": "<p>Every server subscribes to the channels its connected users care about. Producers publish to the channel, Redis forwards to the subscribed servers, and they write to the sockets.</p>",
+        "breaks": "Redis Pub/Sub is at-most-once, so a client (or server) that is reconnecting at publish time misses the message forever. In Redis Cluster, classic PUBLISH goes to every node."
+      },
+      {
+        "title": "v3: dedicated gateways, persist-then-push, sequence numbers, presence",
+        "text": "<p>Split stateful connection gateways from stateless services. Persist each message first to get a per-channel sequence number, then publish. Clients reconnect with their last sequence number and the server replays the gap. A presence service tracks who is online.</p>",
+        "breaks": "Very large rooms (100K+ online members) overwhelm a single fan-out process, and every deploy or outage causes a reconnect storm."
+      },
+      {
+        "title": "v4: partitioned fan-out, bounded buffers, draining and jitter",
+        "text": "<p>Shard channels across channel servers by consistent hashing, fan out hierarchically (channel server → gateways → sockets) and batch sends per remote node. Give each socket a bounded send buffer and coalesce or drop for slow clients. Drain connections gradually on deploy and make clients reconnect with jittered exponential backoff.</p>",
+        "breaks": "Now the limits are physics and money: egress bandwidth, cross-region latency, and the cost of presence for huge groups, handled by sampling and showing presence only for visible users."
+      }
+    ],
+    "validate": "<ul><li><strong>Connections per node:</strong> load-test idle and active connections on one gateway until memory, file descriptors or CPU saturate; record the number and set the fleet size with headroom.</li>\n<li><strong>No missed messages:</strong> kill a gateway during a steady publish stream; every client must reconnect and, with sequence replay, end with zero gaps and zero duplicates rendered.</li>\n<li><strong>Latency:</strong> measure p99 from publish to render on a real device network, not just inside the data centre.</li>\n<li><strong>Slow clients:</strong> attach a client that reads at 1 KB/s; the gateway's memory must stay bounded and that client must be coalesced or disconnected.</li>\n<li><strong>Reconnect storm:</strong> drop 100K connections at once and confirm jitter spreads the reconnects over many seconds without overloading auth or the store.</li></ul>"
+  },
+  "sections": [
+    {
+      "id": "delivery-ladder",
+      "heading": "The delivery ladder: polling, long polling, SSE, WebSockets, webhooks",
+      "body": "<p>There are five ways for a server to tell someone that something changed. Climb only as high as you need.</p>\n<ol><li><strong>Short polling.</strong> The client asks every T seconds. Average delay is T/2, and cost is N/T requests per second for N clients, change or no change.</li>\n<li><strong>Long polling.</strong> The client asks, and the server holds the request open until there is news or a timeout (say 30 s), then the client asks again. Near-instant delivery over plain HTTP, but one request per event and a new connection setup each time.</li>\n<li><strong>Server-Sent Events (SSE).</strong> The client opens one HTTP request with <code>Accept: text/event-stream</code>, and the server keeps the response open, writing events as lines of text. The browser's <code>EventSource</code> API reconnects automatically and sends the last event ID it saw in a <code>Last-Event-ID</code> header, so resuming is built in. It is one-way (server to client), and works through most proxies because it is just HTTP.</li>\n<li><strong>WebSockets</strong> (RFC 6455). The client sends an HTTP request with <code>Upgrade: websocket</code>; the server agrees with <code>101 Switching Protocols</code>, and from then on the same TCP connection carries <em>frames</em> in both directions. Best when the client also sends frequently (chat typing, games, collaborative editing). You build reconnection and resume yourself.</li>\n<li><strong>Webhooks.</strong> For server-to-server: when something happens, your system makes an HTTP POST to a URL the other system registered. No held connections; you need retries, signatures and idempotency on the receiver (Topic 4.1 again).</li></ol>\n<div class=\"callout tip\"><strong>Worked example: polling vs push</strong><p>1,000,000 riders polling every 5 s = <strong>200,000 req/s</strong>. Suppose each trip actually changes about once every 20 s. With push, you send 1,000,000 ÷ 20 = <strong>50,000 messages/s</strong>, every one of them useful, and latency drops from an average of 2.5 s to roughly network time. You pay instead with 1,000,000 held connections, which at 100K per gateway is about 10 gateways before redundancy.</p></div>\n<div class=\"callout warn\"><strong>The six-connection limit</strong><p>Over HTTP/1.1, browsers allow only 6 connections per domain. Each open SSE stream uses one, so a user with six tabs can block the page's other requests. Serve SSE over HTTP/2 (streams are multiplexed on one connection; the server typically allows 100 concurrent streams), or share one connection between tabs.</p></div>"
+    },
+    {
+      "id": "connection-cost",
+      "heading": "What a connection really costs, and how many fit on a node",
+      "body": "<p>A stateless HTTP request lives for 50 ms. A push connection lives for hours. That changes what limits you:</p>\n<ul><li><strong>File descriptors.</strong> Every socket is a file descriptor. Default per-process limits are often 1,024, so a gateway must raise <code>ulimit -n</code> (and the system-wide limit) to hundreds of thousands.</li>\n<li><strong>Memory.</strong> Kernel send and receive buffers, TLS session state, and your own per-connection objects (user ID, subscriptions, outbound queue). LinkedIn measured about 20 KB per TLS connection on the JVM.</li>\n<li><strong>The accept backlog.</strong> The kernel queue of connections waiting to be accepted was historically 128 on Linux (newer kernels default to 4,096). During a reconnect storm, a small backlog makes new connections fail.</li>\n<li><strong>CPU for heartbeats and TLS handshakes,</strong> which spike exactly when many clients reconnect at once.</li></ul>\n<div class=\"callout tip\"><strong>Worked example: sizing a gateway fleet</strong><p>2,000,000 users are online at peak. Load tests show one gateway holds 100,000 connections comfortably. Connections alone need 2,000,000 ÷ 100,000 = <strong>20 gateways</strong>. Memory per node: 100,000 × 20 KB = <strong>2 GB</strong> just for connection state, plus buffers. Messages: 50,000 published/s with an average fan-out of 20 online recipients = 1,000,000 socket writes/s; at 1 KB each that is about <strong>1 GB/s</strong> of egress, or 50 MB/s (400 Mbps) per gateway, well under a 10 Gbps NIC. Now plan for failure: if one availability zone of three is lost, the other two must absorb its clients, so provision 20 × 1.5 = <strong>30 gateways</strong>.</p></div>\n<p><strong>Load balancers</strong> must cope with long-lived connections too. Many have an idle timeout (AWS Application Load Balancer and nginx both default to 60 s) after which a silent connection is cut, so the heartbeat interval must be shorter than every idle timeout on the path. Because connections are long-lived, a new gateway added to the pool gets traffic only as clients reconnect, so the load stays uneven for a while.</p>\n<p><strong>Deploys</strong> are the hard part of stateful servers. Restarting a gateway disconnects 100,000 clients. Drain gradually: stop accepting new connections, tell connected clients to reconnect elsewhere over a few minutes, then exit. And make every client reconnect with <strong>exponential backoff plus random jitter</strong> (for example, a random delay between 0 and 2<sup>attempt</sup> seconds, capped), otherwise 100,000 clients reconnect in the same second, a <em>thundering herd</em> that can overwhelm authentication and the message store.</p>"
+    },
+    {
+      "id": "backplane",
+      "heading": "Gateways, stateless services and the pub/sub backplane",
+      "body": "<p>Once you have more than one server holding connections, Alice's message lands on whichever server received her request, but Bob is connected to a different one. The standard architecture splits responsibilities into four parts:</p>\n<ol><li><strong>Connection gateways</strong> (stateful). They terminate WebSocket/SSE connections, authenticate them, keep a map of <em>which local connection is subscribed to which channel</em>, and write frames to sockets. They contain no business logic, so they rarely need redeploying.</li>\n<li><strong>Stateless business services.</strong> The chat API, the trip service. They validate, authorise and persist, then publish “event for channel X.” They never hold sockets, so they scale and deploy like any web tier.</li>\n<li><strong>A pub/sub backplane.</strong> It routes “event for channel X” to <em>every gateway that has at least one subscriber to X</em>, and only to those. When a gateway's first user joins channel X, it subscribes to X; when the last leaves, it unsubscribes. Options include Redis Pub/Sub, NATS, Kafka, or a dedicated tier of channel servers.</li>\n<li><strong>A presence service</strong> (optional), covered at the end of this chapter.</li></ol>\n<p><strong>Redis Pub/Sub</strong> is the most common first backplane, and you should know its limits. It is <strong>at-most-once</strong>: the Redis docs say plainly that a message is delivered to the subscribers connected at that moment, and if a subscriber is disconnected or cannot keep up, the message is lost. It stores nothing. In <strong>Redis Cluster</strong>, a classic <code>PUBLISH</code> is broadcast across the cluster bus to every node, so cost grows with cluster size; <strong>sharded Pub/Sub</strong> (Redis 7.0+, <code>SPUBLISH</code>/<code>SSUBSCRIBE</code>) maps each channel to a hash slot and keeps its traffic within that shard.</p>\n<p><strong>Kafka</strong> can also be the backplane (Trello moved its WebSocket update fan-out from RabbitMQ to Kafka). It retains messages, so a restarted gateway can resume from an offset. Its cost is that gateways need to read the partitions that carry their users' channels, so you must design how channels map to partitions.</p>\n<p>At large scale, companies build a <strong>channel-server tier</strong>: channels are spread across servers by consistent hashing on the channel ID, each channel server knows which gateways subscribe to its channels, and gateways connect to the channel servers they need. Slack works this way.</p>",
+      "diagram": "push-architecture"
+    },
+    {
+      "id": "fanout",
+      "heading": "Fan-out math, big rooms and slow clients",
+      "body": "<p><strong>Fan-out</strong> is how many deliveries one published message causes. For a direct message, it is 1 or 2 (the recipient's devices). For a channel it is <em>the number of online subscribers</em>: one message in a 10,000-member channel with 30% online produces 3,000 socket writes. Total work is online subscribers per message × message rate, and big rooms dominate it.</p>\n<div class=\"callout tip\"><strong>Worked example: one busy channel</strong><p>A live event has 200,000 people online in one channel, and the chat moves at 50 messages/s. That is 200,000 × 50 = <strong>10,000,000 socket writes per second</strong> from one channel, more than the rest of the system combined. Approaches: fan out hierarchically (the channel server sends each message <em>once</em> per gateway, about 30 sends, and each gateway writes to its local sockets), batch several messages into one frame every 100–200 ms, and sample or rate-limit what each client sees (nobody can read 50 messages a second anyway).</p></div>\n<p>Discord met exactly this with its largest servers (“guilds”). Each guild was an Erlang/Elixir process sending to every connected member's session process, and publishing one event to a huge guild took 900 ms to 2.1 s. Their fix, a library called Manifold, groups the recipients by the remote machine they live on and sends one message per machine, which then fans out locally. That is hierarchical fan-out in a few hundred lines of code.</p>\n<p><strong>Slow clients</strong> are the other fan-out hazard. If a phone on a bad network reads 1 KB/s and you write 10 KB/s to it, the bytes pile up in the gateway's memory. Multiply by thousands of bad networks and the gateway runs out of memory. Every connection needs a <strong>bounded outbound buffer</strong> and a policy when it fills:</p>\n<ul><li><strong>Coalesce</strong>: for state-like data (a driver's location, a stock price), keep only the latest value per key and drop older ones.</li>\n<li><strong>Drop</strong> low-value messages such as typing indicators.</li>\n<li><strong>Disconnect</strong> the client and let it reconnect and catch up from the store, which is safe because of the replay mechanism in the next section.</li></ul>\n<p>This is backpressure (Topic 4.1) applied per client: one slow consumer must never be able to slow down or crash a server shared with 100,000 others.</p>"
+    },
+    {
+      "id": "replay",
+      "heading": "Persist, then push: sequence numbers and replay on reconnect",
+      "body": "<p>Because the backplane is at-most-once and clients disconnect all the time, real-time delivery must be built as <strong>a fast path plus a recovery path</strong>:</p>\n<ol><li><strong>Persist first.</strong> The service writes the message to durable storage <em>before</em> publishing. The write assigns a per-channel, strictly increasing <strong>sequence number</strong> (seq). Chat messages, order updates and anything a user would miss are persisted. Truly ephemeral signals (typing indicators, cursor positions) can skip this.</li>\n<li><strong>Push as a hint.</strong> The service publishes <code>{channel, seq, payload}</code> to the backplane, and gateways forward it. Most of the time this is all that happens, within a few hundred milliseconds.</li>\n<li><strong>Track the last seq.</strong> The client remembers the highest seq it has applied for each channel.</li>\n<li><strong>Replay on reconnect.</strong> When the client reconnects, it sends “channel 7, after seq 41.” The gateway (or the client, over a REST call) reads seq &gt; 41 from the store and sends the gap, then continues with the live stream. SSE builds this in with the <code>Last-Event-ID</code> header; with WebSockets you implement it.</li>\n<li><strong>Apply idempotently.</strong> The client may receive seq 43 twice, once from replay and once from the live stream. It drops anything at or below its last seq, and notices a gap (it gets 45 after 43) and asks for 44.</li></ol>\n<p>Google's Thialfi notification system (2011) took this idea further: notifications carry only an object ID and a <em>version number</em>, never the data. The client compares versions and fetches the actual data over a normal request. If the notification system loses state, it just tells clients “something may have changed, refetch,” and correctness is preserved. The principle: <strong>push is a hint; the store is the truth</strong>.</p>\n<p>Uber's push platform (RAMEN) delivers at-least-once with exactly this pattern: messages carry sequence numbers, clients acknowledge them, and after a reconnect delivery resumes from the last acknowledged one.</p>",
+      "diagram": "fanout-replay"
+    },
+    {
+      "id": "presence",
+      "heading": "Heartbeats and presence",
+      "body": "<p>TCP gives no reliable notice when a phone loses signal. The connection simply goes quiet, and both sides may believe it is open for many minutes. The only reliable detector is a <strong>heartbeat</strong>: one side sends a small ping on a schedule, the other answers, and if nothing arrives within a deadline the connection is declared dead. WebSockets have built-in ping and pong control frames; SSE servers usually send a comment line every 15–30 s.</p>\n<p>Choosing the interval is a trade: shorter intervals detect failures faster but cost battery, bandwidth and CPU across millions of connections. Uber's push platform sends a server heartbeat every 4 s and has the client reconnect after 7 s without one. Many chat products use 20–30 s. Whatever you pick, it must be shorter than every idle timeout between client and server.</p>\n<p><strong>Presence</strong> (“Alice is online”, “last seen 5 min ago”) is built on heartbeats. Each gateway reports connects and disconnects to a presence service, which stores <code>user → online, expires_at</code> with a time-to-live (TTL) refreshed by heartbeats. If a gateway crashes without reporting disconnects, the TTL expires and its users become offline automatically, with no ghosts. Users with several devices are online if any device is.</p>\n<div class=\"callout warn\"><strong>Presence fan-out is quadratic</strong><p>In a 1,000-member team where everyone can see everyone, each status change must reach up to 999 people, and with 1,000 people changing status the work grows like N². This is why products limit it: Slack sends presence updates only for users visible on the client's screen, and large groups often show presence only on demand. Treat presence as approximate and low priority; dropping a presence update is harmless, dropping a message is not.</p></div>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "push-architecture",
+      "type": "architecture",
+      "title": "Real-time push: stateful gateways, stateless services, a backplane",
+      "caption": "Follow the emphasised path: Alice posts to a stateless API, which persists the message (getting a seq) and publishes to the backplane; only gateways with a subscriber receive it, and gateway 2 writes the frame down Bob's socket. Only the gateways hold state."
+    },
+    {
+      "id": "fanout-replay",
+      "type": "sequence",
+      "title": "Pub/sub fan-out to two gateways, then a reconnect that replays the gap",
+      "caption": "The backplane delivers seq 43 to whoever is subscribed right now, so Bob, offline at the time, misses it. On reconnect he sends his last seq, and the gateway replays the gap from the durable store."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Slack real-time messaging",
+      "scenario": "Every Slack client needs new messages, reactions and presence within a fraction of a second, across millions of channels and many regions.",
+      "how": "<p>Each client keeps one WebSocket to a regional gateway server. Channel servers, assigned by consistent hashing on channel ID, hold the channels' subscribers (around 16 million channels per host at peak) and can be replaced in under 20 seconds. Presence servers send updates only for users visible on screen. Messages are delivered globally in about 500 ms. See <a href='https://slack.engineering/real-time-messaging/'>Slack Engineering</a>.</p>"
+    },
+    {
+      "name": "Discord large-guild fan-out",
+      "scenario": "Publishing one event to Discord's biggest guilds took 900 ms to 2.1 s, because one Elixir process sent to every member's session individually.",
+      "how": "<p>Discord built Manifold, which groups recipients by the remote node they live on and sends one message per node, which fans out locally. Together with other changes this let them serve about 5 million concurrent users (2017). The trade-off is a more complex, tiered delivery path.</p>"
+    },
+    {
+      "name": "Uber RAMEN push platform",
+      "scenario": "Polling for trip and app state made up about 80% of Uber's API gateway traffic.",
+      "how": "<p>Uber built a push platform that began on SSE and later moved to gRPC bidirectional streams so clients could acknowledge messages instantly. It handles 1.5M+ concurrent connections and 250K+ messages/s, with at-least-once delivery, sequence-number resume after reconnects, and a 4 s heartbeat. See <a href='https://www.uber.com/blog/real-time-push-platform/'>Uber's write-up</a>.</p>"
+    },
+    {
+      "name": "LinkedIn instant messaging",
+      "scenario": "LinkedIn moved messaging and typing indicators to push using SSE on Play/Akka and needed far more persistent connections per machine.",
+      "how": "<p>On the way to about 100,000 persistent connections per machine they hit, in order, the default accept backlog of 128, file-descriptor limits and JVM heap (about 20 KB per TLS connection), and raised each. The lesson: connection count is an operating-system and memory tuning exercise, not a fixed limit of sockets.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Picking a delivery mechanism",
+    "headers": [
+      "Mechanism",
+      "Direction",
+      "Great for",
+      "Hurts when"
+    ],
+    "rows": [
+      [
+        "Short polling",
+        "Client pulls",
+        "Rare changes, seconds of delay OK, simplest ops",
+        "Many clients: N/T req/s of mostly empty answers"
+      ],
+      [
+        "Long polling",
+        "Client pulls, server holds",
+        "Near-real-time over plain HTTP, old proxies",
+        "High event rate: one request and reconnect per event"
+      ],
+      [
+        "SSE",
+        "Server to client",
+        "Feeds, notifications, live dashboards; built-in reconnect + Last-Event-ID",
+        "Client must also send often; HTTP/1.1 six-connection limit"
+      ],
+      [
+        "WebSocket",
+        "Both ways",
+        "Chat, games, collaborative editing",
+        "You build resume, auth refresh, heartbeats; LB and proxy support needed"
+      ],
+      [
+        "Webhook",
+        "Server to server",
+        "Notifying another company's system",
+        "Receiver is down or slow: needs retries, signatures, idempotency"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Persistent connections per tuned node",
+      "value": "≈ 100,000",
+      "note": "LinkedIn, JVM + TLS"
+    },
+    {
+      "label": "Memory per TLS connection",
+      "value": "≈ 20 KB",
+      "note": "100K connections ≈ 2 GB"
+    },
+    {
+      "label": "Polling cost",
+      "value": "N ÷ T req/s",
+      "note": "1M clients at 5 s = 200K req/s"
+    },
+    {
+      "label": "Slack global delivery",
+      "value": "≈ 500 ms",
+      "note": "channel server replaced in < 20 s"
+    },
+    {
+      "label": "Browser HTTP/1.1 connections per domain",
+      "value": "6",
+      "note": "each SSE stream uses one; use HTTP/2"
+    },
+    {
+      "label": "Discord big-guild publish before Manifold",
+      "value": "900 ms – 2.1 s",
+      "note": "fixed by batching sends per node"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Using Redis Pub/Sub as if it were durable",
+      "fix": "It is at-most-once. Persist messages with a per-channel seq first, and replay gaps from the store on reconnect."
+    },
+    {
+      "mistake": "Unbounded per-connection send buffers",
+      "fix": "One slow client can exhaust gateway memory. Bound the buffer, coalesce state updates, drop ephemeral ones, or disconnect."
+    },
+    {
+      "mistake": "Clients reconnecting immediately after a deploy or outage",
+      "fix": "Use exponential backoff with random jitter, and drain gateways gradually instead of restarting them all at once."
+    },
+    {
+      "mistake": "Heartbeat interval longer than a load balancer's idle timeout",
+      "fix": "Idle connections get cut silently (often at 60 s). Heartbeat comfortably inside every timeout on the path."
+    },
+    {
+      "mistake": "Putting business logic in the gateways",
+      "fix": "Every logic change then forces a reconnect storm. Keep gateways thin and stable; put logic in stateless services."
+    }
+  ],
+  "interview": "<p>In a chat, notification or live-location design, first justify push over polling with the N/T calculation. Then draw the split: stateful gateways holding WebSockets (or SSE if one-way), stateless services, and a pub/sub backplane that routes channel events to the gateways that have subscribers. Size gateways (connections per node, memory per connection, N+1 per zone). State the reliability story explicitly: persist first with a per-channel sequence number, push as a hint, and replay from last seq on reconnect, because the backplane is at-most-once. Mention heartbeats, jittered reconnects, bounded per-client buffers and how you would handle a room with 100K online users.</p>",
+  "quiz": [
+    {
+      "q": "You have 500,000 clients polling every 10 s, and each client's data changes about once a minute. What is the polling load, how many of those requests are useful, and what would push cost?",
+      "a": "<p>Polling load is 500,000 ÷ 10 = 50,000 requests/s. Each client's data changes once per 60 s, so only about 1 in 6 polls finds a change: about 8,300 useful responses/s, and the rest are wasted. Average added latency is 5 s. With push you would send about 500,000 ÷ 60 ≈ 8,300 messages/s, all useful, with sub-second latency, but you would hold 500,000 connections: around 5 gateways at 100K each, more with redundancy.</p>"
+    },
+    {
+      "q": "Why can't a chat app rely on Redis Pub/Sub alone to deliver messages, and what do you add?",
+      "a": "<p>Redis Pub/Sub is at-most-once and stores nothing: it delivers to subscribers connected at publish time, and a gateway or client that is disconnected, restarting or too slow misses the message permanently. Add a durable message store that assigns a per-channel sequence number (persist before publishing), have clients track their last applied seq, and on reconnect replay everything after it from the store. Clients drop duplicates by seq. The backplane becomes the fast path, and the store is the source of truth.</p>"
+    },
+    {
+      "q": "Your gateways hold 100,000 connections each. A deploy restarts all 20 at once and every client reconnects immediately. What happens, and how do you prevent it?",
+      "a": "<p>Two million clients reconnect within a second or two: a thundering herd. TLS handshakes spike CPU, accept backlogs overflow so connections fail and retry, the auth service and the message store (serving replays) are overloaded, and the failures cause more retries. Prevent it by draining gateways one or a few at a time (stop accepting, ask clients to move gradually), and by having clients reconnect with exponential backoff plus random jitter so reconnects spread over tens of seconds. Rate-limit replay requests too.</p>"
+    },
+    {
+      "q": "A gateway's memory grows steadily during a live event even though the number of connections is flat. What is the likely cause and fix?",
+      "a": "<p>Slow clients. Some connections cannot read as fast as messages are written, so their outbound buffers grow in gateway memory. Fix with a bounded buffer per connection and a policy when it fills: coalesce state-like updates to the latest value, drop ephemeral ones such as typing indicators, or disconnect the client so it reconnects and catches up from the store by seq. Batching messages for big rooms also reduces per-message overhead.</p>"
+    },
+    {
+      "q": "When would you choose SSE over WebSockets?",
+      "a": "<p>When data flows only from server to client (feeds, notifications, live scores, progress updates) and the client's own actions can be ordinary HTTP requests. SSE is plain HTTP, so it passes through most proxies and load balancers, and the browser's EventSource reconnects automatically and sends Last-Event-ID for resume. Serve it over HTTP/2 to avoid the six-connections-per-domain limit of HTTP/1.1. Choose WebSockets when the client sends frequent messages too, such as chat typing, games or collaborative editing.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a two-gateway chat with a Redis backplane and seq replay",
+    "lang": "Node.js (ws) or Python (websockets) + Redis + SQLite/Postgres",
+    "goal": "<p>You will run two WebSocket gateway processes behind a simple load balancer, connect them with Redis Pub/Sub, watch messages get lost when a client disconnects, and then fix it with persisted sequence numbers and replay. You will also measure how many idle connections one process can hold.</p>",
+    "steps": [
+      "Run Redis locally. Write a gateway that accepts WebSocket connections on a port, reads <code>{\"join\": \"room1\"}</code>, keeps a map room → local sockets, and subscribes to Redis channel <code>room1</code> when the first local user joins.",
+      "Start two gateways on ports 8001 and 8002 behind nginx or HAProxy (round-robin, with a WebSocket-friendly config and a 60 s idle timeout). Connect clients to both and confirm a message published from one reaches clients on the other.",
+      "Show the loss: disconnect a client, publish 5 messages, reconnect. The client never sees them. Explain why using the Redis Pub/Sub delivery guarantee.",
+      "Add a <code>messages(room, seq, body)</code> table. A tiny HTTP API inserts each message with the next seq for its room (in one transaction), then PUBLISHes <code>{room, seq, body}</code>. Clients store their last seq and send <code>{\"join\": \"room1\", \"after\": 41}</code> on connect; the gateway replays rows with seq &gt; 41 before going live. Clients drop seq ≤ last.",
+      "Add heartbeats: the gateway pings every 20 s and closes connections that miss two pongs. Add client reconnect with exponential backoff and full jitter (random 0 to min(30 s, 2<sup>n</sup> s)).",
+      "Add a bounded outbound buffer of 100 messages per socket; when it overflows, close the socket with a custom code. Attach a client that reads very slowly and confirm the gateway's memory stays flat.",
+      "Load test: open as many idle connections as you can to one gateway (raise <code>ulimit -n</code> first) and record memory per connection and where it fails. Kill one gateway with clients attached and measure reconnect time and missed messages."
+    ],
+    "checks": [
+      "After a disconnect, reconnect and replay, the client has every seq with no gaps and no duplicates rendered.",
+      "Killing a gateway mid-stream results in zero lost messages for its clients once they reconnect.",
+      "A slow client is disconnected or coalesced and gateway memory stays bounded.",
+      "You can state your measured connections per node and memory per connection, and size a fleet for 1M users from them."
+    ]
+  },
+  "keyTakeaways": [
+    "Use the least powerful mechanism that meets the latency need: polling, then SSE for server-to-client, then WebSockets for two-way, and webhooks between servers.",
+    "Split stateful gateways (sockets) from stateless services, and use a pub/sub backplane to route each channel's events only to gateways with subscribers.",
+    "Size gateways from connections per node and memory per connection, plan for losing a zone, and drain deploys with jittered reconnects.",
+    "The backplane is at-most-once: persist first with a per-channel sequence number, push as a hint, and replay the gap on reconnect.",
+    "Protect shared servers from slow clients with bounded buffers, and treat presence as approximate because its fan-out grows quadratically."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "WebSockets Crash Course - Handshake, Use-cases, Pros & Cons and more",
+        "channel": "Hussein Nasser",
+        "url": "https://www.youtube.com/watch?v=2Nt-ZrNP22A",
+        "note": "The handshake, frames and when WebSockets fit."
+      },
+      {
+        "title": "Scaling Websockets with Redis, HAProxy and Node JS - High-availability Group Chat Application",
+        "channel": "Hussein Nasser",
+        "url": "https://www.youtube.com/watch?v=gzIcGhJC8hA",
+        "note": "Hands-on version of the gateway + Redis backplane design."
+      },
+      {
+        "title": "Why and how Trello moved away from RabbitMQ to Kafka for their WebSocket-based real-time updates",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=LJzS6dUV-GE",
+        "note": "A real backplane migration and its reasons."
+      },
+      {
+        "title": "FAANG System Design Interview: Design A Chat System (WhatsApp, Facebook Messenger, Discord, Slack)",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=okrR1KXNLtA",
+        "note": "Puts gateways, presence and storage together in a full design."
+      }
+    ],
+    "read": [
+      {
+        "title": "Real-time Messaging",
+        "source": "Slack Engineering",
+        "url": "https://slack.engineering/real-time-messaging/",
+        "note": "Gateway, channel and presence servers you can draw from memory."
+      },
+      {
+        "title": "Uber's Real-Time Push Platform",
+        "source": "Uber Engineering",
+        "url": "https://www.uber.com/blog/real-time-push-platform/",
+        "note": "Polling to SSE to gRPC, with sequence-number resume and heartbeats."
+      },
+      {
+        "title": "Redis Pub/Sub",
+        "source": "Redis docs",
+        "url": "https://redis.io/docs/latest/develop/interact/pubsub/",
+        "note": "At-most-once semantics and sharded Pub/Sub, stated by the source."
+      },
+      {
+        "title": "Using server-sent events",
+        "source": "MDN",
+        "url": "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events",
+        "note": "EventSource, reconnection and the connection limit."
+      }
+    ]
+  }
+}

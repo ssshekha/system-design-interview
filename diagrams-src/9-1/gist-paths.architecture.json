@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Gist write and read paths",
+    "output": "gist-paths.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "client", "type": "external", "label": "Browser / git CLI", "sublabel": "save, view, clone",
+      "explanation": "Users create and edit gists in the web UI or push to them with git. Both end up as Git commits on the file servers." },
+    { "id": "api", "type": "backend", "label": "Gist API", "sublabel": "auth, rate limit",
+      "explanation": "Stateless web/API tier. It checks who you are, rate-limits creation, writes metadata to the database and asks the Git router to commit file content." },
+    { "id": "meta", "type": "database", "label": "Metadata DB", "sublabel": "owner, visibility",
+      "explanation": "Small relational rows: gist id (128-bit hex), owner, description, public or secret, timestamps, star and fork counts and which repository holds the content. No file bodies live here." },
+    { "id": "router", "type": "backend", "label": "Git router", "sublabel": "pick replicas",
+      "explanation": "Knows which three file servers hold each gist repository. Sends writes to all of them and reads to one healthy, up-to-date replica." },
+    { "id": "rep1", "type": "database", "label": "Replica A", "sublabel": "Git repo on disk",
+      "explanation": "A real bare Git repository: blobs, trees and commits named by their SHA-1 hash. Forks borrow objects from a shared network pool instead of copying." },
+    { "id": "rep2", "type": "database", "label": "Replica B", "sublabel": "Git repo on disk",
+      "explanation": "Second copy. A write counts as committed once at least two of the three replicas have it on disk." },
+    { "id": "rep3", "type": "database", "label": "Replica C", "sublabel": "Git repo on disk",
+      "explanation": "Third copy. If it lags or fails, a repair job copies the missing objects from a healthy replica." },
+    { "id": "scan", "type": "messagebus", "label": "Secret scan", "sublabel": "async after commit",
+      "explanation": "After a commit, new content is matched against known token formats. Matches are reported to the token's issuer, who can revoke it." },
+    { "id": "render", "type": "backend", "label": "Render cache", "sublabel": "keyed by blob SHA",
+      "explanation": "Syntax highlighting and Markdown rendering are expensive. Because a blob SHA always names the same bytes, the rendered HTML for that SHA can be cached forever." },
+    { "id": "raw", "type": "cloud", "label": "Raw CDN", "sublabel": "sandbox domain",
+      "explanation": "Raw file bytes are served from a separate, cookie-less domain as text/plain with nosniff, so user-written HTML or JavaScript can never read the main site's cookies." }
+  ],
+  "connections": [
+    { "id": "c-api", "from": "client", "to": "api", "label": "save gist", "variant": "emphasis" },
+    { "id": "api-meta", "from": "api", "to": "meta", "label": "metadata row" },
+    { "id": "api-router", "from": "api", "to": "router", "label": "commit files", "variant": "emphasis" },
+    { "id": "r1", "from": "router", "to": "rep1", "label": "write" },
+    { "id": "r2", "from": "router", "to": "rep2", "label": "write" },
+    { "id": "r3", "from": "router", "to": "rep3", "label": "write" },
+    { "id": "api-scan", "from": "api", "to": "scan", "label": "new commit", "variant": "dashed" },
+    { "id": "c-render", "from": "client", "to": "render", "label": "view page" },
+    { "id": "render-router", "from": "render", "to": "router", "label": "miss: read blob", "variant": "dashed" },
+    { "id": "c-raw", "from": "client", "to": "raw", "label": "raw file", "variant": "security" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Write path", "items": ["Metadata row in SQL, file bytes as Git objects", "Commit acknowledged once 2 of 3 replicas have it"] },
+    { "dot": "cyan", "title": "Read path", "items": ["Rendered HTML cached by blob SHA", "Raw bytes from a cookie-less sandbox domain"] }
+  ]
+}

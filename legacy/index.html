@@ -1,0 +1,2524 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-style="clean">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>System Design from First Principles — Build & Master Every Component</title>
+<meta name="description" content="Interactive 9-stage, 35-component System Design course built around the 6-Phase First-Principles Method (Delete First, Problem Essence, Assumptions, Ground Truths, Reason Upward, Validate & Build Labs)." />
+<meta property="og:title" content="System Design from First Principles" />
+<meta property="og:description" content="Interactive 9-stage, 35-component System Design course with interactive architecture diagrams, Story Mode, and hands-on build labs." />
+<meta property="og:type" content="website" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230f5fff'/><text x='16' y='21' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='14' fill='white'>FP</text></svg>" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg: #f6f8fa;
+    --surface: #ffffff;
+    --surface-2: #f0f3f7;
+    --surface-3: #e7ecf2;
+    --text: #111827;
+    --text-2: #374151;
+    --muted: #5c6675;
+    --border: #d9e0e8;
+    --border-strong: #bcc6d2;
+    --accent: #0f5fff;
+    --accent-soft: #e8f0ff;
+    --accent-text: #0b46c4;
+    --teal: #0d9488;
+    --teal-soft: #e6f7f5;
+    --amber: #b45309;
+    --amber-soft: #fef3e2;
+    --rose: #be123c;
+    --rose-soft: #ffeef2;
+    --violet: #6d28d9;
+    --violet-soft: #f1ecff;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+    --radius: 12px;
+    --radius-sm: 8px;
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-serif: 'Newsreader', Georgia, serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --sidebar-w: 286px;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0c1016;
+    --surface: #131922;
+    --surface-2: #1a222f;
+    --surface-3: #222d3d;
+    --text: #f1f5f9;
+    --text-2: #cbd5e1;
+    --muted: #8b9bb0;
+    --border: #263244;
+    --border-strong: #394a63;
+    --accent: #5294ff;
+    --accent-soft: #152847;
+    --accent-text: #7fb2ff;
+    --teal: #2dd4bf;
+    --teal-soft: #0f2f2d;
+    --amber: #fbbf24;
+    --amber-soft: #31250e;
+    --rose: #fb7185;
+    --rose-soft: #351621;
+    --violet: #a78bfa;
+    --violet-soft: #251b45;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  [data-style="editorial"] {
+    --font-heading: var(--font-serif);
+    --radius: 4px;
+    --radius-sm: 3px;
+  }
+  [data-style="clean"] {
+    --font-heading: var(--font-sans);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top Utility Header */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 58px;
+    padding: 0 18px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+  }
+  .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .menu-btn {
+    display: none;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 9px;
+    font-weight: 700; font-size: 14px; letter-spacing: -0.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .brand-mark {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: var(--accent); color: #fff;
+    display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    flex-shrink: 0;
+  }
+  .topbar-controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .pill-btn {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  .pill-btn:hover { border-color: var(--accent); color: var(--accent-text); }
+  .pill-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+  .progress-mini {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12px; font-family: var(--font-mono); color: var(--muted);
+  }
+  .progress-bar-wrap {
+    width: 84px; height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden;
+  }
+  .progress-bar-fill {
+    height: 100%; width: 0%; background: var(--teal); transition: width .25s ease;
+  }
+
+  /* Layout Shell */
+  .shell {
+    display: grid;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    min-height: calc(100vh - 58px);
+  }
+
+  /* Sidebar */
+  .sidebar {
+    position: sticky;
+    top: 58px;
+    height: calc(100vh - 58px);
+    overflow-y: auto;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 14px 12px 28px;
+  }
+  .search-box {
+    width: 100%;
+    padding: 8px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    margin-bottom: 12px;
+  }
+  .search-box:focus { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--surface); }
+  .nav-group { margin-bottom: 12px; }
+  .nav-mod-btn {
+    width: 100%;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    background: transparent; border: none; color: var(--text);
+    text-align: left; padding: 6px 8px; border-radius: var(--radius-sm);
+    font-size: 12.5px; font-weight: 700; cursor: pointer;
+    transition: background .15s;
+  }
+  .nav-mod-btn:hover { background: var(--surface-2); }
+  .nav-mod-count {
+    font-family: var(--font-mono); font-size: 11px; color: var(--muted); font-weight: 500;
+    flex-shrink: 0;
+  }
+  .nav-topic-list { list-style: none; margin: 2px 0 0; padding: 0 0 0 10px; border-left: 1px solid var(--border); }
+  .nav-topic-link {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 8px; border-radius: 6px;
+    text-decoration: none; color: var(--muted);
+    font-size: 12px; line-height: 1.35;
+    transition: color .15s, background .15s;
+  }
+  .nav-topic-link:hover { color: var(--text); background: var(--surface-2); }
+  .nav-topic-link.done { color: var(--teal); }
+  .nav-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); flex-shrink: 0;
+  }
+  .nav-topic-link.done .nav-dot { background: var(--teal); }
+
+  /* Main Content */
+  .main {
+    max-width: 1100px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 26px 26px 80px;
+  }
+
+  /* Hero Panel */
+  .hero {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 28px 30px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 24px;
+  }
+  .hero-kicker {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.06em;
+    color: var(--accent-text); background: var(--accent-soft);
+    padding: 4px 10px; border-radius: 999px; margin-bottom: 12px;
+  }
+  .hero h1 {
+    font-family: var(--font-heading, var(--font-sans));
+    font-size: clamp(28px, 3.6vw, 42px);
+    line-height: 1.14;
+    letter-spacing: -0.025em;
+    margin: 0 0 10px;
+  }
+  .hero p {
+    color: var(--text-2); font-size: 15.5px; max-width: 74ch; margin: 0 0 16px;
+  }
+  .loop-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin: 16px 0 12px;
+  }
+  .loop-step.z .l-tag { color: var(--amber); }
+  .loop-step.a .l-tag { color: var(--violet); }
+  .loop-step.g .l-tag { color: var(--teal); }
+  .loop-step.r .l-tag { color: var(--accent-text); }
+  .loop-step.v .l-tag { color: var(--teal); }
+
+  .traps-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin: 0 0 18px;
+  }
+  .trap-pill {
+    background: var(--surface-2);
+    border: 1px dashed var(--border-strong);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .trap-pill strong {
+    display: block;
+    color: var(--rose);
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 3px;
+    font-family: var(--font-mono);
+  }
+
+  .fp-matrix {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .fp-box.delete-first { border-left: 3px solid var(--amber); background: var(--amber-soft); }
+  .fp-box.delete-first .fp-label { color: var(--amber); }
+  .fp-box.assumptions { border-left: 3px solid var(--violet); }
+  .fp-box.assumptions .fp-label { color: var(--violet); }
+  .fp-box.ground-truths { border-left: 3px solid var(--teal); }
+  .fp-box.ground-truths .fp-label { color: var(--teal); }
+  .fp-box.validate { border-left: 3px solid var(--teal); background: var(--teal-soft); }
+  .fp-box.validate .fp-label { color: var(--teal); }
+
+  .principle-bar {
+    background: var(--violet-soft);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--violet);
+    border-radius: 9px;
+    padding: 9px 12px;
+    font-size: 12.5px;
+    color: var(--text-2);
+    margin-bottom: 12px;
+    line-height: 1.5;
+  }
+  .principle-bar .p-tag {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--violet);
+    margin-right: 8px;
+  }
+  @media (max-width: 820px) {
+    .loop-strip, .traps-strip, .fp-matrix { grid-template-columns: 1fr; }
+  }
+  .loop-step {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 11px 13px;
+    background: var(--surface-2);
+  }
+  .loop-step .l-tag {
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.05em; display: block; margin-bottom: 2px;
+  }
+  .loop-step.p .l-tag { color: var(--rose); }
+  .loop-step.s .l-tag { color: var(--accent-text); }
+  .loop-step.d .l-tag { color: var(--violet); }
+  .loop-step.b .l-tag { color: var(--teal); }
+  .loop-step span { font-size: 12.5px; color: var(--text-2); }
+
+  .stats-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+  }
+  .stat-val {
+    font-family: var(--font-mono); font-size: 22px; font-weight: 700; color: var(--text);
+    line-height: 1.1;
+  }
+  .stat-lbl { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .hero-actions {
+    display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px;
+  }
+  .primary-btn {
+    background: var(--accent); color: #fff; border: none;
+    border-radius: var(--radius-sm); padding: 9px 16px;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: opacity .15s;
+  }
+  .primary-btn:hover { opacity: .9; }
+
+  /* Story Walkthrough Bar */
+  .story-bar {
+    display: none;
+    align-items: center; justify-content: space-between; gap: 14px;
+    background: var(--surface);
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+    padding: 12px 18px;
+    margin-bottom: 20px;
+    box-shadow: var(--shadow-md);
+    position: sticky;
+    top: 70px;
+    z-index: 30;
+  }
+  .story-bar.open { display: flex; flex-wrap: wrap; }
+  .story-info { flex: 1; min-width: 220px; }
+  .story-step-tag {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600; color: var(--accent-text);
+  }
+  .story-caption { font-size: 13.5px; color: var(--text); font-weight: 500; margin-top: 2px; }
+  .story-btns { display: flex; gap: 6px; }
+
+  /* Module Panel */
+  .module-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 24px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+    scroll-margin-top: 76px;
+  }
+  .module-header {
+    padding: 20px 26px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+    flex-wrap: wrap;
+    background: var(--surface-2);
+  }
+  .module-badge {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    color: var(--accent-text); text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .module-header h2 {
+    font-family: var(--font-heading, var(--font-sans));
+    font-size: clamp(20px, 2.3vw, 26px);
+    margin: 2px 0 4px;
+    letter-spacing: -0.02em;
+  }
+  .module-sub { color: var(--muted); font-size: 13.5px; margin: 0; max-width: 72ch; }
+  .module-progress-chip {
+    font-family: var(--font-mono); font-size: 11.5px; font-weight: 600;
+    padding: 5px 11px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text-2);
+    white-space: nowrap;
+  }
+
+  /* Archify Interactive Diagram Split */
+  .diagram-workbench {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(260px, 1fr);
+    border-bottom: 1px solid var(--border);
+  }
+  .diagram-canvas {
+    padding: 18px 20px;
+    border-right: 1px solid var(--border);
+    background: radial-gradient(circle, var(--border) 1px, transparent 1px);
+    background-size: 20px 20px;
+    background-color: var(--surface);
+    display: flex; flex-direction: column; justify-content: center;
+  }
+  .diagram-title-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 10px;
+  }
+  .diagram-title {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .diagram-hint { font-size: 11.5px; color: var(--muted); }
+  .diagram-canvas svg { width: 100%; height: auto; display: block; }
+
+  .d-node { cursor: pointer; transition: opacity .18s, transform .18s; }
+  .d-node rect, .d-node circle { transition: stroke .18s, stroke-width .18s; }
+  .d-node:hover rect, .d-node:hover circle { stroke: var(--accent) !important; stroke-width: 2.2 !important; }
+  .d-node.selected rect, .d-node.selected circle {
+    stroke: var(--accent) !important; stroke-width: 2.6 !important;
+    filter: drop-shadow(0 0 8px rgba(15,95,255,0.28));
+  }
+  .d-edge { transition: stroke .18s, opacity .18s; }
+  .d-dim { opacity: 0.28; }
+
+  .diagram-side {
+    padding: 16px 18px;
+    background: var(--surface);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .steps-label {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .step-item {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 8px 10px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    cursor: pointer; text-align: left; width: 100%;
+    color: var(--text-2); font-size: 12.5px; line-height: 1.4;
+    transition: border-color .15s, background .15s, color .15s;
+  }
+  .step-item:hover { border-color: var(--accent); }
+  .step-item.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+  .step-num {
+    width: 20px; height: 20px; border-radius: 50%;
+    background: var(--surface); border: 1px solid var(--border-strong);
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    display: grid; place-items: center; flex-shrink: 0; color: var(--text);
+  }
+  .step-item.active .step-num { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .inspector-box {
+    margin-top: auto;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px dashed var(--border-strong);
+    background: var(--surface-2);
+    font-size: 12.5px;
+    color: var(--text-2);
+  }
+  .inspector-box strong { color: var(--text); display: block; margin-bottom: 2px; font-size: 12.5px; }
+
+  /* First-Principles Topic Cards */
+  .topics-wrap { padding: 8px 26px 24px; }
+  .topic-card {
+    border-top: 1px solid var(--border);
+    padding: 22px 0;
+    scroll-margin-top: 76px;
+  }
+  .topic-card:first-child { border-top: none; }
+  .topic-top {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    margin-bottom: 12px;
+  }
+  .topic-title-wrap { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .topic-id {
+    font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+    color: var(--accent-text); background: var(--accent-soft);
+    padding: 2px 8px; border-radius: 6px;
+  }
+  .topic-card h3 {
+    margin: 0; font-size: 18.5px; letter-spacing: -0.015em;
+    font-family: var(--font-heading, var(--font-sans));
+  }
+  .done-toggle {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; color: var(--muted);
+    background: var(--surface-2); border: 1px solid var(--border);
+    padding: 5px 10px; border-radius: 999px; cursor: pointer;
+    flex-shrink: 0; white-space: nowrap;
+    transition: all .15s;
+  }
+  .done-toggle.checked {
+    background: var(--teal-soft); border-color: var(--teal); color: var(--teal);
+  }
+
+  /* Problem -> Solution -> Principle Grid */
+  .fp-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .fp-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 11px 13px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-2);
+  }
+  .fp-box.problem { background: var(--rose-soft); border-left: 3px solid var(--rose); }
+  .fp-box.solution { background: var(--accent-soft); border-left: 3px solid var(--accent); }
+  .fp-box.principle { background: var(--violet-soft); border-left: 3px solid var(--violet); }
+  .fp-label {
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.05em;
+    display: block; margin-bottom: 4px;
+  }
+  .fp-box.problem .fp-label { color: var(--rose); }
+  .fp-box.solution .fp-label { color: var(--accent-text); }
+  .fp-box.principle .fp-label { color: var(--violet); }
+  .fp-box strong { color: var(--text); }
+
+  /* Nitty-Gritty Implementation Lab */
+  .lab-box {
+    margin: 12px 0;
+    border: 1px solid var(--teal);
+    border-left: 4px solid var(--teal);
+    border-radius: var(--radius-sm);
+    background: var(--teal-soft);
+    padding: 12px 14px;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .lab-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 6px; flex-wrap: wrap;
+  }
+  .lab-label {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    color: var(--teal); text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  .lab-lang {
+    font-family: var(--font-mono); font-size: 10.5px;
+    color: var(--teal); background: var(--surface);
+    border: 1px solid var(--teal); padding: 1px 7px; border-radius: 999px;
+  }
+  .lab-box p { margin: 0 0 6px; color: var(--text); }
+  .lab-checks { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 12.5px; }
+  .lab-checks li { margin-bottom: 3px; }
+  .lab-box code {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: var(--surface); padding: 1px 4px; border-radius: 4px;
+  }
+
+  .code-block {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    font-family: var(--font-mono);
+    font-size: 12.2px;
+    line-height: 1.5;
+    overflow-x: auto;
+    margin: 10px 0 12px;
+    color: var(--text);
+  }
+
+  /* Resource Grid */
+  .resource-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 10px;
+    margin: 12px 0 0;
+  }
+  .res-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    background: var(--surface-2);
+  }
+  .res-label {
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.05em;
+    margin-bottom: 6px; display: block;
+  }
+  .res-label.watch { color: var(--rose); }
+  .res-label.read { color: var(--accent-text); }
+  .res-list { margin: 0; padding: 0; list-style: none; }
+  .res-list li { margin-bottom: 6px; font-size: 12.5px; line-height: 1.4; }
+  .res-list li:last-child { margin-bottom: 0; }
+  .res-list a { color: var(--accent-text); text-decoration: none; font-weight: 500; }
+  .res-list a:hover { text-decoration: underline; }
+  .res-note { color: var(--muted); display: block; font-size: 11.5px; margin-top: 1px; }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    margin: 12px 0 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12.6px; }
+  th, td { padding: 8px 11px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  th {
+    background: var(--surface-2); font-weight: 700; font-size: 11.3px;
+    font-family: var(--font-mono); color: var(--text);
+    white-space: nowrap;
+  }
+  td code {
+    font-family: var(--font-mono); font-size: 11.3px;
+    background: var(--surface-3); padding: 1px 5px; border-radius: 4px;
+  }
+  .tag-ok { color: var(--teal); font-weight: 600; }
+  .tag-bad { color: var(--rose); font-weight: 600; }
+
+  /* Dependency Chain Map */
+  .chain-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+  .chain-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    background: var(--surface-2);
+    cursor: pointer;
+    text-align: left;
+    transition: border-color .15s;
+  }
+  .chain-card:hover { border-color: var(--accent); }
+  .chain-num { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: var(--accent-text); }
+  .chain-title { font-size: 14px; font-weight: 700; color: var(--text); margin: 2px 0 4px; }
+  .chain-q { font-size: 12.3px; color: var(--muted); line-height: 1.4; }
+
+  /* Capstone & Rubric */
+  .capstone-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 14px;
+    margin: 14px 0 22px;
+  }
+  .cap-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 16px;
+    background: var(--surface-2);
+  }
+  .cap-card h4 { margin: 0 0 6px; font-size: 15px; }
+  .cap-card p { margin: 0 0 8px; font-size: 13px; color: var(--text-2); }
+  .cap-tags { font-family: var(--font-mono); font-size: 11px; color: var(--accent-text); }
+
+  .rubric-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+  .rubric-item {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 10px 12px; border: 1px solid var(--border);
+    border-radius: var(--radius-sm); background: var(--surface-2);
+    cursor: pointer; font-size: 13.2px; color: var(--text-2);
+  }
+  .rubric-item.checked { background: var(--teal-soft); border-color: var(--teal); color: var(--text); }
+  .rubric-item input { margin-top: 3px; accent-color: var(--teal); width: 16px; height: 16px; cursor: pointer; }
+  .rubric-score {
+    font-family: var(--font-mono); font-size: 13px; font-weight: 700;
+    color: var(--teal); margin-left: auto;
+  }
+
+  .empty-search {
+    display: none;
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius);
+  }
+
+  .footer-note {
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 28px;
+  }
+
+  @media (max-width: 960px) {
+    .diagram-workbench { grid-template-columns: 1fr; }
+    .diagram-canvas { border-right: none; border-bottom: 1px solid var(--border); }
+  }
+  @media (max-width: 820px) {
+    .shell { grid-template-columns: 1fr; }
+    .menu-btn { display: inline-flex; }
+    .sidebar {
+      position: fixed;
+      left: -300px;
+      top: 58px;
+      width: 286px;
+      z-index: 50;
+      box-shadow: var(--shadow-md);
+      transition: left .22s ease;
+    }
+    .sidebar.open { left: 0; }
+    .main { padding: 18px 14px 64px; }
+    .hero { padding: 20px 18px; }
+    .module-header, .topics-wrap { padding-left: 16px; padding-right: 16px; }
+    .progress-mini { display: none; }
+  }
+
+  @media print {
+    .topbar, .sidebar, .story-bar, .hero-actions, .done-toggle { display: none !important; }
+    .shell { display: block; }
+    .main { max-width: 100%; padding: 0; }
+    .module-panel { break-inside: avoid-page; box-shadow: none; }
+    .diagram-workbench { grid-template-columns: 1.3fr 1fr; }
+    body { background: #fff; color: #000; font-size: 11px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-left">
+    <button class="menu-btn" id="menuBtn" type="button">☰ Modules</button>
+    <div class="brand">
+      <div class="brand-mark">FP</div>
+      <span>System Design from First Principles</span>
+    </div>
+  </div>
+  <div class="topbar-controls">
+    <div class="progress-mini" title="Components implemented">
+      <div class="progress-bar-wrap"><div class="progress-bar-fill" id="topProgressFill"></div></div>
+      <span id="topProgressText">0/35</span>
+    </div>
+    <button class="pill-btn" id="storyBtn" type="button">▶ Story Mode</button>
+    <button class="pill-btn" id="styleBtn" type="button">Style: Clean</button>
+    <button class="pill-btn" id="themeBtn" type="button">☾ Dark</button>
+    <button class="pill-btn" id="printBtn" type="button">⎙ PDF</button>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <input type="search" class="search-box" id="searchInput" placeholder="Search topics (Kafka, Raft, LRU)" />
+    <div id="sidebarNav"></div>
+  </aside>
+
+  <main class="main">
+    <!-- Hero -->
+    <section class="hero" id="overview">
+      <div class="hero-kicker">6-Phase First-Principles Method · Delete First · Self-Paced · Zero Arbitrary Deadlines</div>
+      <h1>System Design from First Principles</h1>
+      <p>
+        Before optimizing or adding any distributed-system component, ask whether it should exist at all. Every topic below applies the <strong>6-Phase First-Principles Process</strong> (adapted from <code>danyuchn/first-principles-skill</code>)—trying to delete the component first, stripping to irreducible ground truths, reasoning upward from the minimal design, validating what breaks it, and proving it in a hands-on build lab.
+      </p>
+
+      <div class="loop-strip">
+        <div class="loop-step z">
+          <span class="l-tag">0 · Delete First</span>
+          <span>Try removing the component completely. If the system survives, don't build it.</span>
+        </div>
+        <div class="loop-step p">
+          <span class="l-tag">1 · Problem Essence</span>
+          <span>Strip implementation details to the root cause and what changes once solved.</span>
+        </div>
+        <div class="loop-step a">
+          <span class="l-tag">2 · Challenge Assumptions</span>
+          <span>Surface &amp; drop red-flag myths ("everyone uses X") vs real constraints.</span>
+        </div>
+        <div class="loop-step g">
+          <span class="l-tag">3 · Ground Truths</span>
+          <span>Irreducible physics, math, and invariants whose violation guarantees failure.</span>
+        </div>
+        <div class="loop-step r">
+          <span class="l-tag">4 · Reason Upward</span>
+          <span>Ground Truth → Minimal Solution → Justified Additions → Final Design.</span>
+        </div>
+        <div class="loop-step v">
+          <span class="l-tag">5 · Validate &amp; Build</span>
+          <span>Trace every choice to a ground truth, spot what breaks it, and pass the build lab.</span>
+        </div>
+      </div>
+
+      <div class="traps-strip">
+        <div class="trap-pill">
+          <strong>Trap 1 · The Complexity Trap</strong>
+          Remove one component; does the core still work? If yes, it wasn't essential. Repeat until removal breaks it.
+        </div>
+        <div class="trap-pill">
+          <strong>Trap 2 · The Analogy Trap</strong>
+          "Netflix / Uber does it this way." What problem were they actually solving? Are your constraints identical?
+        </div>
+        <div class="trap-pill">
+          <strong>Trap 3 · The Legacy Trap</strong>
+          Maintaining compatibility with past decisions whose original conditions no longer exist.
+        </div>
+      </div>
+
+      <div class="stats-row">
+        <div class="stat"><div class="stat-val">9</div><div class="stat-lbl">Problem Stages</div></div>
+        <div class="stat"><div class="stat-val">35</div><div class="stat-lbl">Component Designs</div></div>
+        <div class="stat"><div class="stat-val">35</div><div class="stat-lbl">Implementation Labs</div></div>
+        <div class="stat"><div class="stat-val" id="heroPct">0%</div><div class="stat-lbl">Built & Mastered</div></div>
+      </div>
+      <div class="hero-actions">
+        <button class="primary-btn" id="startStoryHero" type="button">▶ Start First-Principles Tour</button>
+        <button class="pill-btn" id="jumpMapBtn" type="button">↓ Dependency Chain</button>
+        <button class="pill-btn" id="jumpCapstoneBtn" type="button">↓ Capstones & Rubric</button>
+        <button class="pill-btn" id="resetProgressBtn" type="button">Reset Progress</button>
+      </div>
+    </section>
+
+    <!-- Story Walkthrough Bar -->
+    <div class="story-bar" id="storyBar">
+      <div class="story-info">
+        <div class="story-step-tag" id="storyStepTag">Stage 1 of 10</div>
+        <div class="story-caption" id="storyCaption">Every component solves a specific failure mode introduced by the previous stage.</div>
+      </div>
+      <div class="story-btns">
+        <button class="pill-btn" id="storyPrev" type="button">← Prev</button>
+        <button class="primary-btn" id="storyNext" type="button">Next →</button>
+        <button class="pill-btn" id="storyClose" type="button">✕ Exit</button>
+      </div>
+    </div>
+
+    <!-- Dependency Chain Map (replaces time-based schedule) -->
+    <section class="module-panel" id="dep-map">
+      <div class="module-header">
+        <div>
+          <div class="module-badge">Progression by Problem Dependency</div>
+          <h2>The 9-Stage Escalation Chain</h2>
+          <p class="module-sub">No calendar or hour targets. Move to the next stage whenever the current bottleneck clicks and its build labs pass.</p>
+        </div>
+        <span class="module-progress-chip">Self-paced · Build-first</span>
+      </div>
+      <div class="topics-wrap" style="padding-top:16px;">
+        <div class="chain-grid" id="chainGrid"></div>
+      </div>
+    </section>
+
+    <div class="empty-search" id="emptySearch">
+      No components matched your search. Clear the filter box to restore all 9 stages and 35 topics.
+    </div>
+
+    <!-- Module Panels -->
+    <div id="modulesContainer"></div>
+
+    <!-- Capstone & Rubric -->
+    <section class="module-panel" id="capstone">
+      <div class="module-header">
+        <div>
+          <div class="module-badge">Final Integration</div>
+          <h2>Capstone System Builds & 10-Point Design Rubric</h2>
+          <p class="module-sub">Combine every component you built into full end-to-end architectures and audit them against first-principles invariants.</p>
+        </div>
+        <span class="module-progress-chip" id="rubricScoreChip">Score: 0 / 10</span>
+      </div>
+      <div class="topics-wrap">
+        <h3 style="margin:14px 0 8px;">3 Integrated Capstone Challenges</h3>
+        <div class="capstone-grid">
+          <div class="cap-card">
+            <h4>1. Global Flash Sale Engine</h4>
+            <p>Sell 100,000 units to 10M concurrent shoppers with zero overselling, CDC-synced search, atomic rate limiting, and synchronous fraud scoring.</p>
+            <div class="cap-tags">Stages: 2 · 3 · 5 · 7 · 8 · 9</div>
+            <p style="margin-top:8px;font-size:12px;"><strong>Build & Verify:</strong> Prototype checkout concurrency with Redis Lua + load-test for zero negative stock.</p>
+          </div>
+          <div class="cap-card">
+            <h4>2. Real-Time Anomaly & Trends Pipeline</h4>
+            <p>Ingest 500k telemetry events/sec, deduplicate with Bloom filters, track top-K bursts with Count-Min Sketch, and serve live rankings.</p>
+            <div class="cap-tags">Stages: 4 · 5 · 6 · 7</div>
+            <p style="margin-top:8px;font-size:12px;"><strong>Build & Verify:</strong> Replay synthetic spike traffic through Kafka/local queue + sliding window CMS heap.</p>
+          </div>
+          <div class="cap-card">
+            <h4>3. Multi-Region Code Snippet Platform</h4>
+            <p>Support multi-file diffs, copy-on-write forks, unguessable secret links, async secret scanning, and read-your-writes consistency.</p>
+            <div class="cap-tags">Stages: 2 · 5 · 6 · 8 · 9</div>
+            <p style="margin-top:8px;font-size:12px;"><strong>Build & Verify:</strong> Separate metadata SQLite/Postgres table from content-addressed blob storage on disk.</p>
+          </div>
+        </div>
+
+        <h3 style="margin:18px 0 6px; display:flex; align-items:center;">
+          <span>10-Point Architectural Review Rubric</span>
+          <span class="rubric-score" id="rubricScoreInline">0 / 10</span>
+        </h3>
+        <p style="font-size:13px; color:var(--muted); margin:0 0 10px;">Audit any system design against these invariants:</p>
+        <ul class="rubric-list" id="rubricList"></ul>
+      </div>
+    </section>
+
+    <div class="footer-note">
+      Standalone interactive HTML explainer combining Archify's diagram-plus-steps layout with the 6-Phase First-Principles Method (danyuchn/first-principles-skill). Progress and rubric checks persist locally in your browser.
+    </div>
+  </main>
+</div>
+
+<script>
+// ============================================================
+// First-Principles Curriculum (Zero time/week pacing, 35 Build Labs)
+// ============================================================
+const MODULES = [
+  {
+    id: 'mod-1',
+    badge: 'Stage 1 · Foundations',
+    title: 'Introduction to System Design',
+    sub: 'Core question: Why does a single server break, how do we reason from hardware physics, and how do we prove a system is actually good?',
+    chainQ: 'Why does a single machine collapse, and how do we measure health?',
+    storyCaption: 'Stage 1: Every architecture starts by decomposing a single overloaded box into failure-isolated tiers guided by hardware physics and SLOs.',
+    diagram: {
+      title: 'Reference Multi-Tier Decomposition',
+      viewBox: '0 0 680 280',
+      nodes: [
+        { id: 'client', x: 20, y: 112, w: 92, h: 56, label: 'Client', sub: 'Web / Mobile', color: 'accent', desc: 'Issues HTTPS requests; uses browser cache (ETag/Cache-Control) to avoid unnecessary origin round trips.' },
+        { id: 'cdn', x: 148, y: 34, w: 100, h: 52, label: 'DNS + CDN', sub: 'Edge PoP', color: 'teal', desc: 'GeoDNS routes users to nearest edge PoP. Serves static assets and cached GET responses globally.' },
+        { id: 'lb', x: 148, y: 114, w: 100, h: 52, label: 'L4 / L7 LB', sub: 'TLS & Routing', color: 'accent', desc: 'Terminates TLS, performs health checks, and spreads traffic across stateless app servers.' },
+        { id: 'app', x: 288, y: 114, w: 110, h: 52, label: 'Stateless App', sub: 'API Fleet', color: 'accent', desc: 'Business logic tier. Horizontally scalable because session/state lives externally in Redis or DB.' },
+        { id: 'cache', x: 444, y: 34, w: 104, h: 52, label: 'Redis Cache', sub: 'RAM Fast Path', color: 'amber', desc: 'Serves hot reads (80/20 rule) from memory, shielding the relational database from read spikes.' },
+        { id: 'db', x: 444, y: 114, w: 104, h: 52, label: 'Primary DB', sub: 'WAL + ACID', color: 'teal', desc: 'Durable system of record for transactional entities, backed by read replicas for scale.' },
+        { id: 'queue', x: 444, y: 196, w: 104, h: 52, label: 'Queue / Kafka', sub: 'Async Events', color: 'violet', desc: 'Decouples slow or bursty background work (emails, analytics, transcoding) from the user path.' },
+        { id: 's3', x: 576, y: 114, w: 88, h: 52, label: 'Object Store', sub: 'S3 Blobs', color: 'teal', desc: '11-nines durable storage for images, videos, backups, and cold archives off the DB.' }
+      ],
+      edges: [
+        ['client', 'cdn'], ['client', 'lb'], ['lb', 'app'], ['app', 'cache'], ['app', 'db'], ['app', 'queue'], ['db', 's3'], ['cdn', 's3']
+      ],
+      steps: [
+        { title: 'Edge Ingress & DNS', text: 'Client resolves GeoDNS and fetches static media directly from the CDN edge.', highlight: ['client', 'cdn'] },
+        { title: 'Load Balancing', text: 'Dynamic API calls hit L4/L7 load balancers for TLS termination and health-aware routing.', highlight: ['client', 'lb', 'app'] },
+        { title: 'Hot Read Fast Path', text: 'Stateless app checks RAM cache first to shield disk-backed storage.', highlight: ['app', 'cache'] },
+        { title: 'Durable Write Path', text: 'Cache misses and mutations execute against the ACID primary DB and link blobs in S3.', highlight: ['app', 'db', 's3'] },
+        { title: 'Async Decoupling', text: 'Non-critical side effects publish to Queue/Kafka so user responses return fast.', highlight: ['app', 'queue'] }
+      ]
+    },
+    topics: [
+      {
+        id: '1.1',
+        title: 'What is system design?',
+        deleteFirst: "Try deleting multi-tier architecture: can one beefy vertical server (e.g., 64 vCPU, 256 GB RAM, NVMe) serve your traffic with acceptable downtime? If yes, <strong>delete distributed tiers</strong>\u2014a monolith on one box has zero network hops. Add tiers back only when single-node failure or I/O saturation breaks your SLA.",
+        assumptions: "<strong>Dropped:</strong> \"Microservices and Kubernetes are required for production\" (Analogy Trap). <strong>Kept:</strong> A single machine has a finite failure domain and fixed CPU/RAM/IOPS ceilings.",
+        groundTruths: "Hardware fails unpredictably (MTBF &gt; 0); network hops (~0.5 ms) cost 10,000\u00d7 more than RAM (~100 ns); stateless processes can be cloned linearly while stateful disks cannot.",
+        validate: "Every tier traces to a distinct bottleneck (edge latency \u2192 CDN; compute CPU \u2192 stateless fleet; hot reads \u2192 cache; durability \u2192 DB). <strong>What breaks it:</strong> Hidden in-memory session state on app servers breaks horizontal scaling.",
+        problem: 'A single VM running web server, business logic, and database hits CPU, RAM, disk I/O, and network walls—and creates a single point of failure (SPOF) where one crash takes down every user.',
+        solution: '<strong>Multi-tier decomposition:</strong> Separate responsibilities into independently scalable layers—GeoDNS/CDN edge, L4/L7 load balancers, stateless compute fleets, in-memory caches, async brokers, durable databases, and object storage. Distinguish <strong>HLD</strong> (topology, protocols, storage boundaries) from <strong>LLD</strong> (schemas, classes, concurrency).',
+        principle: '<strong>Isolate by bottleneck & statefulness:</strong> Keep compute stateless so you can clone it horizontally; push state into specialized stores with explicit durability and scaling semantics.',
+        labLang: 'Python / Node / Go',
+        lab: 'Build a minimal 3-tier demo locally: spin up 1 reverse proxy (simple round-robin HTTP forwarder) in front of 2 stateless worker processes sharing a single SQLite/JSON store.',
+        labChecks: [
+          'Verify requests alternate evenly across both worker instances via response headers.',
+          'Kill one worker mid-traffic and confirm the proxy stops routing to it after health checks fail.',
+          'Document 3 new distributed failure modes that did not exist in the single-process version.'
+        ],
+        watch: [
+          { title: 'System Design Primer: How to Start with Distributed Systems', channel: 'Gaurav Sen', note: 'Scaling, LBs, decoupling, observability', url: 'https://www.youtube.com/watch?v=SqcXvc3ZmRU' },
+          { title: 'System Design Concepts Course', channel: 'freeCodeCamp', note: 'Computer Arch & Production App Arch', url: 'https://www.youtube.com/watch?v=F2FmTdLtb_4' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub — donnemartin', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '1.2',
+        title: 'How to approach System Design?',
+        deleteFirst: "Try deleting formal capacity math: if you are building an internal tool for 50 users, skip back-of-the-envelope sizing and build the simplest CRUD app. Keep sizing only when traffic, storage, or tail latency can invalidate an architectural choice.",
+        assumptions: "<strong>Dropped:</strong> \"Average QPS is what we should provision for\" (peaks are 3\u201310\u00d7 average). <strong>Kept:</strong> Order-of-magnitude numbers determine whether a problem fits in RAM, one SSD, or requires distributed storage.",
+        groundTruths: "RAM access (~100 ns) vs NVMe (~100 \u00b5s) vs HDD seek (~10 ms) vs cross-DC RTT (~50\u2013150 ms); 1 day \u2248 86,400 s (\u2248 10<sup>5</sup> s); bandwidth = QPS \u00d7 payload size.",
+        validate: "Every component in the final diagram must trace to a calculated number (QPS, GB/day, or ms budget). <strong>What breaks it:</strong> Ignoring write amplification or 99th-percentile payload sizes underestimates disk and network saturation.",
+        problem: 'Jumping straight into drawing databases and caches before quantifying constraints creates over-engineered systems for tiny problems—or systems that collapse under real read/write skew.',
+        solution: '<strong>First-principles 4-step workflow:</strong> (1) Clarify functional scope, out-of-scope boundaries, and NFRs (availability, consistency, read/write ratio). (2) Run back-of-the-envelope capacity math (avg/peak QPS, bandwidth, RAM for 80/20 cache, persistent storage). (3) Sketch minimal end-to-end APIs + data model. (4) Deep dive on the true bottleneck and failure modes.',
+        principle: '<strong>Let physics pick the box:</strong> Every architectural component must be justified by a number (QPS, bytes, latency, or failure domain)—never by buzzwords.',
+        table: {
+          headers: ['Hardware / Network Operation', 'Typical Latency', 'Human Scale'],
+          rows: [
+            ['L1 / L2 CPU Cache Reference', '0.5–5 ns', '1–6 sec'],
+            ['Main Memory (RAM) Access', '50–100 ns', '~1.5 min'],
+            ['NVMe SSD Sequential Read (1 MB)', '50–100 µs', '~1–2 days'],
+            ['Rotational Disk Seek', '4–10 ms', '~4–8 months'],
+            ['Same-DC Round Trip (RTT)', '0.5 ms', '~10 days'],
+            ['Cross-Country RTT (NY ↔ SF)', '40–60 ms', '~3–4 years'],
+            ['Transatlantic RTT (US ↔ EU)', '100–150 ms', '~7–10 years']
+          ]
+        },
+        labLang: 'Python CLI Tool',
+        lab: 'Write a reusable <code>capacity_estimator.py</code> CLI that takes DAU, reads/user, writes/user, avg payload KB, peak multiplier, and retention years.',
+        labChecks: [
+          'Output avg QPS, peak QPS, read/write MB/s, 80/20 hot-cache RAM, and total persistent TB.',
+          'Run it on a photo-sharing app (50M DAU, 2 uploads @ 2 MB, 100 feed reads @ 1 KB) and print the bottleneck (write storage vs read QPS).',
+          'Add assertions verifying zero divide-by-zero and clear unit conversions (GiB vs GB).'
+        ],
+        watch: [
+          { title: 'System Design Interview: A Step-By-Step Guide', channel: 'ByteByteGo', note: 'Structured roadmap for architecture reviews', url: 'https://www.youtube.com/watch?v=i7twT3x5yv8' },
+          { title: 'How to Answer System Design Interview Questions', channel: 'Aced / Exponent', note: 'Live walkthrough of the framework', url: 'https://www.youtube.com/watch?v=L9TfZdODuFQ' },
+          { title: '5 Tips for System Design Interviews', channel: 'Gaurav Sen', note: 'Trade-offs and scope discipline', url: 'https://www.youtube.com/watch?v=CtmBGH8MkX4' }
+        ],
+        read: [{ title: 'System Design Primer — Step-by-Step Guide', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '1.3',
+        title: 'How to understand that you have built a good system?',
+        deleteFirst: "Try deleting SLIs, SLOs, and error budgets: if nobody cares whether the system is down for a day (e.g., a batch script you run manually), you don't need 99.99% engineering. Add reliability budgets only when downtime directly costs users or revenue.",
+        assumptions: "<strong>Dropped:</strong> \"100% uptime is the goal\" and \"Average latency reflects user experience\" (tails hide outages). <strong>Kept:</strong> Reliability has exponential cost per additional nine; error budgets govern release velocity.",
+        groundTruths: "Little's Law (<code>L = \u03bbW</code>); serial dependency availability multiplies (0.99<sup>5</sup> \u2248 0.951); tail latency amplifies across fan-out calls (1 \u2212 (1 \u2212 p)<sup>N</sup>).",
+        validate: "SLOs trace directly to user-perceptible failure (p99 latency, error rate) rather than raw CPU %. <strong>What breaks it:</strong> Optimizing mean latency while ignoring p99 fan-out stalls causes cascading timeouts.",
+        problem: 'Average latency and "it seems up" hide real user pain. In a fan-out of 100 RPCs where each has a 1% chance of stalling, <strong>63.4% of users (1 − 0.99<sup>100</sup>)</strong> experience a slow request.',
+        solution: '<strong>Quantitative reliability contracts:</strong> Track <strong>SLIs</strong> (p50/p95/p99 latency, 2xx ratio), enforce <strong>SLOs</strong> (e.g. 99.9% = 8.76 h/yr, 99.99% = 52.56 m/yr), gate releases with <strong>Error Budgets</strong> (<code>100% − SLO</code>), evaluate <strong>CAP/PACELC</strong> trade-offs explicitly, and wire the observability triad (Metrics, Structured Logs, W3C Distributed Traces).',
+        principle: '<strong>Optimize tail latency & blast radius, not averages:</strong> If you cannot measure error budget burn or trace a slow hop, you cannot operate the system.',
+        labLang: 'Python / Go Middleware',
+        lab: 'Implement an HTTP metrics & tracing middleware that records per-endpoint status counts, computes rolling p50/p95/p99 latency via a histogram/reservoir, and propagates a <code>trace_id</code> header across two services.',
+        labChecks: [
+          'Inject 1% artificial slow responses on service B and confirm mean looks fine while p99 spikes.',
+          'Compute live error budget remaining against a 99.9% SLO target.',
+          'Verify structured JSON logs emitted by service A and B share the exact same <code>trace_id</code>.'
+        ],
+        watch: [
+          { title: 'System Design Concepts Course', channel: 'freeCodeCamp', note: 'CAP, Throughput, Latency, SLOs/SLAs', url: 'https://www.youtube.com/watch?v=F2FmTdLtb_4' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'Availability nines & Tail Latency', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' },
+          { title: 'System Design Interview Cheat Sheet', channel: 'Big Tech Engineer', note: 'Core operational trade-offs', url: 'https://www.youtube.com/watch?v=yuf8AF9CrfU' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      }
+    ]
+  },
+  {
+    id: 'mod-2',
+    badge: 'Stage 2 · Storage & Consistency',
+    title: 'Databases — All Things Databases',
+    sub: 'Core question: How do databases survive crashes, isolate concurrent writers, scale reads, and distribute writes when one disk/node fills up?',
+    chainQ: 'How do we store data durably, safely, and beyond one disk?',
+    storyCaption: 'Stage 2: Sequential WAL makes single-node writes durable; MVCC prevents read/write blocking; replicas scale reads; sharding and NoSQL scale writes.',
+    diagram: {
+      title: 'Primary-Replica Replication & Sharding Topology',
+      viewBox: '0 0 680 260',
+      nodes: [
+        { id: 'router', x: 24, y: 102, w: 112, h: 56, label: 'Shard Router', sub: 'PgBouncer / Proxy', color: 'accent', desc: 'Multiplexes thousands of app connections and routes reads/writes by shard key or LSN freshness.' },
+        { id: 'primary1', x: 196, y: 36, w: 120, h: 58, label: 'Shard A Primary', sub: 'Leader · Writes', color: 'teal', desc: 'Appends mutations sequentially to Write-Ahead Log (WAL) before acknowledging commit.' },
+        { id: 'rep1', x: 378, y: 36, w: 120, h: 58, label: 'Replica A1', sub: 'Async / Semi-Sync', color: 'amber', desc: 'Streams WAL to serve read-heavy SELECT traffic. Watch replication lag for read-your-writes.' },
+        { id: 'primary2', x: 196, y: 162, w: 120, h: 58, label: 'Shard B Primary', sub: 'Leader · Writes', color: 'teal', desc: 'Independent failure and write domain. Uses composite keys or hash ring for even balance.' },
+        { id: 'rep2', x: 378, y: 162, w: 120, h: 58, label: 'Replica B1', sub: 'Read Scaling', color: 'amber', desc: 'Offloads analytics and read spikes. Can be promoted on leader failover.' },
+        { id: 'nosql', x: 540, y: 100, w: 116, h: 60, label: 'LSM / NoSQL', sub: 'Cassandra / DDB', color: 'violet', desc: 'Write-optimized MemTable + immutable SSTables for massive ingest or flexible documents.' }
+      ],
+      edges: [
+        ['router', 'primary1'], ['router', 'rep1'], ['router', 'primary2'], ['router', 'rep2'],
+        ['primary1', 'rep1'], ['primary2', 'rep2'], ['router', 'nosql']
+      ],
+      steps: [
+        { title: 'Connection Multiplexing', text: 'Proxy pools thousands of client connections into ~50–100 warm DB backends.', highlight: ['router'] },
+        { title: 'Leader Write + WAL', text: 'Mutations hit the shard primary, writing sequentially to WAL for ACID durability.', highlight: ['router', 'primary1', 'primary2'] },
+        { title: 'Read Replica Fan-Out', text: 'Replicas replay WAL to serve SELECTs; track LSN to guarantee read-your-writes.', highlight: ['primary1', 'rep1', 'primary2', 'rep2'] },
+        { title: 'Polyglot Offload', text: 'Ultra-high-write logs, sessions, or inverted search route to specialized NoSQL stores.', highlight: ['router', 'nosql'] }
+      ]
+    },
+    topics: [
+      {
+        id: '2.1',
+        title: 'Relational databases',
+        deleteFirst: "Try deleting relational schemas and secondary indexes: if your data is an opaque blob only fetched by primary key, a key-value store or S3 is simpler. Keep an RDBMS when multi-row invariants, ad-hoc queries, or ACID transactions are non-negotiable.",
+        assumptions: "<strong>Dropped:</strong> \"SQL databases don't scale\" (Legacy/Analogy Trap\u2014modern Postgres handles tens of thousands of TPS on one NVMe box). <strong>Kept:</strong> Random disk seeks destroy throughput without sorted index structures.",
+        groundTruths: "Disk I/O operates in fixed pages (4\u201316 KB); sequential WAL appends are orders of magnitude faster than random page writes; B+Trees bound lookup depth to O(log<sub>B</sub> N) (~3\u20134 hops for billions of rows).",
+        validate: "WAL traces to durability without random-write stalls; B+Trees trace to page-aligned range scans. <strong>What breaks it:</strong> Unbounded secondary indexes amplify every write and cause page splits/bloat.",
+        problem: 'Plain files on disk suffer from slow O(N) full scans, random-write amplification, corruption if power drops mid-update, and no ad-hoc query flexibility.',
+        solution: '<strong>Pages + WAL + B+ Trees:</strong> Fixed-size pages (8 KB Postgres, 16 KB InnoDB) live in a Buffer Pool. Mutations append sequentially to a <strong>Write-Ahead Log (WAL)</strong> with <code>fsync</code> before lazy checkpointing. <strong>B+ Trees</strong> stay 3–4 levels deep for O(log N) lookups; composite indexes obey the <em>Leftmost-Prefix Rule</em>, and covering indexes (<code>INCLUDE</code>) skip the heap. Sortable keys (BIGINT, UUIDv7/ULID) prevent UUIDv4 page splits.',
+        principle: '<strong>Sequential writes for durability; sorted trees for reads:</strong> Never index blindly—every index speeds SELECTs while multiplying write I/O and page splits.',
+        labLang: 'Python / Go + SQLite/Postgres',
+        lab: 'Build a tiny crash-safe WAL key-value store: append length-prefixed CRC32-checksummed records to <code>wal.log</code>, maintain an in-memory offset index, and replay on restart.',
+        labChecks: [
+          'Truncate the last 5 bytes of <code>wal.log</code> to simulate a mid-write crash; confirm recovery drops only the corrupt tail record.',
+          'Add a second part in Postgres/SQLite: benchmark a 1M-row table query with <code>EXPLAIN ANALYZE</code> comparing (created_at, tenant_id, status) vs (tenant_id, status, created_at) INCLUDE (amount).',
+          'Measure insert latency/page fragmentation with random UUIDv4 vs monotonic UUIDv7 keys.'
+        ],
+        watch: [
+          { title: 'Database Internals For System Design', channel: 'System Design Lab', note: 'Storage pages, WAL, B-trees & indexes', url: 'https://www.youtube.com/watch?v=uy2yom0AlhA' },
+          { title: 'DB Indexing in System Design Interviews', channel: 'Hello Interview', note: 'Composite, covering, geospatial & inverted', url: 'https://www.youtube.com/watch?v=BHCSL_ZifI0' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '2.2',
+        title: 'Database Isolation Levels',
+        deleteFirst: "Try deleting strict isolation (Serializable): if concurrent writes never contend on the same invariant (e.g., append-only click logs), Read Committed is sufficient and far faster. Escalate isolation only when write skew or lost updates violate business correctness.",
+        assumptions: "<strong>Dropped:</strong> \"The database default isolation level prevents double-spending and race conditions.\" <strong>Kept:</strong> Concurrency anomalies arise whenever two transactions read overlapping state and commit independently.",
+        groundTruths: "Without coordination, interleaved reads and writes can observe non-serializable histories; MVCC snapshots prevent readers from blocking writers but cannot stop disjoint-row write skew without predicate locking (SSI) or row locks.",
+        validate: "Every chosen isolation level traces to a specific anomaly (lost update \u2192 <code>SELECT FOR UPDATE</code>; write skew \u2192 SSI or unique constraint). <strong>What breaks it:</strong> Long-running transactions under MVCC pin old row versions and bloat tables.",
+        problem: 'Pessimistic table locks make readers block writers and kill concurrency—yet removing locks causes dirty reads, lost updates, phantom rows, and subtle <strong>write skew</strong> invariant violations.',
+        solution: '<strong>MVCC + tiered isolation:</strong> Store row versions tagged with <code>xmin/xmax</code> so readers never block writers. Pick the isolation level matching your invariant. Know engine realities: PostgreSQL implements Repeatable Read as <em>Snapshot Isolation</em> (prevents phantoms, allows write skew) and Serializable via <em>SSI</em> (lightweight SIREAD locks detecting rw-antidependency cycles).',
+        principle: '<strong>Isolation labels lie across engines—test your invariant:</strong> Lock explicitly or use Serializable + retry whenever two transactions read overlapping conditions and write disjoint rows.',
+        table: {
+          headers: ['Isolation Level', 'Dirty Read', 'Non-Repeatable', 'Phantom', 'Write Skew', 'Mechanism'],
+          rows: [
+            ['Read Uncommitted', '<span class="tag-bad">Permitted</span>', '<span class="tag-bad">Permitted</span>', '<span class="tag-bad">Permitted</span>', '<span class="tag-bad">Permitted</span>', 'Direct dirty read (Postgres maps to RC)'],
+            ['Read Committed', '<span class="tag-ok">Prevented</span>', '<span class="tag-bad">Permitted</span>', '<span class="tag-bad">Permitted</span>', '<span class="tag-bad">Permitted</span>', 'New MVCC snapshot per statement'],
+            ['Repeatable Read', '<span class="tag-ok">Prevented</span>', '<span class="tag-ok">Prevented</span>', '<span class="tag-ok">Prevented (PG)</span>', '<span class="tag-bad">Permitted</span>', 'Single MVCC snapshot at txn start'],
+            ['Serializable', '<span class="tag-ok">Prevented</span>', '<span class="tag-ok">Prevented</span>', '<span class="tag-ok">Prevented</span>', '<span class="tag-ok">Prevented</span>', 'Strict 2PL or SSI (SIREAD locks)']
+          ]
+        },
+        labLang: 'SQL + Python/Go (2 concurrent threads)',
+        lab: 'Reproduce the <strong>on-call doctors write-skew bug</strong> against a real Postgres (or simulated MVCC engine): invariant requires ≥1 doctor on call while two threads concurrently clock out.',
+        labChecks: [
+          'Demonstrate both threads succeeding under <code>REPEATABLE READ</code>, leaving 0 doctors on call.',
+          'Fix it three separate ways: (a) <code>SELECT ... FOR UPDATE</code>, (b) a materialized lock row, and (c) <code>SERIALIZABLE</code> with automatic retry on SQLSTATE <code>40001</code>.',
+          'Confirm zero invariant violations across 200 concurrent race iterations.'
+        ],
+        watch: [
+          { title: 'Database Internals For System Design', channel: 'System Design Lab', note: 'MVCC, Repeatable Read, Write Skew & SSI', url: 'https://www.youtube.com/watch?v=uy2yom0AlhA' },
+          { title: 'Database Crash Course in 8 Hours', channel: 'Mohit Chhabra', note: 'ANSI Isolation Levels breakdown', url: 'https://www.youtube.com/watch?v=zk_zggxQsxQ' }
+        ],
+        read: [
+          { title: 'PostgreSQL 12.3 Isolation Analysis', note: 'Jepsen.io', url: 'https://jepsen.io/analyses/postgresql-12.3' },
+          { title: 'Amazon RDS for PostgreSQL 17.4 Analysis', note: 'Jepsen.io', url: 'https://jepsen.io/analyses/amazon-rds-for-postgresql-17.4' },
+          { title: 'Database Isolation Anomalies, Explained', note: 'Cloud Girl (Substack)', url: 'https://priyankavergadia.substack.com/p/database-isolation-anomalies-explained' }
+        ]
+      },
+      {
+        id: '2.3',
+        title: 'Scaling Databases',
+        deleteFirst: "Try deleting read replicas and connection poolers: first fix missing indexes, N+1 queries, and upgrade the single node vertically. Add replicas only when read CPU/IOPS genuinely saturates a well-indexed primary.",
+        assumptions: "<strong>Dropped:</strong> \"Adding read replicas scales writes too\" (every replica still replays 100% of writes). <strong>Kept:</strong> Asynchronous WAL shipping introduces non-zero replication lag.",
+        groundTruths: "A single primary serializes all writes; async replication trades read freshness for write latency; OS processes/threads per connection exhaust RAM far before CPU saturates.",
+        validate: "Connection pooling traces to process overhead; read-your-writes routing traces to async lag. <strong>What breaks it:</strong> Replication lag spikes during bulk migrations cause stale reads and broken user flows.",
+        problem: 'Scaling up one DB instance hits non-linear hardware cost limits, exhausts RAM via process-per-connection overhead, and saturates read IOPS while still leaving a single failure point.',
+        solution: '<strong>Read-write splitting + pooling:</strong> Route writes to Primary and stream WAL to Read Replicas (<em>async</em> for speed, <em>sync</em> for RPO=0, <em>semi-sync</em> for balance). Fix stale reads (read-your-writes) with sticky primary pinning or monotonic LSN routing. Multiplex thousands of app connections through PgBouncer / RDS Proxy.',
+        principle: '<strong>Replication scales reads, not writes:</strong> Every replica adds replication lag—design client routing assuming replicas are behind until proven caught up via LSN.',
+        labLang: 'Python / Go Proxy Simulator',
+        lab: 'Build a read-write DB router middleware sitting over 1 primary + 2 lagging replicas (inject configurable lag on replica reads).',
+        labChecks: [
+          'Reproduce the "disappearing comment" bug immediately after a write.',
+          'Implement (a) time-window pinning to primary after write and (b) LSN-watermark routing so only replicas with <code>replica_lsn &gt;= write_lsn</code> serve the user.',
+          'Add a semaphore-bounded connection pool and prove 500 concurrent requests share ≤20 DB connections cleanly.'
+        ],
+        watch: [
+          { title: 'Database Internals For System Design', channel: 'System Design Lab', note: 'Read scaling, WAL replication, async vs sync', url: 'https://www.youtube.com/watch?v=uy2yom0AlhA' },
+          { title: 'Database Crash Course in 8 Hours', channel: 'Mohit Chhabra', note: 'Scaling SQL & Read Replicas', url: 'https://www.youtube.com/watch?v=zk_zggxQsxQ' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '2.4',
+        title: 'Sharding and Partitioning',
+        deleteFirst: "Try deleting sharding entirely: can vertical scaling, read replicas, archival, and single-node table partitioning carry you for the next 2\u20133 years? If yes, <strong>delete sharding</strong>\u2014it destroys cross-shard joins and ACID transactions. Add it only when write throughput or dataset size exceeds one machine.",
+        assumptions: "<strong>Dropped:</strong> \"Hash by <code>user_id</code> always prevents hot shards\" (celebrity accounts still melt one shard). <strong>Kept:</strong> Every shard key optimizes one access pattern at the expense of scatter-gather on all others.",
+        groundTruths: "A single node has hard caps on write IOPS, RAM working set, and NVMe capacity; cross-shard coordination requires 2PC/sagas with network RTT overhead.",
+        validate: "Shard key selection traces directly to the dominant high-QPS query predicate and cardinality distribution. <strong>What breaks it:</strong> Monotonic range keys (timestamps) concentrate 100% of writes onto the newest shard.",
+        problem: 'Read replicas eventually stop helping because <strong>every write still hits one Primary</strong>. Single-node tables hit vacuum bloat, disk limits, and write-lock contention.',
+        solution: '<strong>Partitioning vs Sharding:</strong> Use single-node declarative partitioning for pruning/archival first; shard across independent nodes when write/disk scale demands it. Pick shard keys carefully (high cardinality, co-located queries). Mitigate celebrity hot shards with <strong>key salting</strong> (<code>key_{0..9}</code>). Replace blocking 2PC across shards with Sagas.',
+        principle: '<strong>Shard only after exhausting indexing, caching, and partitioning:</strong> A bad shard key trades a scaling problem for scatter-gather tail latency and cross-shard distributed transactions.',
+        labLang: 'Python / Go Shard Engine',
+        lab: 'Implement a multi-shard router managing 4 logical shards backed by 4 separate SQLite DBs/files. Support range routing, hash routing, and hot-key salting.',
+        labChecks: [
+          'Simulate a celebrity key generating 80% of traffic and verify shard skew without salting.',
+          'Enable key salting across N=4 buckets for that key; verify write distribution evens out and scatter-gather read merges accurately.',
+          'Compare key movement when scaling from 4 → 5 shards using <code>hash(key) % N</code> vs a logical-to-physical directory map.'
+        ],
+        watch: [
+          { title: 'Database Sharding: Shard Key, Consistent Hashing, Hot Shards', channel: 'Apex_Imperium', note: 'Instagram 64-bit IDs & Vitess case studies', url: 'https://www.youtube.com/watch?v=KV6PHbcrLUA' },
+          { title: 'Database Internals For System Design', channel: 'System Design Lab', note: 'Partitioning & Sharding trade-offs', url: 'https://www.youtube.com/watch?v=uy2yom0AlhA' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '2.5',
+        title: 'Non-relational Databases',
+        deleteFirst: "Try deleting NoSQL from the stack: can PostgreSQL (with JSONB, GIN indexes, and partitioning) satisfy your workload cleanly? Delete extra databases to avoid operational sprawl; add NoSQL only when write-heavy LSM throughput, flexible wide-column partitions, or multi-hop graph traversals break relational physics.",
+        assumptions: "<strong>Dropped:</strong> \"NoSQL is automatically faster and schema-free\" (schema still exists\u2014it just moves into application code). <strong>Kept:</strong> Different storage engines (LSM-Tree vs B+Tree) optimize fundamentally different read/write ratios.",
+        groundTruths: "LSM-Trees convert random writes into sequential append + sorted SSTable flushes (fast writes, read/space amplification during compaction); CAP forces a choice between consistency and availability during a network partition.",
+        validate: "Every NoSQL choice traces to an engine-level advantage (e.g., Cassandra LSM for massive write ingestion). <strong>What breaks it:</strong> Running ad-hoc joins or unbounded scans on a key-value/wide-column store causes full-cluster timeouts.",
+        problem: 'B-Tree relational engines incur random disk I/O and write amplification under extreme write bursts, struggle with multi-hop graph traversals, and lack native full-text inverted indexes or schemaless documents.',
+        solution: '<strong>Specialized storage engines:</strong> Key-Value (Redis, DynamoDB), Document (MongoDB), <strong>LSM-Tree Wide-Column</strong> (Cassandra, ScyllaDB: MemTable → Commit Log → immutable SSTables + Compaction), Graph (Neo4j index-free adjacency), and Search Inverted Indexes (Elasticsearch). Tune quorums with <strong>W + R &gt; N</strong> for strong overlap.',
+        principle: '<strong>Data structures dictate workload fit:</strong> LSM-trees turn random writes into sequential flushes; inverted indexes turn scans into posting-list intersections.',
+        labLang: 'Python / Go LSM Prototype',
+        lab: 'Build a working mini <strong>LSM-Tree storage engine</strong>: sorted in-memory MemTable, flush to immutable JSON/binary SSTable segments on threshold, tombstones for deletes, and a compaction merger.',
+        labChecks: [
+          'Write 50k updates/overwrites across 5k keys and confirm MemTable flushes create multiple SSTables.',
+          'Implement reads checking MemTable → newest SSTable → oldest SSTable, respecting tombstone deletes.',
+          'Run background compaction to merge SSTables, drop superseded keys/tombstones, and verify disk size shrinks.'
+        ],
+        watch: [
+          { title: 'Database Crash Course in 8 Hours', channel: 'Mohit Chhabra', note: 'NoSQL families, LSM-Trees & OLTP vs OLAP', url: 'https://www.youtube.com/watch?v=zk_zggxQsxQ' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '2.6',
+        title: 'Picking the right database',
+        deleteFirst: "Try deleting polyglot persistence (multiple database technologies): every extra datastore adds a new failure mode, backup pipeline, and dual-write consistency bug. Start with one primary store and add a second engine only when a measured query pattern is physically incompatible.",
+        assumptions: "<strong>Dropped:</strong> \"Pick the trendiest database per microservice\" (Complexity + Analogy Trap). <strong>Kept:</strong> Access patterns, consistency requirements, and write/read ratios dictate the storage engine.",
+        groundTruths: "No single storage engine simultaneously maximizes random write throughput, complex relational joins, full-text inverted search, and sub-millisecond in-memory counters; dual-writing two stores without CDC/Outbox guarantees drift.",
+        validate: "Each datastore in the architecture has a single source-of-truth boundary synced via Outbox/CDC. <strong>What breaks it:</strong> Application-level dual writes without idempotent replay leave search/cache permanently out of sync after partial crashes.",
+        problem: 'Teams either force one RDBMS to handle inverted search, time-series telemetry, and sub-ms sessions—or prematurely deploy 5 exotic databases and drown in operational drift.',
+        solution: '<strong>Polyglot persistence driven by access patterns:</strong> Start with managed PostgreSQL until explicit read/write/latency/schema bottlenecks force specialization. Consider NewSQL (CockroachDB, Spanner) when you need horizontal writes <em>plus</em> multi-region ACID.',
+        principle: '<strong>Optimize for the query you run most, not the hype cycle:</strong> Every extra datastore adds a sync pipeline, backup path, and failure mode.',
+        table: {
+          headers: ['Workload / Access Pattern', 'Category', 'Example Engines', 'Key Trade-off'],
+          rows: [
+            ['Complex relational / strong ACID', 'RDBMS', 'PostgreSQL, MySQL', 'Manual horizontal write sharding; rigid schema'],
+            ['Horizontal ACID / multi-region', 'NewSQL', 'CockroachDB, Spanner', 'Cross-region consensus write latency & cost'],
+            ['High write throughput / time-series', 'Wide-Column (LSM)', 'Cassandra, ScyllaDB', 'No joins; query strictly bound to PK'],
+            ['Semi-structured / rapid schema change', 'Document', 'MongoDB, DocumentDB', 'Unconstrained bloat risk; costly multi-doc txns'],
+            ['Sub-ms key lookups / caching', 'In-Memory KV', 'Redis, KeyDB', 'High RAM cost per GB'],
+            ['Full-text / faceted filtering', 'Inverted Index', 'Elasticsearch, OpenSearch', 'High memory/CPU; eventual consistency'],
+            ['Deep relationship traversal', 'Graph', 'Neo4j, Neptune', 'Hard to shard; supernode slowdowns']
+          ]
+        },
+        labLang: 'Architecture Spec + Schema Code',
+        lab: 'Design and codify the <strong>polyglot schemas</strong> for a ride-sharing app (trip ledger in SQL, live GPS geohash in KV/Redis, user docs, OLAP analytics table) and write a single scoring script that selects a DB from workload inputs.',
+        labChecks: [
+          'Define exact primary key / partition key / sort key for every store.',
+          'Justify the consistency model (strong vs eventual) for each entity.',
+          'Document the dual-write sync mechanism between transactional ledger and analytics.'
+        ],
+        watch: [
+          { title: 'Database Crash Course in 8 Hours', channel: 'Mohit Chhabra', note: 'Polyglot Persistence & DB Cheat Sheet', url: 'https://www.youtube.com/watch?v=zk_zggxQsxQ' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      }
+    ]
+  },
+  {
+    id: 'mod-3',
+    badge: 'Stage 3 · Latency & Read Scaling',
+    title: 'Caching — All Things Caching',
+    sub: 'Core question: Why are disk-backed databases too slow for repeated hot reads, and how do we keep caches fast without serving permanently stale data?',
+    chainQ: 'How do we cut read latency by 20× without corrupting freshness?',
+    storyCaption: 'Stage 3: Place caches across client, edge, L1, and L2 tiers—and guard the DB against stampedes, penetration, and invalidation races.',
+    diagram: {
+      title: '7-Layer End-to-End Caching Hierarchy',
+      viewBox: '0 0 680 220',
+      nodes: [
+        { id: 'c1', x: 14, y: 78, w: 78, h: 64, label: 'Browser', sub: 'ETag / 304', color: 'accent', desc: 'Cache-Control & ETag headers keep static assets at 0 ms network latency.' },
+        { id: 'c2', x: 108, y: 78, w: 74, h: 64, label: 'DNS', sub: 'TTL Map', color: 'accent', desc: 'OS and recursive resolver cache IP lookups per record TTL.' },
+        { id: 'c3', x: 198, y: 78, w: 78, h: 64, label: 'CDN Edge', sub: 'Pull / Push', color: 'teal', desc: 'Edge PoPs terminate TLS and cache media & dynamic responses near users.' },
+        { id: 'c4', x: 292, y: 78, w: 84, h: 64, label: 'API GW', sub: 'Nginx/Envoy', color: 'teal', desc: 'Caches idempotent GET responses before requests hit app fleets.' },
+        { id: 'c5', x: 392, y: 78, w: 80, h: 64, label: 'L1 Local', sub: 'Caffeine', color: 'amber', desc: 'In-process RAM (~µs). Kills network RTT for hyper-hot keys.' },
+        { id: 'c6', x: 488, y: 78, w: 82, h: 64, label: 'L2 Redis', sub: 'Cluster', color: 'amber', desc: 'Shared distributed cache (0.5–1.5 ms) across 16,384 CRC16 hash slots.' },
+        { id: 'c7', x: 586, y: 78, w: 80, h: 64, label: 'DB Pool', sub: 'OS Page', color: 'violet', desc: 'Database Buffer Pool + OS page cache hold hot B-Tree index pages in RAM.' }
+      ],
+      edges: [['c1', 'c2'], ['c2', 'c3'], ['c3', 'c4'], ['c4', 'c5'], ['c5', 'c6'], ['c6', 'c7']],
+      steps: [
+        { title: 'Client & DNS Layer', text: 'Avoids opening connections entirely using immutable Cache-Control and DNS TTLs.', highlight: ['c1', 'c2'] },
+        { title: 'Edge & Gateway Layer', text: 'CDN and reverse proxies absorb global spikes before compute servers see traffic.', highlight: ['c3', 'c4'] },
+        { title: 'App L1 + Shared L2', text: 'L1 local absorbs hot keys; L2 Redis prevents cross-instance drift.', highlight: ['c5', 'c6'] },
+        { title: 'Storage Memory Layer', text: 'DB Buffer Pool and OS page cache accelerate disk reads on L2 misses.', highlight: ['c7'] }
+      ]
+    },
+    topics: [
+      {
+        id: '3.1',
+        title: 'Understanding Caching',
+        deleteFirst: "Try deleting the cache: if your database already answers p99 reads in &lt;10 ms at peak QPS, a cache only adds staleness bugs, invalidation complexity, and another fleet to operate. Add caching only when hot reads saturate DB CPU/IOPS or latency budgets.",
+        assumptions: "<strong>Dropped:</strong> \"Caching makes every read faster\" (cold or unskewed Zipf-flat traffic suffers extra network hops on misses). <strong>Kept:</strong> Real workloads follow heavy skew (Zipf/80-20), making small RAM footprints disproportionately effective.",
+        groundTruths: "RAM (~100 ns) is ~1,000\u00d7 faster than NVMe SSD (~100 \u00b5s); RAM is finite and volatile, so every cache requires an eviction policy (LRU/LFU/TinyLFU) and an explicit staleness bound (TTL).",
+        validate: "Cache sizing traces to the working-set memory of the top 20% hot keys. <strong>What breaks it:</strong> Cache penetration (queries for non-existent keys) or low hit rates turn the cache into pure latency overhead.",
+        problem: 'Under Zipfian traffic (80% of reads hitting 20% of keys), hitting the database repeatedly burns IOPS and stalls p99. Worse, naive caches collapse during <strong>stampedes</strong> (hot key expires), <strong>penetration</strong> (fake IDs miss DB every time), and <strong>avalanches</strong> (mass simultaneous expiry).',
+        solution: '<strong>Bounded memory + smart eviction + miss defenses:</strong> Effective latency = <code>HitRatio × L<sub>cache</sub> + (1 − HitRatio) × L<sub>db</sub></code>. Use LRU, LFU, or <strong>W-TinyLFU</strong>. Defend misses with <em>singleflight</em> request coalescing (stampede), short-TTL negative caching or Bloom filters (penetration), and TTL random jitter (avalanche).',
+        principle: '<strong>A cache is a performance optimization, never a correctness crutch:</strong> Always design for the cold-cache or mass-eviction case without knocking over the database.',
+        labLang: 'Python / Go / Java',
+        lab: 'Implement an <strong>O(1) thread-safe LRU Cache</strong> from scratch (hash map + doubly linked list) with TTL expiration, random TTL jitter, and a <code>singleflight</code> lock wrapper so concurrent misses trigger only 1 DB fetch.',
+        labChecks: [
+          'Verify <code>get</code> and <code>put</code> run in O(1) with strict eviction of the least recently used entry at capacity.',
+          'Fire 100 concurrent threads requesting the same expired key; assert the mock DB loader is invoked <strong>exactly 1 time</strong>.',
+          'Add negative caching for non-existent keys and assert repeated misses hit RAM instead of DB.'
+        ],
+        watch: [
+          { title: 'Caching Pitfalls Every Developer Should Know', channel: 'ByteByteGo', note: 'Stampede, penetration, avalanche & mitigations', url: 'https://www.youtube.com/watch?v=wh98s0XhMmQ' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'Locality, eviction & stampede math', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [{ title: 'Cache Consistency: Strategies to Keep Data Fresh', note: 'Redis Blog', url: 'https://redis.io/blog/cache-consistency-strategies/' }]
+      },
+      {
+        id: '3.2',
+        title: 'Populating and Scaling Caches',
+        deleteFirst: "Try deleting complex write-behind or distributed lock invalidation: start with simple Cache-Aside + short TTL. Add singleflight coalescing, jittered TTLs, or write-through only when thundering herds or strict freshness bugs actually manifest.",
+        assumptions: "<strong>Dropped:</strong> \"Delete the cache key right after updating the DB guarantees consistency\" (concurrent reader can repopulate stale value between DB write and cache delete). <strong>Kept:</strong> Two-store updates without atomic coordination always have a race window.",
+        groundTruths: "Concurrent misses on an expired hot key multiply DB load by N simultaneous callers (thundering herd); synchronized TTLs create periodic traffic cliffs.",
+        validate: "Singleflight/request coalescing traces to eliminating redundant DB hits; TTL jitter traces to smoothing expiry cliffs. <strong>What breaks it:</strong> A full cache cluster restart (cold start) sends 100% of read QPS straight to the DB and triggers a meltdown.",
+        problem: 'Dual-writing to DB and cache in the wrong order creates <strong>permanent stale reads</strong>: deleting a cache key before updating the DB lets a racing reader re-populate the old value indefinitely. One Redis node also caps out on RAM and hot-key network I/O.',
+        solution: '<strong>Update-Then-Delete + pattern selection:</strong> Update DB first, then delete cache key (or drive invalidation from DB WAL/CDC via Debezium + Kafka). Scale horizontally across Redis Cluster&apos;s 16,384 CRC16 hash slots.',
+        principle: '<strong>Pick the caching pattern by write volume and staleness tolerance:</strong> Cache-Aside for general reads, Write-Through for read-your-writes, Write-Behind only when temporary loss is acceptable.',
+        table: {
+          headers: ['Pattern', 'Write Path', 'Read Path', 'Consistency', 'Best Fit', 'Main Risk'],
+          rows: [
+            ['Cache-Aside', 'Write DB, delete key', 'Miss → DB → fill', 'Eventual', 'Read-heavy web apps', 'Race / first-miss latency'],
+            ['Read-Through', 'Write DB', 'Cache loads DB', 'Eventual', 'Thin app code', 'Cache coupled to schema'],
+            ['Write-Through', 'Cache → sync DB', 'Read cache', 'Strong', 'Balances / orders', '2× sync write latency'],
+            ['Write-Behind', 'Cache → async DB', 'Read cache', 'Eventual', 'Counters / telemetry', 'Data loss on crash'],
+            ['Refresh-Ahead', 'Standard DB write', 'Auto-reload pre-TTL', 'Eventual', 'Predictable hot keys', 'Wasted reloads']
+          ]
+        },
+        labLang: 'Python / Go + Mock DB & Cache',
+        lab: 'Build a concurrency test harness simulating <strong>Cache-Aside, Write-Through, and Write-Behind</strong> under simultaneous writers and readers.',
+        labChecks: [
+          'Reproduce the Delete-Then-Update race condition deterministically using barriers/events.',
+          'Switch to Update-Then-Delete + versioned compare-and-set (or CDC event replay) and assert stale values never persist.',
+          'Implement a 16,384-slot CRC16 shard mapper distributing keys across 3 cache nodes and print key balance.'
+        ],
+        watch: [
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'Cache-Aside vs Write-Through vs Write-Back', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [{ title: 'Cache Consistency: Strategies to Keep Data Fresh', note: 'Redis Blog', url: 'https://redis.io/blog/cache-consistency-strategies/' }]
+      },
+      {
+        id: '3.3',
+        title: 'Caching at different levels of architecture',
+        deleteFirst: "Try deleting multi-layer caching (L1 in-process + L2 Redis + CDN): each extra layer multiplies invalidation lag and debugging difficulty. Add an L1 in-process cache only when Redis network RTT or hot-key bandwidth becomes the bottleneck.",
+        assumptions: "<strong>Dropped:</strong> \"CDN only caches static images/JS\" (edge caches can absorb massive read-heavy API GETs via <code>s-maxage</code> and <code>stale-while-revalidate</code>). <strong>Kept:</strong> Closer caches have lower latency but harder global invalidation.",
+        groundTruths: "Speed of light limits cross-continent RTT (~100\u2013150 ms); pushing immutable or versioned assets to edge PoPs eliminates origin RTT entirely.",
+        validate: "Each layer (browser \u2192 CDN \u2192 L1 local \u2192 L2 Redis) traces to a specific latency or hot-key bandwidth ceiling. <strong>What breaks it:</strong> Caching personalized or auth-gated responses at a shared CDN leaks private user data.",
+        problem: 'A single centralized Redis cluster still pays network RTT on every request and pushes global users across continents for static or semi-static payloads.',
+        solution: '<strong>Layered caching stack:</strong> Browser (<code>Cache-Control: immutable</code>, <code>ETag</code>/304) → DNS TTL → Pull/Push CDN Edge → API Gateway/Reverse Proxy → In-Process L1 (Caffeine/Go map) → Shared L2 (Redis) → DB Buffer Pool & OS Page Cache.',
+        principle: '<strong>Cache as close to the consumer as your invalidation budget allows:</strong> Pushing TTLs outward cuts latency and bandwidth linearly, at the cost of harder coordinated purges.',
+        labLang: 'HTTP Server (FastAPI / Express / Go)',
+        lab: 'Implement an HTTP origin server supporting <code>ETag</code> / <code>If-None-Match</code> (304 Not Modified), <code>Cache-Control</code> headers, an in-process L1 map, and a simulated L2 Redis layer with an explicit purge endpoint.',
+        labChecks: [
+          'Confirm a second GET with matching <code>If-None-Match</code> returns HTTP 304 with 0-byte body.',
+          'Add an <code>X-Cache-Layer</code> response header showing HIT-L1, HIT-L2, or MISS-ORIGIN.',
+          'Trigger <code>POST /purge/:id</code> and verify both L1 and L2 invalidate cleanly.'
+        ],
+        watch: [
+          { title: 'System Design Concepts Course', channel: 'freeCodeCamp', note: 'Caching and CDNs', url: 'https://www.youtube.com/watch?v=F2FmTdLtb_4' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'CDN Pull vs Push mechanics', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      }
+    ]
+  },
+  {
+    id: 'mod-4',
+    badge: 'Stage 4 · Decoupling & Streams',
+    title: 'Asynchronous Systems — Asynchronous Processing',
+    sub: 'Core question: How do we keep user APIs fast and reliable when downstream work is slow, bursty, or temporarily offline?',
+    chainQ: 'How do we absorb traffic spikes without dropping or duplicating work?',
+    storyCaption: 'Stage 4: Commit domain state and event intent atomically, buffer bursts in durable logs, and let idempotent consumers scale independently.',
+    diagram: {
+      title: 'Transactional Outbox → Kafka Commit Log → Consumers',
+      viewBox: '0 0 680 230',
+      nodes: [
+        { id: 'svc', x: 18, y: 84, w: 96, h: 58, label: 'Order Svc', sub: 'API Request', color: 'accent', desc: 'Commits domain row + outbox event inside one atomic local PostgreSQL transaction.' },
+        { id: 'pg', x: 146, y: 84, w: 100, h: 58, label: 'PG + Outbox', sub: '1 Atomic Txn', color: 'teal', desc: 'Avoids dual-write bugs. Guarantees no order commits without its event record.' },
+        { id: 'cdc', x: 278, y: 84, w: 96, h: 58, label: 'Debezium', sub: 'WAL / CDC', color: 'amber', desc: 'Streams committed outbox rows into Kafka with at-least-once delivery.' },
+        { id: 'kafka', x: 406, y: 42, w: 112, h: 142, label: 'Kafka Topic', sub: 'P0 · P1 · P2', color: 'violet', desc: 'Immutable append-only partitions ordered by key (e.g., user_id). RF=3, acks=all.' },
+        { id: 'cg1', x: 552, y: 34, w: 112, h: 46, label: 'Billing Group', sub: 'Idempotent', color: 'teal', desc: 'Processes payments effectively once using idempotency keys.' },
+        { id: 'cg2', x: 552, y: 92, w: 112, h: 46, label: 'WS Pub/Sub', sub: 'Push Gateway', color: 'accent', desc: 'Fans out live order status updates to connected WebSocket clients.' },
+        { id: 'dlq', x: 552, y: 150, w: 112, h: 46, label: 'DLQ', sub: 'Poison Pills', color: 'rose', desc: 'Quarantines repeatedly failing messages after max retries for inspection.' }
+      ],
+      edges: [['svc', 'pg'], ['pg', 'cdc'], ['cdc', 'kafka'], ['kafka', 'cg1'], ['kafka', 'cg2'], ['kafka', 'dlq']],
+      steps: [
+        { title: 'Atomic Local Commit', text: 'Write domain state and outbox row in the same DB transaction—no 2PC needed.', highlight: ['svc', 'pg'] },
+        { title: 'CDC Relay to Log', text: 'Debezium tails the WAL and publishes partitioned events into Kafka.', highlight: ['pg', 'cdc', 'kafka'] },
+        { title: 'Parallel Consumer Groups', text: 'Independent groups read at their own offsets with zero interference.', highlight: ['kafka', 'cg1', 'cg2'] },
+        { title: 'Poison-Pill Isolation', text: 'After backoff retries exhaust, broken events land in the DLQ.', highlight: ['kafka', 'dlq'] }
+      ]
+    },
+    topics: [
+      {
+        id: '4.1',
+        title: 'Message Queues',
+        deleteFirst: "Try deleting the message queue: if the downstream task finishes in &lt;20 ms and the caller needs the result immediately, a synchronous RPC/HTTP call is simpler and easier to trace. Add a queue only to absorb burst spikes or decouple slow/flaky side effects.",
+        assumptions: "<strong>Dropped:</strong> \"Exactly-once delivery is solved by picking the right queue\" (network acks can always drop after processing). <strong>Kept:</strong> At-least-once delivery + idempotent consumers is the practical invariant.",
+        groundTruths: "Producers and consumers operate at mismatched speeds; network packets can be duplicated or lost; without backpressure or dead-letter queues (DLQ), poison pills block all subsequent work.",
+        validate: "Visibility timeouts trace to crash recovery; idempotency keys trace to duplicate redelivery; DLQs trace to poison-pill isolation. <strong>What breaks it:</strong> Unbounded queue depth during a downstream outage exhausts broker disk/RAM and causes OOM crashes.",
+        problem: 'Synchronous HTTP chains couple availability and amplify spikes: if the email or fulfillment service goes down, checkout stalls—and publishing to DB + broker separately risks silent lost events.',
+        solution: '<strong>Durable work queues + Outbox + Idempotency:</strong> Use visibility timeouts, exponential retries, and a <strong>Dead Letter Queue (DLQ)</strong> for poison pills. Pair at-least-once delivery with idempotent consumers (effectively-once). Use the <strong>Transactional Outbox</strong> so DB state and event row commit atomically.',
+        principle: '<strong>In distributed networks, assume at-least-once delivery:</strong> Design every consumer so processing the same message twice yields the exact same state.',
+        labLang: 'Python / Go + SQLite',
+        lab: 'Build a working <strong>in-memory + SQLite Work Queue</strong> supporting visibility timeout, ACK/NACK, max retry count → DLQ routing, and an outbox relay loop with idempotent worker deduplication.',
+        labChecks: [
+          'Crash a worker before ACK; confirm the message becomes visible again after timeout and another worker finishes it.',
+          'Inject a malformed poison-pill payload; confirm it routes cleanly to the DLQ after 3 attempts without blocking valid jobs.',
+          'Redeliver a duplicate <code>event_id</code> and assert side effects execute only once.'
+        ],
+        watch: [
+          { title: 'Message Queues Explained: Kafka, Pub/Sub, At-Least-Once, DLQ', channel: 'agentic-times', note: 'Core mechanics & interview Q&A', url: 'https://www.youtube.com/watch?v=iGM_Mgvre5Y' },
+          { title: 'Distributed Messaging Queue', channel: 'Concept && Coding', note: 'Queues & RabbitMQ internals', url: 'https://www.youtube.com/watch?v=oVZtzZVe9Dg' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '4.2',
+        title: 'Message Streams and Kafka Essentials',
+        deleteFirst: "Try deleting Kafka: if you only need simple work-queue fan-out to one worker pool with no replay or multi-consumer history, SQS/RabbitMQ or even Postgres <code>SKIP LOCKED</code> is far simpler to operate. Adopt Kafka only when multiple independent consumers need durable, ordered, replayable event streams.",
+        assumptions: "<strong>Dropped:</strong> \"Kafka guarantees global ordering across an entire topic\" (ordering holds only within a single partition). <strong>Kept:</strong> Partition count caps consumer-group parallelism.",
+        groundTruths: "Sequential append-only disk I/O + OS page cache + <code>sendfile()</code> zero-copy matches network line rate; immutable offset-indexed logs allow O(1) multi-consumer reads without deleting data.",
+        validate: "Partitioning by entity key traces to per-entity ordering; ISR + <code>acks=all</code> traces to durability across broker loss. <strong>What breaks it:</strong> Hot partition keys (e.g., one mega-tenant) overload a single broker while other partitions sit idle.",
+        problem: 'Traditional queues delete messages after consumption—so if a new analytics service launches later, or a bug corrupts downstream state, you cannot replay historical events or fan out to independent consumers easily.',
+        solution: '<strong>Append-only partitioned commit log:</strong> Kafka keeps immutable segments on disk, achieves massive throughput via sequential I/O, zero-copy <code>sendfile</code>, batching, and LZ4/ZSTD compression. Ordering holds strictly <em>within a single partition</em>. Consumer groups track offsets independently; durability relies on <code>RF=3</code>, <code>acks=all</code>, and <code>min.insync.replicas=2</code>.',
+        principle: '<strong>Turn queues into replayable facts:</strong> Separate log retention from consumer progress so multiple systems evolve independently over the same event stream.',
+        labLang: 'Python / Go Mini-Kafka',
+        lab: 'Build a mini <strong>partitioned commit-log broker</strong> storing append-only segment files per partition on disk, with key-based hashing (<code>hash(key) % P</code>), per-consumer-group offset files, and offset replay.',
+        labChecks: [
+          'Publish 10,000 keyed events across 4 partitions; assert every event for the same <code>user_id</code> lands in the exact same partition in strict order.',
+          'Attach 2 distinct consumer groups (A and B); prove resetting group B&apos;s offset to 0 replays all history without affecting group A.',
+          'Print live consumer lag (<code>latest_offset − committed_offset</code>) per partition.'
+        ],
+        watch: [
+          { title: 'Kafka System Design Deep Dive', channel: 'Hello Interview', note: 'Ex-Meta staff engineer walkthrough', url: 'https://www.youtube.com/watch?v=DU8o-OTeoCc' },
+          { title: 'Apache Kafka: Distributed Messaging for Log Processing', channel: 'Gaurav Sen', note: 'Log processing paper & zero-copy', url: 'https://www.youtube.com/watch?v=hNDjd9I_VGA' },
+          { title: 'Apache Kafka Fundamentals', channel: 'ByteByteGo', note: 'Concise visual overview', url: 'https://www.youtube.com/watch?v=-RDyEFvnTXI' }
+        ],
+        read: [
+          { title: 'Consistent Hashing in Kafka: Why Configuration Matters', note: 'Medium', url: 'https://medium.com/@rajatgupta_35998/consistent-hashing-in-kafka-why-proper-configuration-matters-42601def4553' },
+          { title: 'Scaling Stateful Processing with Kafka & Consistent Hashing', note: 'Medium', url: 'https://medium.com/@dinesharney/scaling-stateful-processing-with-kafka-and-consistent-hashing-in-legacy-systems-52721f95d5cc' }
+        ]
+      },
+      {
+        id: '4.3',
+        title: 'Real-time PubSub',
+        deleteFirst: "Try deleting WebSockets and real-time PubSub: if users can tolerate a 10\u201330 second delay, plain HTTP polling with ETag/CDN caching is stateless and vastly cheaper. Add persistent push connections only when sub-second interactivity (chat, live scores, collaborative cursors) is core to the product.",
+        assumptions: "<strong>Dropped:</strong> \"WebSockets scale just like stateless REST servers\" (each server holds tens of thousands of stateful TCP sockets). <strong>Kept:</strong> Cross-node fan-out requires a lightweight pub/sub routing layer (e.g., Redis Pub/Sub or NATS).",
+        groundTruths: "Each TCP connection consumes file descriptors and kernel socket buffers; mobile networks drop silently, requiring heartbeats and sequence-number gap recovery on reconnect.",
+        validate: "Dedicated connection gateways + pub/sub backplane trace to decoupling stateful sockets from stateless business logic. <strong>What breaks it:</strong> Broadcast storms (1M subscribers in one room) saturate gateway outbound NICs unless fan-out is batched or hierarchical.",
+        problem: 'Polling an API every second wastes server CPU and mobile battery, while pushing directly from backend services to millions of clients fails whenever sockets drop or consumers slow down.',
+        solution: '<strong>Edge connection gateways + Pub/Sub backplane:</strong> Terminate persistent WebSocket or SSE connections on stateful edge gateways; keep a shared session registry (<code>user_id → gateway_node</code>). Choose ephemeral (Redis Pub/Sub) for disposable presence vs durable (Kafka / SNS+SQS) when reconnect replay matters.',
+        principle: '<strong>Decouple socket termination from event routing:</strong> Backpressure and heartbeat pruning prevent one slow client from exhausting gateway memory.',
+        labLang: 'Node / Python / Go WebSockets',
+        lab: 'Build a <strong>multi-topic Pub/Sub + SSE/WebSocket server</strong> supporting subscribe/unsubscribe, per-client bounded outbound queue (drop/disconnect slow consumer), and ping/pong heartbeat eviction.',
+        labChecks: [
+          'Connect 20 simulated clients across 2 topics; confirm broadcasts isolate strictly to subscribers.',
+          'Simulate a brief disconnect and reconnect using a <code>last_event_id</code> cursor to replay missed durable events.',
+          'Stop responding to pings on 1 client and confirm the gateway reclaims its socket automatically.'
+        ],
+        watch: [
+          { title: 'What is the Publisher Subscriber Model?', channel: 'Gaurav Sen', note: 'Decoupling trade-offs', url: 'https://www.youtube.com/watch?v=FMhbR_kQeHw' },
+          { title: 'Distributed Messaging Queue', channel: 'Concept && Coding', note: 'Point2Point vs Pub/Sub', url: 'https://www.youtube.com/watch?v=oVZtzZVe9Dg' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      }
+    ]
+  },
+  {
+    id: 'mod-5',
+    badge: 'Stage 5 · Fault Tolerance & Recovery',
+    title: 'Resiliency — Designing for Resiliency',
+    sub: 'Core question: Because hardware, networks, and dependencies always fail partially, how do we stop one slow node from crashing the whole system?',
+    chainQ: 'How do we survive partial failures, partitions, and dead leaders?',
+    storyCaption: 'Stage 5: Route around dead nodes, trip circuit breakers to stop cascades, engineer RPO/RTO recovery, and enforce majority quorums against split-brain.',
+    diagram: {
+      title: 'Circuit Breaker State Machine + 5-Node Raft Quorum',
+      viewBox: '0 0 680 230',
+      nodes: [
+        { id: 'closed', x: 24, y: 48, w: 108, h: 52, label: 'CLOSED', sub: 'Normal Traffic', color: 'teal', desc: 'Requests flow normally. Sliding window tracks timeout and 5xx error rate.' },
+        { id: 'open', x: 174, y: 48, w: 108, h: 52, label: 'OPEN', sub: 'Fail Fast', color: 'rose', desc: 'Threshold breached. Rejects calls instantly or invokes fallback without burning threads.' },
+        { id: 'half', x: 99, y: 144, w: 108, h: 52, label: 'HALF-OPEN', sub: 'Probe Calls', color: 'amber', desc: 'After cooldown, lets limited probes through. Success → CLOSED; fail → OPEN.' },
+        { id: 'n1', x: 374, y: 42, w: 82, h: 48, label: 'Node A', sub: 'Old Leader', color: 'rose', desc: 'Minority side (2/5). Cannot commit writes because it lacks majority quorum (3).' },
+        { id: 'n2', x: 374, y: 132, w: 82, h: 48, label: 'Node B', sub: 'Follower', color: 'rose', desc: 'Isolated with Node A. Rejects stale commits once partition heals via term/epoch.' },
+        { id: 'n3', x: 522, y: 24, w: 112, h: 48, label: 'Node C ★', sub: 'New Leader', color: 'teal', desc: 'Majority side (3/5). Higher term & fencing token grant authoritative writes.' },
+        { id: 'n4', x: 522, y: 90, w: 112, h: 48, label: 'Node D', sub: 'Follower', color: 'teal', desc: 'Votes in new election and replicates committed entries.' },
+        { id: 'n5', x: 522, y: 156, w: 112, h: 48, label: 'Node E', sub: 'Follower', color: 'teal', desc: 'Completes quorum = ⌊5/2⌋ + 1 = 3 nodes.' }
+      ],
+      edges: [['closed', 'open'], ['open', 'half'], ['half', 'closed'], ['n3', 'n4'], ['n3', 'n5'], ['n1', 'n2']],
+      steps: [
+        { title: 'Breaker Trips Open', text: 'When error rate spikes, CLOSED → OPEN stops cascading thread-pool exhaustion.', highlight: ['closed', 'open'] },
+        { title: 'Safe Recovery Probe', text: 'After cooldown, HALF-OPEN sends limited probes before restoring full traffic.', highlight: ['open', 'half', 'closed'] },
+        { title: 'Network Split (2 vs 3)', text: 'Partition isolates old Leader A + B. They cannot reach quorum of 3.', highlight: ['n1', 'n2'] },
+        { title: 'Quorum Elects New Leader', text: 'Nodes C, D, E form majority, elect C with a higher epoch/fencing token.', highlight: ['n3', 'n4', 'n5'] }
+      ]
+    },
+    topics: [
+      {
+        id: '5.1',
+        title: 'Load Balancers',
+        deleteFirst: "Try deleting the load balancer: if a single backend instance meets your availability and capacity needs, DNS pointing directly to it removes an entire hop. Add an LB the moment you need zero-downtime deploys or multi-instance horizontal scaling.",
+        assumptions: "<strong>Dropped:</strong> \"Round-robin distributes load evenly\" (fails when request costs vary 100\u00d7 or servers have heterogeneous specs). <strong>Kept:</strong> Active/passive health checks are mandatory to stop routing into black-hole instances.",
+        groundTruths: "L4 (TCP/UDP) routes packets at kernel/XDP speed without TLS inspection; L7 (HTTP/gRPC) terminates TLS to inspect headers/paths at higher CPU cost; single LBs themselves are SPOFs without Anycast/BGP or active-passive failover.",
+        validate: "Least-connections or EWMA latency routing traces to heterogeneous request cost; graceful connection draining traces to zero-downtime deploys. <strong>What breaks it:</strong> Misconfigured health checks that query the DB cause the LB to mark the entire healthy fleet down during a brief DB hiccup.",
+        problem: 'Clients hardcoded to a single server IP break on deploys and crashes; naive Round Robin piles slow requests onto already overloaded servers when endpoints have mixed latency.',
+        solution: '<strong>L4 vs L7 Load Balancing:</strong> L4 (TCP/UDP, NAT/DSR) moves massive packet volume cheaply. L7 terminates TLS and routes by HTTP path/header. Algorithms: Round Robin, Weighted RR, <strong>Least Connections</strong> (ideal for mixed latency/WS), and Consistent Hash. Combine active <code>/healthz</code> probes with passive 5xx circuit ejection.',
+        principle: '<strong>Match the balancing algorithm to request variance:</strong> Round Robin only balances well when every request costs the same work.',
+        labLang: 'Python / Go Load Balancer',
+        lab: 'Build a software <strong>L7 Load Balancer</strong> implementing Round Robin, Weighted RR, and Least Connections, with active health checks and passive consecutive-5xx ejection.',
+        labChecks: [
+          'Send a mix of fast (fast path) and slow (blocked handler) requests across 3 backends; prove Least Connections yields much lower p99 than Round Robin.',
+          'Take down 1 backend and verify automatic removal from rotation + re-entry when healthy.',
+          'Inspect active connection counts logged per backend under concurrency.'
+        ],
+        watch: [
+          { title: 'System Design Concepts Course', channel: 'freeCodeCamp', note: 'Proxies & Load Balancers', url: 'https://www.youtube.com/watch?v=F2FmTdLtb_4' },
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Load Balancing & Sticky Sessions', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '5.2',
+        title: 'Circuit Breakers',
+        deleteFirst: "Try deleting circuit breakers: if a service has zero external network dependencies, you don't need one. Add circuit breakers, bounded timeouts, and bulkheads whenever calling a downstream dependency whose slowness could exhaust your caller's thread/connection pool.",
+        assumptions: "<strong>Dropped:</strong> \"Retries always improve availability\" (blind retries during an overload multiply traffic 3\u201310\u00d7 and cause retry storms). <strong>Kept:</strong> Fast failure preserves caller health far better than waiting 30 seconds for a timeout.",
+        groundTruths: "Thread pools and socket pools are finite; by Little's Law, a 10\u00d7 jump in downstream latency consumes 10\u00d7 more caller concurrency until the caller collapses too.",
+        validate: "Closed \u2192 Open \u2192 Half-Open state machine traces to halting cascading thread starvation; exponential backoff + full jitter traces to breaking synchronized retry waves. <strong>What breaks it:</strong> Setting the failure threshold too sensitive trips the breaker on normal transient noise.",
+        problem: 'When a downstream service hangs, callers block threads waiting on unbounded timeouts—and blind immediate retries multiply load into a <strong>retry storm</strong> that cascades across the entire platform.',
+        solution: '<strong>Fail-fast state machine + defense stack:</strong> Closed → Open (fast fail / fallback) → Half-Open (probe) → Closed. Pair with explicit connect/read timeouts, exponential backoff with <strong>full jitter</strong> (<code>random(0, 2<sup>i</sup> × base)</code>), and <strong>bulkhead</strong> thread/connection pools.',
+        principle: '<strong>Fail fast to heal fast:</strong> Protecting your own thread pool and degrading gracefully beats waiting on a doomed dependency.',
+        labLang: 'Python / Go / Java Wrapper',
+        lab: 'Implement a reusable <strong>Resilient RPC Client</strong> combining timeout, exponential backoff with full jitter, bulkhead semaphore, fallback handler, and a full Closed/Open/Half-Open circuit breaker.',
+        labChecks: [
+          'Inject 70% failure rate into a mock dependency; confirm breaker trips OPEN and stops issuing upstream calls.',
+          'Verify fallback returns cached/default data while OPEN.',
+          'Restore dependency health, wait past cooldown, and confirm HALF-OPEN probes restore CLOSED cleanly.'
+        ],
+        watch: [
+          { title: 'Top 5 Microservices Resilience Patterns', channel: 'ByteMonk', note: 'Breakers, retries, bulkheads & fallbacks', url: 'https://www.youtube.com/watch?v=RfPNuaj5Ax0' },
+          { title: 'A Typical Journey Into Distributed Systems', channel: 'Mizu', note: 'Timeouts, Backoff/Jitter, Breakers', url: 'https://www.youtube.com/watch?v=soJvwQnY-Uw' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '5.3',
+        title: 'Data Redundancy and Recovery',
+        deleteFirst: "Try deleting multi-region active-active replication: if your RPO/RTO allows 15-minute failover from cross-AZ synchronous replicas and continuous WAL backups, active-active multi-region is massive complexity you should delete. Add multi-region only when regional outages or strict data-residency laws demand it.",
+        assumptions: "<strong>Dropped:</strong> \"We have backups, so we can recover\" (untested backups are Schr\u00f6dinger's backups). <strong>Kept:</strong> Replication protects against hardware loss, NOT accidental <code>DROP TABLE</code> or ransomware (which replicate instantly).",
+        groundTruths: "RPO (max data loss) dictates synchronous vs asynchronous replication; RTO (max downtime) dictates hot standby vs cold backup restore; physical distance imposes unavoidable speed-of-light commit latency.",
+        validate: "Point-in-Time Recovery (PITR = snapshot + WAL archive) traces to logical corruption; cross-AZ sync replicas trace to RPO=0 hardware failure. <strong>What breaks it:</strong> Split-brain promotion during a network partition creates divergent primaries and silent data loss.",
+        problem: 'Even flawless software loses data when a disk corrupts, an operator drops a table, or an entire availability zone/region loses power.',
+        solution: '<strong>Explicit RPO & RTO engineering:</strong> Combine snapshots + WAL archiving for Point-In-Time Recovery (PITR). Choose replication topology (Single-Leader, Multi-Leader, Leaderless quorums), storage redundancy (<strong>Erasure Coding 8+4 = 50% overhead</strong> vs 3× replication = 200%), and DR tier (Backup/Restore → Pilot Light → Warm Standby → Active-Active).',
+        principle: '<strong>An untested backup is not a backup:</strong> RPO and RTO are only real after you have rehearsed restoring under failure conditions.',
+        labLang: 'Python / Go Simulation',
+        lab: 'Implement an <strong>Erasure-Coding / RAID-style parity demo</strong> (or simple XOR + Reed-Solomon library) splitting a file into data + parity shards, deleting random shards, and reconstructing the exact original bytes.',
+        labChecks: [
+          'Verify SHA-256 of reconstructed file matches the original after deleting allowed parity count.',
+          'Confirm data loss occurs when more than parity shards fail.',
+          'Compare storage overhead % vs 3× full replication for your chosen parameters.'
+        ],
+        watch: [
+          { title: 'The Trouble with Distributed Systems', channel: 'Aarchi Gandhi', note: 'Partial failures, networks & clocks', url: 'https://www.youtube.com/watch?v=0NN4mXoJ_N4' },
+          { title: 'Distributed Systems 2.4: Fault Tolerance', channel: 'Martin Kleppmann', note: 'Cambridge fault-model lecture', url: 'https://www.youtube.com/watch?v=43TDfUNsM3E' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '5.4',
+        title: 'Leader Election for auto-recovery',
+        deleteFirst: "Try deleting leader election: if your workers are stateless or can coordinate via an existing ACID database's unique constraint/advisory lock, don't run your own Raft/ZooKeeper cluster. Add consensus-based leader election only when you need fault-tolerant, single-writer coordination without a single point of failure.",
+        assumptions: "<strong>Dropped:</strong> \"A lease lock alone guarantees only one leader writes at a time\" (GC pauses or clock drift let an expired leader keep writing). <strong>Kept:</strong> Storage must reject stale leaders via monotonically increasing fencing tokens.",
+        groundTruths: "FLP impossibility proves no deterministic consensus terminates in an asynchronous network with 1 crash; Raft/Paxos achieve safety via strict majority quorums (\u230aN/2\u230b + 1) and monotonic term numbers.",
+        validate: "Odd cluster sizes (3 or 5) trace to maximizing fault tolerance per quorum; fencing tokens trace to defeating zombie leaders. <strong>What breaks it:</strong> Even-sized clusters (2 or 4) split into equal halves and lose availability on partition.",
+        problem: 'When a leader crashes or gets partitioned, two nodes can both believe they are the leader (<strong>split-brain</strong>), accepting conflicting writes that permanently fork system state.',
+        solution: '<strong>Majority quorums + Raft + fencing tokens:</strong> With <code>2f + 1</code> nodes, any decision requires <code>⌊N/2⌋ + 1</code> votes—two disjoint majorities are mathematically impossible. Elect leaders via randomized timeouts and monotonically increasing <em>terms</em>. Attach fencing tokens/epochs so storage rejects zombie leaders.',
+        principle: '<strong>Never trust a lease without a fencing token:</strong> A paused node can wake up thinking its old lease is still valid; downstream storage must reject stale epochs.',
+        labLang: 'Python / Go Simulator',
+        lab: 'Implement a <strong>5-node in-process Raft leader-election simulator</strong> with Follower/Candidate/Leader roles, term counters, randomized election timeouts, simulated network partition (A,B | C,D,E), and a mock storage server enforcing fencing tokens.',
+        labChecks: [
+          'Kill the leader and prove remaining 4 nodes elect exactly 1 new leader with <code>term + 1</code>.',
+          'Partition into (2 nodes) vs (3 nodes); confirm only the 3-node majority commits writes.',
+          'Have the stale minority leader try writing with its old fencing token and verify storage rejects it.'
+        ],
+        watch: [
+          { title: 'What Is Leader Election? Raft Algorithm Explained Simply', channel: 'System Dost', note: 'Quorum, split-brain, heartbeats, voting', url: 'https://www.youtube.com/watch?v=NFLvxrRD0E0' },
+          { title: 'A Typical Journey Into Distributed Systems', channel: 'Mizu', note: 'Split Brain, Quorums & Fencing Tokens', url: 'https://www.youtube.com/watch?v=soJvwQnY-Uw' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      }
+    ]
+  },
+  {
+    id: 'mod-6',
+    badge: 'Stage 6 · Scale Primitives',
+    title: 'Essentials — Essentials at Scale',
+    sub: 'Core question: What specialized data structures, protocols, and storage primitives unlock planet-scale efficiency?',
+    chainQ: 'What primitives save memory, cut remapping, and move petabytes?',
+    storyCaption: 'Stage 6: Bloom filters reject absences in bits; consistent hashing limits reshuffling to K/N; presigned S3 & columnar OLAP scale beyond RAM and row stores.',
+    diagram: {
+      title: 'Consistent Hash Ring + Scale Primitives',
+      viewBox: '0 0 680 230',
+      nodes: [
+        { id: 'ring', x: 118, y: 18, w: 194, h: 194, type: 'circle', label: '0 → 2³² − 1', sub: 'Hash Ring', color: 'accent', desc: 'Circular integer space. Adding or removing a node only remaps ~K/N keys.' },
+        { id: 'va', x: 185, y: 4, w: 60, h: 30, label: 'Node A', sub: '', color: 'teal', desc: 'Physical Node A mapped to multiple vnodes for balanced arcs.' },
+        { id: 'vb', x: 278, y: 98, w: 60, h: 30, label: 'Node B', sub: '', color: 'amber', desc: 'Handles keys hashing clockwise between Node A and Node B.' },
+        { id: 'vc', x: 185, y: 194, w: 60, h: 30, label: 'Node C', sub: '', color: 'violet', desc: 'Stores primary partition plus R−1 replicated copies walking clockwise.' },
+        { id: 'key', x: 90, y: 98, w: 64, h: 30, label: 'Key X', sub: '', color: 'rose', desc: 'Walk clockwise from hash(Key X) to find owner node (Node A).' },
+        { id: 'bloom', x: 404, y: 38, w: 122, h: 58, label: 'Bloom Filter', sub: '9.6 bits/item (1%)', color: 'amber', desc: 'Zero false negatives. Instantly rejects definitely-absent keys before disk I/O.' },
+        { id: 's3u', x: 404, y: 130, w: 122, h: 58, label: 'Presigned S3', sub: 'Direct PUT', color: 'teal', desc: 'Clients upload large blobs straight to S3, bypassing app server RAM/CPU.' },
+        { id: 'olap', x: 556, y: 84, w: 106, h: 58, label: 'OLAP / Stream', sub: 'Parquet · Flink', color: 'violet', desc: 'Columnar lakehouse + HLL/CMS sketches for petabyte analytics.' }
+      ],
+      edges: [['bloom', 'olap'], ['s3u', 'olap']],
+      steps: [
+        { title: 'Hash Key onto Ring', text: 'hash(Key X) lands on the ring and walks clockwise to the first active vnode.', highlight: ['ring', 'key', 'va'] },
+        { title: 'Minimal Remapping', text: 'Adding a 4th node moves only ~K/N keys instead of near-100% under modulo N.', highlight: ['ring', 'va', 'vb', 'vc'] },
+        { title: 'Probabilistic Gate', text: 'Bloom filters short-circuit absent keys in RAM before touching SSTables or DB.', highlight: ['bloom'] },
+        { title: 'Blob & OLAP Offload', text: 'Heavy files flow via presigned S3 URLs; analytics land in columnar storage.', highlight: ['s3u', 'olap'] }
+      ]
+    },
+    topics: [
+      {
+        id: '6.1',
+        title: 'Bloom Filters',
+        deleteFirst: "Try deleting the Bloom filter: if your key set fits comfortably in a plain HashSet in RAM (e.g., &lt;10M keys), a HashSet is exact and simpler. Add a Bloom filter only when RAM is too tight for exact keys and false-positive disk lookups are cheap to verify.",
+        assumptions: "<strong>Dropped:</strong> \"Bloom filters support deletion and never make mistakes\" (standard filters cannot delete bits without causing false negatives, and always allow tunable false positives). <strong>Kept:</strong> Zero false negatives is a hard mathematical guarantee.",
+        groundTruths: "With m bits, n items, and k = (m/n)\u00b7ln 2 independent hashes, false-positive rate is p \u2248 (1 \u2212 e<sup>\u2212kn/m</sup>)<sup>k</sup>, requiring only ~10 bits/item for 1% FPR\u2014orders of magnitude smaller than storing full keys.",
+        validate: "Bit-array sizing traces directly to target FPR p and expected item count n. <strong>What breaks it:</strong> Inserting far more items than n saturates the bit array with 1s, turning FPR toward 100% and making the filter useless.",
+        problem: 'Exact hash sets checking whether 100M+ IDs/URLs have been seen consume gigabytes of RAM (IDs + pointers), forcing slow disk lookups on SSTables or caches.',
+        solution: '<strong>Probabilistic bit array:</strong> Hash each element with <em>k</em> fast non-crypto hashes into an <em>m</em>-bit array. Guarantees <strong>zero false negatives</strong> with tunable false positives: ~9.6 bits/item for 1% FP, ~14.4 bits/item for 0.1% (<code>m = −n ln p / (ln 2)²</code>). Use Counting Bloom or Cuckoo filters when deletions are needed.',
+        principle: '<strong>Trade tiny bounded inaccuracy for 10×–25× memory savings:</strong> Perfect as a fast gatekeeper in front of an exact source of truth.',
+        labLang: 'Python / Go / Rust',
+        lab: 'Implement a <strong>Bloom Filter</strong> from scratch using a byte array bitset + double hashing (<code>h1(x) + i·h2(x)</code>). Add a Counting Bloom variant supporting deletions.',
+        labChecks: [
+          'Insert 100,000 items sized for <code>p = 0.01</code> and assert <strong>0 false negatives</strong>.',
+          'Query 100,000 unseen items and verify empirical false positive rate lands near ~1%.',
+          'Print memory used vs a native Python/Go set/map holding the same keys.'
+        ],
+        watch: [
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Bloom Filters deep dive', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' },
+          { title: 'Algorithms You Should Know Before System Design Interviews', channel: 'ByteByteGo', note: 'Probabilistic structures overview', url: 'https://www.youtube.com/watch?v=xbgzl2maQUU' }
+        ],
+        read: [
+          { title: 'Bloom Filters Deep Dive', note: 'Arpit Bhayani', url: 'https://arpitbhayani.me/blogs/bloom-filters/' },
+          { title: 'Bloom Filters: Theory, Trade-offs & Implementation', note: 'InfoQ', url: 'https://www.infoq.com/articles/bloom-filters-practice-go-recommender/' }
+        ]
+      },
+      {
+        id: '6.2',
+        title: 'Consistent Hashing',
+        deleteFirst: "Try deleting consistent hashing: if your cluster size is static and never resizes (or you have a central metadata directory mapping ranges to nodes), simple <code>hash(key) % N</code> or explicit shard tables are simpler. Add consistent hashing when nodes join/leave dynamically and minimal key movement is critical.",
+        assumptions: "<strong>Dropped:</strong> \"Placing 1 point per server on the hash ring gives uniform load\" (variance is huge with few nodes). <strong>Kept:</strong> Virtual nodes (vnodes, 100\u2013200 per server) smooth variance and support heterogeneous hardware weights.",
+        groundTruths: "Modulo hashing remaps \u2248 (N\u22121)/N keys on resize; consistent hashing remaps only \u2248 1/N keys; jump/rendezvous hashing achieves O(1) memory with minimal disruption.",
+        validate: "Vnode count traces to bounding standard deviation of keys per node (&lt;5%). <strong>What breaks it:</strong> A single hot key still hits only one ring position\u2014consistent hashing balances key count, not skewed traffic.",
+        problem: 'Using <code>hash(key) % N</code> remaps nearly <strong>100% of keys</strong> whenever a single cache or DB node joins or dies—causing catastrophic cache stampedes and massive reshuffling.',
+        solution: '<strong>Hash ring + Virtual Nodes:</strong> Map both keys and nodes onto a circular space (0 → 2<sup>32</sup> − 1). Walk clockwise to locate owner; adding/removing a node moves only <strong>~K/N</strong> keys. Give each physical node 100–256 virtual nodes to smooth skew. Replicate to the next R distinct physical servers.',
+        principle: '<strong>Localize topology changes:</strong> Elastic distributed systems require algorithms whose disruption is proportional to the change, not the total dataset.',
+        labLang: 'Python / Go Hash Ring',
+        lab: 'Build a <strong>Consistent Hash Ring library</strong> with configurable <code>vnodes_per_node</code>, binary search (<code>bisect</code>/<code>sort.Search</code>) lookup, add/remove node, and replication factor R returning distinct physical nodes.',
+        labChecks: [
+          'Distribute 100,000 keys across 4 nodes; compare std-dev of load with 1 vnode vs 150 vnodes.',
+          'Add Node 5 and assert only ~20% of keys move (vs ~80% under <code>hash % N</code>).',
+          'Request R=3 replicas for a key and confirm all 3 belong to distinct physical servers.'
+        ],
+        watch: [
+          { title: 'Database Sharding: Consistent Hashing & Virtual Nodes', channel: 'Apex_Imperium', note: 'Hash ring & vnodes visual guide', url: 'https://www.youtube.com/watch?v=KV6PHbcrLUA' },
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Consistent Hashing walkthrough', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' }
+        ],
+        read: [{ title: 'Scaling Stateful Processing with Kafka & Consistent Hashing', note: 'Medium', url: 'https://medium.com/@dinesharney/scaling-stateful-processing-with-kafka-and-consistent-hashing-in-legacy-systems-52721f95d5cc' }]
+      },
+      {
+        id: '6.3',
+        title: 'Client-server and Communication Protocols',
+        deleteFirst: "Try deleting gRPC/GraphQL/WebSockets: for most external APIs, plain HTTP/2 + REST/JSON is universally debuggable, CDN-cacheable, and boringly reliable. Adopt gRPC for high-throughput internal service-to-service calls, or SSE/WebSockets only when server-initiated push is genuinely required.",
+        assumptions: "<strong>Dropped:</strong> \"HTTP/2 completely eliminates head-of-line blocking\" (it fixes HTTP-level HoL, but TCP packet loss still stalls all multiplexed streams). <strong>Kept:</strong> Protocol choice must match directionality, payload efficiency, and network loss profile.",
+        groundTruths: "TCP requires 3-way handshake + TLS handshake; QUIC/HTTP/3 runs over UDP with independent stream recovery and 0-RTT/1-RTT setup; binary Protobuf eliminates JSON parse/serialize CPU overhead.",
+        validate: "Protocol selection traces to latency/bandwidth/directionality constraints (e.g., SSE for unidirectional feeds, gRPC for typed low-latency internal RPCs). <strong>What breaks it:</strong> Unbounded GraphQL nested queries let clients trigger exponential N+1 backend DoS.",
+        problem: 'Using verbose HTTP/1.1 JSON polling for every workload causes TCP Head-of-Line blocking, bloated payloads, wasted handshakes, and slow O(N) OFFSET pagination.',
+        solution: '<strong>Right protocol per direction & latency:</strong> TCP vs UDP vs QUIC/HTTP/3. Pick REST (public CRUD), gRPC/Protobuf (fast internal RPC), GraphQL (mobile aggregation), SSE (unidirectional push), WebSockets (full-duplex), or WebRTC (P2P media). Always pair POST mutations with <code>Idempotency-Key</code> and use cursor pagination.',
+        principle: '<strong>Match wire semantics to traffic direction:</strong> Don&apos;t force bidirectional WebSockets when SSE works, and don&apos;t poll when push is required.',
+        table: {
+          headers: ['Protocol', 'Transport', 'Direction', 'Payload', 'Best Fit'],
+          rows: [
+            ['REST / HTTP/1.1–2', 'TCP', 'Req/Resp (mux on H2)', 'JSON / Text', 'Public APIs, CRUD'],
+            ['gRPC', 'HTTP/2 or QUIC', 'Unary / Bi-di Stream', 'Protobuf (binary)', 'Internal microservice RPCs'],
+            ['GraphQL', 'HTTP', 'Req/Resp', 'JSON', 'Mobile BFF aggregations'],
+            ['SSE', 'HTTP/2', 'Server → Client', 'UTF-8 stream', 'Tickers, LLM token streaming'],
+            ['WebSockets', 'TCP (upgraded)', 'Full-duplex bi-di', 'Text / Binary', 'Chat, collaborative docs'],
+            ['WebRTC', 'UDP / SCTP', 'P2P bi-di', 'Audio/Video/Data', 'Video conferencing']
+          ]
+        },
+        labLang: 'Python / Node / Go',
+        lab: 'Implement a single service exposing (1) cursor-paginated REST endpoint with <code>Idempotency-Key</code> dedup, (2) a live SSE streaming endpoint, and (3) a bidirectional WebSocket echo/broadcast room.',
+        labChecks: [
+          'Send duplicate POST requests with the same <code>Idempotency-Key</code>; verify the second returns cached response with no duplicate DB row.',
+          'Compare SQL query work of <code>OFFSET 50000</code> vs cursor <code>WHERE id &gt; last_id LIMIT 20</code>.',
+          'Stream 10 incremental chunks cleanly over SSE.'
+        ],
+        watch: [
+          { title: 'System Design Concepts Course', channel: 'freeCodeCamp', note: 'Networking, Protocols & API Design', url: 'https://www.youtube.com/watch?v=F2FmTdLtb_4' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'WebSockets vs Long Polling', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '6.4',
+        title: 'Blob Storage and S3',
+        deleteFirst: "Try deleting S3/object storage: if you only store tiny (&lt;10 KB) structured metadata rows, keep them in your database. Move to object storage the moment blobs (images, videos, PDFs, backups) bloat DB backups, RAM buffer pools, and replication bandwidth.",
+        assumptions: "<strong>Dropped:</strong> \"Proxy all file uploads through your API servers\" (burns app RAM/bandwidth for zero value). <strong>Kept:</strong> Presigned URLs let clients upload/download directly to object storage while your API only authorizes and tracks metadata.",
+        groundTruths: "Object stores separate small mutable metadata from immutable byte chunks; erasure coding (e.g., Reed-Solomon k+m) achieves 11-nines durability at ~1.3\u20131.5\u00d7 storage overhead vs 3\u00d7 for naive replication.",
+        validate: "Multipart uploads trace to resumability over flaky networks; content-hash keys trace to immutable CDN caching. <strong>What breaks it:</strong> High-QPS hot prefixes without partitioning or CDN fronting hit per-prefix request limits.",
+        problem: 'Storing images/videos in SQL bloats tables, evicts index pages from Buffer Pool, slows backups, and streaming multi-GB uploads through app servers starves CPU, RAM, and NIC bandwidth.',
+        solution: '<strong>Object storage + Presigned Multipart URLs:</strong> Flat bucket/key namespace, immutable objects, 11-nines durability via erasure coding, strong read-after-write consistency. App server signs a short-lived URL; clients PUT 5 MB–5 GB chunks directly to S3, then S3 events trigger async workers via SQS.',
+        principle: '<strong>Control plane through your API; data plane straight to object storage:</strong> Never proxy raw gigabytes through stateless compute.',
+        labLang: 'Python / Node (local mock S3 or MinIO)',
+        lab: 'Build a <strong>Presigned Multipart Upload Simulator</strong>: issue HMAC-signed upload URLs with expiry timestamps, accept out-of-order chunk PUTs, verify checksums, and assemble the final object + trigger an async post-upload event.',
+        labChecks: [
+          'Reject an upload attempt with a tampered signature or expired timestamp (HTTP 403).',
+          'Upload a file split into 5 chunks out of order; verify assembled output SHA-256 matches original.',
+          'Confirm retrying a failed chunk replaces only that chunk without restarting the whole upload.'
+        ],
+        watch: [
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Presigned Upload URLs', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'Object Storage fundamentals', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [
+          { title: 'Amazon S3 Architecture Blog', note: 'AWS', url: 'https://aws.amazon.com/blogs/architecture/category/storage/amazon-simple-storage-services-s3/' },
+          { title: 'Orchestrating Multi-Agent Architectures with S3 Files', note: 'AWS Storage Blog', url: 'https://aws.amazon.com/blogs/storage/orchestrating-multi-agent-ai-architectures-with-amazon-s3-files/' }
+        ]
+      },
+      {
+        id: '6.5',
+        title: 'Introduction to Big Data',
+        deleteFirst: "Try deleting Spark/Hadoop/Flink clusters: if your analytical dataset is under a few hundred GB, DuckDB, ClickHouse, or a single Postgres read replica will run queries 10\u00d7 faster with zero cluster ops. Add distributed big-data pipelines only when data volume exceeds single-machine disk/RAM.",
+        assumptions: "<strong>Dropped:</strong> \"Real-time streaming is always better than batch\" (streaming watermarks, late events, and state recovery are far harder than hourly batch). <strong>Kept:</strong> Columnar formats (Parquet) + partitioning drastically cut scanned bytes.",
+        groundTruths: "Disk/network scan bandwidth is the bottleneck in analytics; columnar storage reads only referenced columns and compresses 5\u201310\u00d7 better than row formats; network shuffle is the most expensive stage in distributed compute.",
+        validate: "Partition pruning + columnar Parquet trace to minimizing I/O; event-time watermarks trace to handling out-of-order late arrivals. <strong>What breaks it:</strong> Skewed join keys cause straggler tasks (99% done, 1 task stuck for hours).",
+        problem: 'Row-oriented OLTP databases choke on full-table aggregations (<code>SUM</code>/<code>COUNT DISTINCT</code> over billions of rows), while exact distinct sets overflow memory at stream velocity.',
+        solution: '<strong>Columnar OLAP + Stream/Batch + Sketches:</strong> Store analytics column-by-column (Parquet/ClickHouse/Snowflake) for compression and selective scans. Use Spark (bounded batch) or Flink (unbounded event-time windows; Kappa vs Lambda). Estimate billions of uniques in ~1.5 KB RAM via <strong>HyperLogLog</strong> and heavy hitters via <strong>Count-Min Sketch</strong>.',
+        principle: '<strong>Separate transactional rows from analytical columns:</strong> Never run heavy analytical scans against your live checkout primary.',
+        labLang: 'Python / Go',
+        lab: 'Implement a <strong>HyperLogLog (HLL) cardinality estimator</strong> from scratch (using leading-zero bit counts across <code>m=1024</code> registers) and compare memory + accuracy against an exact <code>set()</code>.',
+        labChecks: [
+          'Feed 500,000 events containing 200,000 unique IDs.',
+          'Verify HLL estimate falls within ~3–5% of the exact count using only a few KB of memory.',
+          'Benchmark a columnar array-of-columns SUM vs row-of-dicts SUM on 1M synthetic records.'
+        ],
+        watch: [
+          { title: 'Database Crash Course in 8 Hours', channel: 'Mohit Chhabra', note: 'OLTP vs OLAP deep dive', url: 'https://www.youtube.com/watch?v=zk_zggxQsxQ' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'HyperLogLog explained', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      }
+    ]
+  },
+  {
+    id: 'mod-7',
+    badge: 'Stage 7 · Real-World Consumer Systems',
+    title: 'Consumer Facing — Designing Consumer Systems',
+    sub: 'Core question: How do we compose storage, caching, spatial indexes, and streams to build beloved, massive-scale consumer apps?',
+    chainQ: 'How do prior primitives combine into search, feeds, alerts, and trends?',
+    storyCaption: 'Stage 7: Consumer systems fuse fast precomputed read structures with isolated, fault-tolerant event pipelines.',
+    diagram: {
+      title: 'Consumer Stream Pipeline: Events → Trends & Notifications',
+      viewBox: '0 0 680 220',
+      nodes: [
+        { id: 'ingest', x: 18, y: 80, w: 96, h: 56, label: 'Write API', sub: 'Tweets / Swipes', color: 'accent', desc: 'Receives high-velocity user events (thousands to tens of thousands writes/sec).' },
+        { id: 'bus', x: 146, y: 80, w: 96, h: 56, label: 'Kafka Bus', sub: 'Partitioned', color: 'violet', desc: 'Buffers bursts and feeds independent search, trend, match, and notification consumers.' },
+        { id: 'flink', x: 274, y: 34, w: 112, h: 56, label: 'Flink Window', sub: 'Sliding Window', color: 'teal', desc: 'Extracts hashtags, filters bots, aggregates sliding-window velocities.' },
+        { id: 'cms', x: 422, y: 34, w: 112, h: 56, label: 'CMS + Heap', sub: 'Z-Score Top-K', color: 'amber', desc: 'Count-Min Sketch + Min-Heap ranks burst anomalies over raw counts.' },
+        { id: 'prio', x: 274, y: 128, w: 112, h: 56, label: 'P0 / P1 Queues', sub: 'Channel Split', color: 'rose', desc: 'Isolates 2FA OTPs from massive promotional blasts.' },
+        { id: 'prov', x: 422, y: 128, w: 112, h: 56, label: 'APNs/FCM/SMS', sub: 'Idempotent', color: 'teal', desc: 'External providers guarded by idempotency keys, retries, and DLQ.' },
+        { id: 'redis', x: 566, y: 80, w: 96, h: 56, label: 'Redis Read', sub: 'Sub-ms Cache', color: 'accent', desc: 'Serves precomputed trends, swipe decks, and hot product pages.' }
+      ],
+      edges: [['ingest', 'bus'], ['bus', 'flink'], ['flink', 'cms'], ['cms', 'redis'], ['bus', 'prio'], ['prio', 'prov']],
+      steps: [
+        { title: 'High-Velocity Ingest', text: 'Write API drops events into partitioned Kafka for safe fan-out.', highlight: ['ingest', 'bus'] },
+        { title: 'Streaming Velocity', text: 'Flink computes sliding windows and filters spam/bot accounts.', highlight: ['bus', 'flink'] },
+        { title: 'Burst Ranking Cache', text: 'Count-Min Sketch + Z-score ranks breaking news into Redis.', highlight: ['flink', 'cms', 'redis'] },
+        { title: 'Isolated Delivery', text: 'P0 OTP queues bypass P1 promo blasts with idempotent provider workers.', highlight: ['bus', 'prio', 'prov'] }
+      ]
+    },
+    topics: [
+      {
+        id: '7.1',
+        title: 'Designing e-Commerce Product Listing',
+        deleteFirst: "Try deleting Elasticsearch/OpenSearch: if your catalog has &lt;50,000 SKUs and simple category/price filters, PostgreSQL full-text search (<code>tsvector</code> + GIN) eliminates an entire search cluster and CDC sync pipeline. Add a dedicated search index only when faceted aggregations, typo tolerance, and relevance ranking saturate the DB.",
+        assumptions: "<strong>Dropped:</strong> \"Product inventory counts belong in the search index\" (high-churn stock updates thrash Lucene segments). <strong>Kept:</strong> Separate slow-changing catalog text (search index) from hot price/inventory (transactional DB + Redis).",
+        groundTruths: "Inverted indexes map tokens \u2192 posting lists for sub-50 ms multi-facet filtering; ACID inventory reservation requires atomic check-and-decrement to prevent overselling.",
+        validate: "CDC (Debezium \u2192 Kafka \u2192 Search) traces to decoupling write durability from search indexing; atomic reservation traces to zero overselling. <strong>What breaks it:</strong> Deep pagination (<code>from=100000</code>) forces every search shard to sort and return 100k docs.",
+        problem: 'SQL struggles with fuzzy full-text + multi-attribute faceted search, while flash sales trigger massive overselling races when read-then-write checks run non-atomically.',
+        solution: '<strong>Polyglot catalog + CDC + Atomic decrement:</strong> Postgres owns inventory/price truth; Elasticsearch/OpenSearch serves faceted search synced via Debezium WAL → Kafka (no dual writes). Redis caches hot PDPs; flash sales use atomic Lua decrement + reservation TTL or <code>UPDATE ... WHERE stock &gt; 0</code>.',
+        principle: '<strong>Search can be eventually consistent; inventory deduction must be atomic:</strong> Always double-check stock on the authoritative store at checkout.',
+        code: `if tonumber(redis.call('get', KEYS[1])) > 0 then
+  return redis.call('decr', KEYS[1])
+else
+  return -1
+end`,
+        labLang: 'Python / Go + SQLite/Redis',
+        lab: 'Build a <strong>flash-sale inventory engine + mini inverted-index facet filter</strong>: stock 100 units, fire 500 concurrent checkout threads, and support reservation TTL rollback when payment fails.',
+        labChecks: [
+          'Prove naive read-then-write oversells (&gt;100 orders).',
+          'Switch to atomic compare-and-decrement (or Lua script); assert <strong>exactly 100</strong> orders succeed and 400 fail cleanly.',
+          'Simulate 10 abandoned reservations expiring and verify those 10 units return to available stock.'
+        ],
+        watch: [
+          { title: 'DB Indexing in System Design Interviews', channel: 'Hello Interview', note: 'Inverted & composite indexing', url: 'https://www.youtube.com/watch?v=BHCSL_ZifI0' },
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Flash Sale architecture', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '7.2',
+        title: 'Designing Tinder Feed',
+        deleteFirst: "Try deleting custom geohash/S2 spatial indexing: if all users are in one city with &lt;100k profiles, PostGIS on a single Postgres instance handles radius queries easily. Add in-memory spatial shards (S2/H3/GeoHash) + precomputed candidate queues only when global swipe QPS and radius filtering exceed DB limits.",
+        assumptions: "<strong>Dropped:</strong> \"Query the database live on every swipe\" (creates massive read/write contention). <strong>Kept:</strong> Swipes are append-only events; pre-fetching a batch of 20\u201350 candidates hides ranking latency completely.",
+        groundTruths: "2D coordinates cannot use a single 1D B-Tree range scan without space-filling curves (Geohash/S2/H3); adjacent geohash prefixes can be geographically far at boundaries, requiring 8-neighbor cell lookups.",
+        validate: "8-neighbor cell expansion traces to boundary edge cases; idempotent swipe ledger traces to preventing duplicate match notifications. <strong>What breaks it:</strong> Dense cities (NYC/Tokyo) create hot geohash cells unless resolution adapts dynamically.",
+        problem: 'Querying live 2D distance (<code>lat/lng</code>) across millions of users on every swipe while filtering out thousands of already-swiped profiles is brutally slow.',
+        solution: '<strong>Spatial indexing + precomputed decks + fast mutual check:</strong> Map coordinates into <strong>Geohash</strong> (cell + 8 neighbors) or <strong>Google S2</strong> (64-bit Hilbert curve integer ranges). Precompute 50–100 candidate IDs per user deck in Redis. Filter seen IDs via Bloom/Redis Set. On right swipe, check <code>SISMEMBER user:B:right_swipes A</code> and emit <code>MatchFound</code>.',
+        principle: '<strong>Convert 2D proximity into 1D indexed prefixes:</strong> Precomputing small user decks hides expensive discovery math from swipe latency.',
+        labLang: 'Python / Go',
+        lab: 'Implement a <strong>mini Geohash encoder + neighbor finder</strong> and a swipe/match engine holding per-user candidate decks and right-swipe sets.',
+        labChecks: [
+          'Encode 1,000 random city coordinates into geohashes and query target + 8 neighboring cells.',
+          'Verify mutual right swipes trigger a <code>MatchFound</code> event exactly once.',
+          'Confirm a user never receives a previously swiped profile across deck refills.'
+        ],
+        watch: [
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Nearby Drivers / Geospatial indexing', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' },
+          { title: 'Design TikTok: Algorithmic Feed Engine', channel: 'TechPrep', note: 'Feed assembly & prefetching', url: 'https://www.youtube.com/watch?v=c_oEJ14jW8A' }
+        ],
+        read: [{ title: 'Tinder — Fully Explained System Design & Architecture', note: 'Medium (Javarevisited)', url: 'https://medium.com/javarevisited/tinder-fully-explained-system-design-and-architecture-1225ecdfe64e' }]
+      },
+      {
+        id: '7.3',
+        title: 'Designing and Scaling Notifications',
+        deleteFirst: "Try deleting multi-channel orchestration and priority queues: if you only send transactional password resets at low volume, a single synchronous call to SES/Twilio with basic retry suffices. Add priority queues, rate limiters, and deduplication once marketing blasts risk delaying OTPs or spamming users.",
+        assumptions: "<strong>Dropped:</strong> \"One shared queue works for all notifications\" (a 10M promo campaign will starve 2FA login codes for hours). <strong>Kept:</strong> Priority isolation (OTP/critical vs marketing) and provider-agnostic retries are mandatory.",
+        groundTruths: "External gateways (APNs, FCM, Twilio, SES) have hard rate limits and intermittent outages; at-least-once queues will deliver duplicates unless deduplicated by a unique <code>notification_id</code>.",
+        validate: "Separate priority topics trace to OTP SLA protection; per-user frequency caps trace to anti-spam; idempotency store traces to zero duplicate pushes. <strong>What breaks it:</strong> Unhandled vendor 429s trigger infinite retry loops that burn vendor quota.",
+        problem: 'Calling flaky third-party SMS/email/push providers inline breaks APIs; mixing promotional blasts with security OTPs starves critical 2FA codes; retries send duplicate texts.',
+        solution: '<strong>Multi-channel priority queues + idempotency:</strong> Decouple via isolated queues (P0 OTP vs P1 promo) and per-channel worker pools (APNs/FCM, SES, Twilio). Enforce user preferences, quiet hours, and Redis frequency caps before sending. Guard every dispatch with a deterministic idempotency key.',
+        principle: '<strong>Bulkhead by business criticality:</strong> Never let a low-value marketing blast share a queue or worker pool with security-critical OTPs.',
+        labLang: 'Python / Go',
+        lab: 'Build a <strong>priority notification dispatcher</strong> with separate P0 and P1 queues, simulated slow email provider, per-user quiet-hours/frequency-cap rules, and Redis/dict idempotency deduplication.',
+        labChecks: [
+          'Flood P1 with 10,000 promotional notifications while sending P0 OTPs; assert P0 dispatches ahead with zero head-of-line blocking.',
+          'Enforce max 3 promo pushes per user and confirm the 4th is suppressed.',
+          'Trigger provider timeout + retry and prove the user receives the notification exactly once.'
+        ],
+        watch: [
+          { title: 'System Design Interview Prep Full Course', channel: 'KodeKloud', note: 'Notification System walkthrough', url: 'https://www.youtube.com/watch?v=oz5c88cO5P8' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'Notification System deep dive', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [
+          { title: 'Design a Notification System Guide', note: 'Medium', url: 'https://medium.com/@bangermadhur/design-a-notification-system-a-complete-system-design-guide-3b20d49298de' },
+          { title: 'Notification System Design: Architecture & Best Practices', note: 'MagicBell', url: 'https://www.magicbell.com/blog/notification-system-design' }
+        ]
+      },
+      {
+        id: '7.4',
+        title: 'Designing Twitter Trends',
+        deleteFirst: "Try deleting Count-Min Sketch and stream-processing clusters: if you track &lt;100k distinct hashtags/events, an exact Redis Sorted Set (<code>ZINCRBY</code>) in RAM is exact and tiny. Add probabilistic sketches + sliding windows only when unbounded cardinality would exhaust memory.",
+        assumptions: "<strong>Dropped:</strong> \"Trending just means highest raw count\" (evergreen tags like <code>#news</code> would permanently freeze the board). <strong>Kept:</strong> True trends measure velocity/anomaly\u2014sharp spikes relative to a rolling baseline.",
+        groundTruths: "Exact heavy-hitter tracking requires O(U) memory for U unique keys; Count-Min Sketch bounds frequency error within \u03b5N using fixed O((1/\u03b5)\u00b7ln(1/\u03b4)) space; sliding windows require time-bucketed decay.",
+        validate: "Time-bucketed CMS + min-heap traces to bounded RAM top-K; velocity ratio (current vs historical window) traces to surfacing sudden spikes. <strong>What breaks it:</strong> Botnets flooding a single hashtag game raw velocity unless deduplicated by unique verified users.",
+        problem: 'Exact frequency counters for millions of hashtags eat memory, and ranking by raw volume keeps evergreen tags (#MondayMotivation) stuck at #1 while burying breaking news.',
+        solution: '<strong>Sliding windows + Count-Min Sketch + Z-score anomaly:</strong> Ingest posts through Kafka into streaming sliding windows. Track approximate heavy hitters using a <strong>Count-Min Sketch + Min-Heap</strong>. Score by burst velocity relative to historical baseline: <code>Z = (C<sub>current</sub> − µ) / σ</code> while down-weighting bot/new-account noise.',
+        principle: '<strong>Trends measure acceleration, not absolute size:</strong> Compare current rate against each topic&apos;s own baseline to surface real news.',
+        labLang: 'Python / Go',
+        lab: 'Implement a <strong>Count-Min Sketch + Top-K Min-Heap + Z-score burst ranker</strong> over a simulated stream of evergreen hashtags plus one sudden breaking-news hashtag.',
+        labChecks: [
+          'Verify the sudden breaking-news tag jumps to #1 even while its raw count is still smaller than the evergreen tag.',
+          'Compare sketch memory footprint against an exact dict/map over 100k distinct tags.',
+          'Inject 500 identical posts from 1 fake bot user and add per-user dedup so the bot cannot hijack Trends.'
+        ],
+        watch: [
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Trending Topics architecture', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' },
+          { title: 'System Design Interview Prep Full Course', channel: 'KodeKloud', note: 'News Feed & Fan-out', url: 'https://www.youtube.com/watch?v=oz5c88cO5P8' }
+        ],
+        read: [
+          { title: 'Design Twitter System Design Guide', note: 'SystemDesignHandbook', url: 'https://www.systemdesignhandbook.com/guides/design-twitter-system-design/' },
+          { title: 'System Design of Twitter: A Deep Dive', note: 'Tech Interview Coach', url: 'https://techinterview.coach/blog/in-depth-system-design-twitter' }
+        ]
+      }
+    ]
+  },
+  {
+    id: 'mod-8',
+    badge: 'Stage 8 · Infrastructure Utilities',
+    title: 'Common Utilities — Designing Utilities',
+    sub: 'Core question: How do we build sharp, reusable infrastructure tools—unique ID shorteners, distributed rate limiters, inline abuse filters, and polite crawlers?',
+    chainQ: 'How do we engineer fairness, uniqueness, safety, and polite discovery?',
+    storyCaption: 'Stage 8: Small sharp utilities power entire platforms—atomic counters, Aho-Corasick automata, Base62 ranges, and per-host politeness queues.',
+    diagram: {
+      title: 'Distributed Web Crawler URL Frontier Architecture',
+      viewBox: '0 0 680 220',
+      nodes: [
+        { id: 'seeds', x: 14, y: 80, w: 84, h: 56, label: 'Seed URLs', sub: 'Prioritizer', color: 'accent', desc: 'Scores URLs by PageRank, authority, and update frequency.' },
+        { id: 'front', x: 126, y: 36, w: 108, h: 144, label: 'Front Queues', sub: 'Priority Q1..Qk', color: 'violet', desc: 'Biases scheduling so important/fresh domains are crawled more often.' },
+        { id: 'back', x: 266, y: 36, w: 112, h: 144, label: 'Back Queues', sub: '1 Queue / Host', color: 'teal', desc: 'Enforces politeness delay per domain so remote servers are never overwhelmed.' },
+        { id: 'dl', x: 412, y: 80, w: 106, h: 56, label: 'Downloader', sub: 'DNS + robots.txt', color: 'accent', desc: 'Uses local DNS cache and checks cached robots.txt before HTTP GET.' },
+        { id: 'parse', x: 548, y: 36, w: 114, h: 56, label: 'Parser + SimHash', sub: 'Content Dedup', color: 'amber', desc: 'Extracts text/links and skips near-duplicate page payloads.' },
+        { id: 'bf', x: 548, y: 124, w: 114, h: 56, label: 'URL Bloom', sub: 'Seen? Check', color: 'rose', desc: 'Probabilistically filters already-crawled URLs before looping back to Frontier.' }
+      ],
+      edges: [['seeds', 'front'], ['front', 'back'], ['back', 'dl'], ['dl', 'parse'], ['dl', 'bf'], ['parse', 'bf']],
+      steps: [
+        { title: 'Priority Scoring', text: 'Front queues rank newly discovered URLs by authority and freshness.', highlight: ['seeds', 'front'] },
+        { title: 'Per-Host Politeness', text: 'Router assigns one back queue per hostname with a strict cooldown delay.', highlight: ['front', 'back'] },
+        { title: 'Polite Fetching', text: 'Workers check local DNS cache + robots.txt before downloading HTML.', highlight: ['back', 'dl'] },
+        { title: 'Dedup & Trap Guard', text: 'SimHash skips duplicate pages; Bloom filter drops seen URLs before re-enqueue.', highlight: ['dl', 'parse', 'bf'] }
+      ]
+    },
+    topics: [
+      {
+        id: '8.1',
+        title: 'Designing URL Shortners',
+        deleteFirst: "Try deleting distributed ID generators and multi-region caches: if you shorten &lt;100 URLs/day for internal links, an auto-increment Postgres table + 302 redirect is 50 lines of code. Add Snowflake/range allocators, Base62 encoding, and edge caching only when global redirect QPS hits 100k+.",
+        assumptions: "<strong>Dropped:</strong> \"Use MD5/SHA256 truncated to 7 chars without collision handling\" (birthday paradox causes collisions far earlier than expected) and \"301 is always better than 302\" (301 breaks click analytics because browsers bypass your server). <strong>Kept:</strong> Reads outnumber writes 100:1+.",
+        groundTruths: "Base62 with 7 chars gives 62<sup>7</sup> \u2248 3.52 trillion unique codes; 301 is permanently browser-cached (lowest origin load) while 302/307 hits origin (enables analytics).",
+        validate: "Pre-allocated ID ranges trace to zero-collision horizontal writes; aggressive Redis/CDN caching traces to 100:1 read skew. <strong>What breaks it:</strong> Sequential Base62 IDs expose business volume and allow scraping unless obfuscated/randomized.",
+        problem: 'Truncating MD5/SHA256 hashes causes collisions that require slow retry queries; single auto-increment IDs leak volume and create a write hotspot; HTTP 301 hides analytics clicks.',
+        solution: '<strong>Key Generation Service (KGS) + Base62:</strong> 7-char Base62 gives 62<sup>7</sup> ≈ 3.52 trillion unique codes. Allocate disjoint numeric ranges to workers (or pre-generated KGS pools) for O(1) collision-free writes. Choose <strong>301</strong> (browser-cached, lower load) vs <strong>302</strong> (always hits origin for analytics).',
+        principle: '<strong>Pre-allocate uniqueness out of band:</strong> Generating IDs in disjoint batches eliminates coordination on the hot write path.',
+        labLang: 'Python / Go + SQLite',
+        lab: 'Build a working <strong>URL Shortener with a Range-Based KGS</strong>: Base62 encoder/decoder, custom alias support, expiration TTLs, 301 vs 302 toggle, and async click-counter logging.',
+        labChecks: [
+          'Spin up 2 app instances assigned disjoint ID ranges (e.g. 1–10k, 10k–20k); shorten 5,000 URLs concurrently with zero collisions.',
+          'Verify 302 increments click analytics on every request while returning the correct <code>Location</code> header.',
+          'Reject expired aliases with HTTP 410 Gone.'
+        ],
+        watch: [
+          { title: 'System Design Interview Prep Full Course', channel: 'KodeKloud', note: 'URL Shortener design', url: 'https://www.youtube.com/watch?v=oz5c88cO5P8' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'URL Shortener deep dive', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [{ title: 'URL Shortening System Design', note: 'SystemDesign.one', url: 'https://systemdesign.one/url-shortening-system-design/' }]
+      },
+      {
+        id: '8.2',
+        title: 'Designing API Rate Limiter',
+        deleteFirst: "Try deleting distributed Redis rate limiting: if you run a single API gateway instance or only need coarse DDoS protection at Cloudflare/WAF, use edge/in-process limiters. Add centralized atomic rate limiters only when per-user/API-key quotas must be enforced accurately across a fleet.",
+        assumptions: "<strong>Dropped:</strong> \"Fixed window counters enforce strict per-minute limits\" (boundary bursts allow 2\u00d7 the limit across 0:59 and 1:00). <strong>Kept:</strong> Read-modify-write across nodes has race conditions unless executed atomically (Redis Lua).",
+        groundTruths: "Network RTT prevents zero-latency global consistency across regions; Token Bucket permits controlled bursts while Leaky Bucket enforces smooth outflow; atomic execution eliminates TOCTOU races.",
+        validate: "Redis Lua script traces to atomicity; fail-open vs fail-closed traces to availability vs security risk during Redis outage. <strong>What breaks it:</strong> Blocking every API request on a cross-region Redis call adds unacceptable tail latency\u2014sync periodically or shard locally.",
+        problem: 'Unbounded callers cause DDoS, runaway loops, and noisy-neighbor starvation. Naive check-then-increment across distributed servers leaks under race conditions and wall-clock skew.',
+        solution: '<strong>Atomic distributed limiter:</strong> Run the check-and-update inside a single <strong>Redis Lua script</strong> using Redis <code>TIME</code> and auto-expiring TTLs. Return <code>HTTP 429</code> with <code>Retry-After</code> and <code>X-RateLimit-*</code> headers. Choose fail-open vs fail-closed intentionally.',
+        principle: '<strong>Read-modify-write must be atomic:</strong> A rate limiter that races under heavy load fails exactly when you need it most.',
+        table: {
+          headers: ['Algorithm', 'Mechanism', 'Bursts', 'Memory', 'Accuracy', 'Best Fit'],
+          rows: [
+            ['Token Bucket', 'Refill r/s up to cap b', 'Allows up to b', 'O(1) (2 vals)', 'High', 'General public APIs (Stripe/AWS)'],
+            ['Leaky Bucket', 'FIFO queue drains fixed rate', 'Smooths output', 'O(b)', 'High', 'Traffic shaping / fragile DBs'],
+            ['Fixed Window', 'Counter per fixed interval', '2× boundary spike', 'O(1)', 'Low at edge', 'Simple internal limits'],
+            ['Sliding Log', 'Sorted set of timestamps', 'Exact rolling', 'O(requests)', 'Absolute', 'Low-QPS high-security routes'],
+            ['Sliding Counter', 'Weighted prev + curr count', 'Smoothed', 'O(1) (2 ints)', '~99.9%', 'High-QPS API gateways']
+          ]
+        },
+        labLang: 'Python / Go + Lua Script',
+        lab: 'Implement <strong>Token Bucket</strong> and <strong>Sliding Window Counter</strong> rate limiters (plus the exact atomic Redis Lua token-bucket script with TTL cleanup).',
+        labChecks: [
+          'Demonstrate Fixed Window allowing a 2× burst across a window boundary, then show Sliding Window Counter smoothing it.',
+          'Add cost-weighted token consumption (cheap GET costs 1 token, expensive export costs 10).',
+          'Return proper <code>429</code>, <code>X-RateLimit-Remaining</code>, and <code>Retry-After</code> headers.'
+        ],
+        watch: [
+          { title: 'System Design Interview Prep Full Course', channel: 'KodeKloud', note: 'Rate Limiter walkthrough', url: 'https://www.youtube.com/watch?v=oz5c88cO5P8' },
+          { title: 'Everything I\'d Learn Before a System Design Interview', channel: 'chalk by garv', note: 'Token bucket & distributed limits', url: 'https://www.youtube.com/watch?v=y2d1XW2aODg' }
+        ],
+        read: [
+          { title: 'Rate Limiting Patterns', note: 'SystemDesignSchool', url: 'https://systemdesignschool.io/fundamentals/rate-limiting-patterns' },
+          { title: 'This Is How Stripe Does Rate Limiting', note: 'SystemDesign.one', url: 'https://newsletter.systemdesign.one/p/rate-limiter' },
+          { title: 'Design a Rate Limiter Guide', note: 'TechScreen', url: 'https://techscreen.app/articles/design-rate-limiter-system-design-interview-2026' }
+        ]
+      },
+      {
+        id: '8.3',
+        title: 'Designing Realtime Abuse Masker',
+        deleteFirst: "Try deleting ML toxicity classifiers on the hot path: if a fast deterministic Aho-Corasick trie + normalization catches 95% of explicit slurs in &lt;2 ms, don't block every chat message on a 100 ms LLM call. Layer async ML moderation only for nuanced/contextual abuse.",
+        assumptions: "<strong>Dropped:</strong> \"Looping through 10,000 regexes per message is fast enough\" (O(N\u00b7M) CPU explosion) and \"Exact string matching stops abusers\" (leetspeak, zero-width chars, homoglyphs trivially bypass it). <strong>Kept:</strong> Sub-5 ms deterministic filtering + Unicode normalization must run inline.",
+        groundTruths: "Aho-Corasick scans text against K patterns simultaneously in O(L + Z) time (linear in message length L, independent of dictionary size); Unicode NFKC + homoglyph folding collapses adversarial obfuscation.",
+        validate: "Inline trie + async ML escalation traces to the p99 chat latency budget. <strong>What breaks it:</strong> Over-aggressive substring matching causes the Scunthorpe problem (blocking benign words) without word-boundary awareness.",
+        problem: 'Regex loops against huge blocklists choke inline chat latency; naive substring matching causes <strong>Scunthorpe false positives</strong> (masking benign words); attackers evade filters with leetspeak, homoglyphs, and zero-width characters.',
+        solution: '<strong>Multi-stage inline pipeline:</strong> (1) Normalize text (strip zero-width chars, map Cyrillic/Greek homoglyphs, leetspeak, collapse repeated chars). (2) Run an <strong>Aho-Corasick automaton</strong> scanning any dictionary size in O(M + N) + allowlist. (3) Escalate nuanced context to lightweight ML. Hot-reload tries via Pub/Sub pointer swap.',
+        principle: '<strong>Deterministic fast path + probabilistic nuance:</strong> Layer cheap normalized automata in front of expensive models, and swap dictionaries atomically without restarts.',
+        labLang: 'Python / Go',
+        lab: 'Build a complete <strong>Normalizer + Aho-Corasick Abuse Masker</strong> with word-boundary awareness, an allowlist, and atomic hot-reload of a new dictionary.',
+        labChecks: [
+          'Catch obfuscated evasion inputs: spaced letters, leetspeak (<code>@</code>→<code>a</code>, <code>1</code>→<code>i</code>), Cyrillic homoglyphs, zero-width joiners, and stretched chars.',
+          'Verify benign Scunthorpe words (e.g. <code>classic</code>, <code>pass</code>) remain unmasked.',
+          'Benchmark scanning a 10,000-word dictionary over 1,000 messages.'
+        ],
+        watch: [
+          { title: 'Harmful Content Detection / Content Moderation ML', channel: 'Hello Interview', note: 'Deterministic + ML hybrid pipeline', url: 'https://www.youtube.com/watch?v=9KUC_nHydZg' },
+          { title: 'ML System Design: Toxic Tweet Classification', channel: 'Aced / Exponent', note: 'Inline vs async trade-offs', url: 'https://www.youtube.com/watch?v=ZjNoipQAqRM' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '8.4',
+        title: 'Designing Web Crawler',
+        deleteFirst: "Try deleting distributed frontiers and headless browsers: if you only crawl 10 static sites you own, a single-process polite script with SQLite + <code>robots.txt</code> is enough. Add distributed politeness queues, Bloom URL dedup, and SimHash only at web scale (millions of domains).",
+        assumptions: "<strong>Dropped:</strong> \"A single FIFO queue is sufficient for a crawler\" (100k links to one domain will hammer and DDoS that host). <strong>Kept:</strong> Per-host politeness queues and crawler-trap detection are mandatory.",
+        groundTruths: "DNS resolution and TCP fetches are I/O-bound; web graphs contain infinite calendar/session traps; near-duplicate pages waste 30%+ of crawl bandwidth unless fingerprinted (SimHash/MinHash).",
+        validate: "Host-sharded back queues trace to politeness (1 req/sec/host); Bloom filter + SimHash trace to bounding memory and duplicate fetches. <strong>What breaks it:</strong> Ignoring <code>robots.txt</code> crawl-delay or DNS cache bottlenecks gets your IP range banned.",
+        problem: 'Simple BFS crawling hammers single websites like a DoS attack (getting IP-banned), loops infinitely inside dynamic calendar <strong>spider traps</strong>, and re-downloads duplicate pages.',
+        solution: '<strong>Dual-stage URL Frontier:</strong> Front queues score priority (PageRank/freshness); Back queues enforce <strong>one queue per host + politeness delay</strong>. Add local DNS caching, <code>robots.txt</code> rules, Bloom filter for seen URLs, SimHash for near-duplicate content, and max URL length/depth bounds.',
+        principle: '<strong>Separate importance from politeness:</strong> Front queues decide <em>what matters most</em>; back queues decide <em>what is safe to hit next</em>.',
+        labLang: 'Python / Go (local mock web graph)',
+        lab: 'Build a <strong>polite multi-worker crawler</strong> running against a local mock HTTP server hosting 5 domains, duplicate pages, a <code>robots.txt</code> disallow path, and an infinite calendar spider trap.',
+        labChecks: [
+          'Assert no single domain receives requests faster than its configured politeness cooldown.',
+          'Confirm <code>robots.txt</code> disallowed paths are never fetched.',
+          'Verify the crawler skips duplicate pages (SimHash/hash) and halts cleanly on the infinite spider trap via depth/length limits.'
+        ],
+        watch: [
+          { title: 'Design a Web Crawler | System Design Ch 9', channel: 'NILMANI PRASHANT', note: 'Frontier, politeness & traps', url: 'https://www.youtube.com/watch?v=6uj_zRUecuQ' },
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Web Crawler walkthrough', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' }
+        ],
+        read: [{ title: 'Web Crawler System Design: Distributed Crawling & Frontier', note: 'Medium', url: 'https://medium.com/engineering-playbook/web-crawler-system-design-distributed-crawling-url-frontier-robots-txt-kafka-026bd16b9e76' }]
+      }
+    ]
+  },
+  {
+    id: 'mod-9',
+    badge: 'Stage 9 · High-Stakes & ML Systems',
+    title: 'Critical Systems — Designing systems that matter',
+    sub: 'Core question: How do we build split-storage versioning systems, real-time fraud scorers, and multi-stage neural recommendation funnels?',
+    chainQ: 'How do we unite streaming features, ML inference, and strict safety SLAs?',
+    storyCaption: 'Stage 9: High-stakes systems pair strict synchronous decision paths with continuous async feature pipelines and graceful fallbacks.',
+    diagram: {
+      title: 'Dual-Path Fraud Detection & 3-Stage RecSys Funnel',
+      viewBox: '0 0 680 230',
+      nodes: [
+        { id: 'tx', x: 14, y: 36, w: 96, h: 52, label: 'Checkout Txn', sub: 'Sync Path', color: 'accent', desc: 'Synchronous authorization call requiring ALLOW, STEP_UP, or BLOCK.' },
+        { id: 'rules', x: 144, y: 36, w: 102, h: 52, label: 'Rules + ML', sub: 'XGBoost/ONNX', color: 'rose', desc: 'Deterministic velocity checks + calibrated fraud probability model.' },
+        { id: 'fs', x: 282, y: 36, w: 108, h: 52, label: 'Feature Store', sub: 'Redis Online', color: 'amber', desc: 'Serves precomputed streaming features: txn_count_5m, distinct_cards_1h.' },
+        { id: 'stream', x: 282, y: 126, w: 108, h: 52, label: 'Kafka → Flink', sub: 'Async Path', color: 'violet', desc: 'Updates sliding windows & point-in-time historical copies to avoid leakage.' },
+        { id: 'cand', x: 432, y: 36, w: 104, h: 52, label: '1. Retrieval', sub: 'M → Hundreds', color: 'teal', desc: 'Two-Tower embeddings + ANN (HNSW/FAISS) + popularity fallback.' },
+        { id: 'rank', x: 432, y: 126, w: 104, h: 52, label: '2. Heavy Rank', sub: 'Multi-Task', color: 'accent', desc: 'Transformer/DCN predicts CTR, watch-time, share minus report probability.' },
+        { id: 'rerank', x: 562, y: 80, w: 102, h: 56, label: '3. Re-Rank', sub: 'Top 20 Rules', color: 'teal', desc: 'Bloom-filter seen exclusion, diversity, freshness & exploration budget.' }
+      ],
+      edges: [['tx', 'rules'], ['rules', 'fs'], ['stream', 'fs'], ['tx', 'stream'], ['cand', 'rank'], ['rank', 'rerank']],
+      steps: [
+        { title: 'Sync Fraud Path', text: 'Checkout calls rules engine + ONNX scorer using live online Redis features.', highlight: ['tx', 'rules', 'fs'] },
+        { title: 'Async Streaming Features', text: 'Kafka + Flink update sliding aggregates continuously without blocking checkout.', highlight: ['tx', 'stream', 'fs'] },
+        { title: 'Candidate Retrieval', text: 'Two-Tower ANN search narrows millions of items down to hundreds cheaply.', highlight: ['cand'] },
+        { title: 'Rank & Re-Rank Funnel', text: 'Multi-task model scores top 50; business rules & diversity pick final 20.', highlight: ['rank', 'rerank'] }
+      ]
+    },
+    topics: [
+      {
+        id: '9.1',
+        title: 'Designing GitHub Gists',
+        deleteFirst: "Try deleting Git-backed revision repos and separate blob storage: if you only need an editable single-text paste with no history or forking, one Postgres table is plenty. Add content-addressed blobs/Git trees and async secret scanning when multi-file diffs, copy-on-write forks, and leak prevention are required.",
+        assumptions: "<strong>Dropped:</strong> \"Store full multi-MB file contents inside relational rows\" (destroys DB buffer pool and backup speed) and \"Secret gists are private by auth\" (secret URLs rely on high-entropy unguessable tokens). <strong>Kept:</strong> Separate hot metadata from immutable content blobs.",
+        groundTruths: "Content-addressed storage (SHA-256) automatically deduplicates unchanged files across revisions and forks (copy-on-write); 128+ bits of cryptographic entropy prevents brute-force URL enumeration.",
+        validate: "Metadata DB + content-addressed blob store traces to fast forks and compact storage; read-your-writes routing traces to instant post-save rendering. <strong>What breaks it:</strong> Serving raw user HTML/JS from the main app domain creates instant XSS account takeover\u2014must isolate on a sandbox domain.",
+        problem: 'Putting multi-file code revisions inside SQL rows bloats the database; duplicating full files on every fork wastes disk; short sequential IDs expose "secret" unlisted snippets to enumeration.',
+        solution: '<strong>Split storage + COW forks + High-entropy slugs:</strong> Keep metadata/revisions in Postgres; store file blobs/diffs content-addressed in S3 or bare Git repos. Public gists use short Base62 IDs; secret gists use 128-bit cryptographic tokens. Forks copy metadata pointers only (Copy-On-Write). Async Kafka scans commits for leaked API keys.',
+        principle: '<strong>Content-address immutable blobs and reference-count forks:</strong> Deduplication and zero-copy branching come almost for free.',
+        labLang: 'Python / Go + SQLite + disk blobs',
+        lab: 'Build a mini <strong>GitHub Gist engine</strong>: SHA-256 content-addressed blob directory, SQLite metadata/revisions table, COW fork operation, Base62 public vs UUIDv4 secret slugs, and a regex secret scanner.',
+        labChecks: [
+          'Fork a 5-file gist and confirm <strong>0 new blob files</strong> are created on disk until a file is edited.',
+          'Compute unified diffs between revision 1 and revision 2.',
+          'Commit a fake AWS key pattern and verify the async scanner flags it.'
+        ],
+        watch: [
+          { title: 'Top 10 System Design Interview Questions', channel: 'Generalist Programmer', note: 'Pastebin blob + metadata pattern', url: 'https://www.youtube.com/watch?v=k8JcjVVgbww' },
+          { title: '65 System Design Questions', channel: 'Tech With Diagrams', note: 'Presigned Upload URLs', url: 'https://www.youtube.com/watch?v=j2yIdTWl2PI' }
+        ],
+        read: [{ title: 'The System Design Primer', note: 'GitHub', url: 'https://github.com/donnemartin/system-design-primer' }]
+      },
+      {
+        id: '9.2',
+        title: 'Designing Fraud Detection',
+        deleteFirst: "Try deleting real-time ML feature stores and Flink: if your payment volume is low and basic velocity rules (max 5 failed cards/hr, AVS/CVV checks) block 90% of fraud, start with deterministic rules in Postgres/Redis. Add low-latency streaming ML scoring only when fraudsters adapt faster than static rules.",
+        assumptions: "<strong>Dropped:</strong> \"100% ML replaces deterministic rules\" (rules stop known attacks instantly in 0.1 ms and are auditable for regulators) and \"Batch-only fraud detection is fine\" (chargebacks happen after money leaves). <strong>Kept:</strong> Inline scoring must finish within the payment latency budget (&lt;100 ms).",
+        groundTruths: "False negatives lose direct money; false positives reject legitimate customers and destroy revenue; training/serving feature skew silently ruins model accuracy unless online and offline feature definitions match.",
+        validate: "Fast rule engine + Redis online feature store + shadow-mode model rollout traces to the &lt;100 ms budget and safe iteration. <strong>What breaks it:</strong> Feedback labels (chargebacks) arrive 30\u201390 days late, causing concept drift if models aren't continuously retrained.",
+        problem: 'Batch fraud detection spots stolen cards hours after money is gone. Yet running heavy historical joins inline breaks checkout latency—and severe class imbalance (&lt;0.1% fraud) makes raw accuracy useless.',
+        solution: '<strong>Dual-path sync/async scoring:</strong> Sync path evaluates deterministic rules + precomputed online Feature Store aggregates + calibrated ML score (ALLOW / STEP_UP / BLOCK). Async Kafka→Flink path computes sliding windows (<code>txn_count_5m</code>, <code>distinct_cards_1h</code>, geo velocity). Use Precision-Recall AUC and point-in-time joins.',
+        principle: '<strong>Compute features continuously, score instantaneously:</strong> Prevent training-serving skew by sharing identical feature definitions across offline training and live serving.',
+        labLang: 'Python / Go',
+        lab: 'Build a <strong>streaming fraud velocity detector</strong> tracking sliding-window card-testing attacks (≥5 micro-charges &lt;$2 across distinct merchants), returning ALLOW / STEP_UP / BLOCK, with a rules-only fallback if the ML scorer times out.',
+        labChecks: [
+          'Replay a synthetic card-testing burst and confirm the decision switches to STEP_UP/BLOCK immediately on the 5th transaction.',
+          'Compute Precision & Recall (not accuracy) on an imbalanced dataset with 1% fraud.',
+          'Inject artificial timeout on the ML scorer and confirm graceful fallback to deterministic rules.'
+        ],
+        watch: [
+          { title: 'ML System Design / Harmful Content & Thresholding', channel: 'Hello Interview', note: 'Data, features, inference & evaluation', url: 'https://www.youtube.com/watch?v=9KUC_nHydZg' }
+        ],
+        read: [
+          { title: 'How Real-Time Streaming Prevents Fraud', note: 'Confluent', url: 'https://www.confluent.io/blog/real-time-streaming-prevents-fraud/' },
+          { title: 'Real-Time Fraud Detection with Feature Views', note: 'Databricks Blog', url: 'https://www.databricks.com/blog/real-time-fraud-detection-feature-views' },
+          { title: 'Real-Time Fraud Detection with Kafka Streams', note: 'Medium', url: 'https://medium.com/@bubu.tripathy/real-time-fraud-detection-with-kafka-streams-and-spring-boot-8f358e55e5c3' }
+        ]
+      },
+      {
+        id: '9.3',
+        title: 'Designing Recommendation Engine',
+        deleteFirst: "Try deleting deep-learning multi-stage ranking pipelines: for a new product with &lt;10,000 items or sparse interaction history, popularity + category affinity + simple item-item co-occurrence beats complex neural rankers that starve on cold-start data. Add 4-stage retrieval/ranking funnels only when corpus size makes scoring every item impossible.",
+        assumptions: "<strong>Dropped:</strong> \"Score all 10 million items with one heavy ML model per request\" (physically impossible within 100 ms). <strong>Kept:</strong> Funnel architecture (Candidate Retrieval \u2192 Light Filter \u2192 Heavy Ranking \u2192 Re-ranking/Diversity) trades exactness for sub-100 ms latency.",
+        groundTruths: "Scoring latency scales linearly with candidate count N; ANN vector search (HNSW/IVF) retrieves top-500 candidates from millions in &lt;10 ms; cold-start users/items have zero collaborative signal.",
+        validate: "Funnel reduction (10<sup>7</sup> \u2192 500 \u2192 50 \u2192 10) traces to the p99 latency budget; diversity/freshness re-ranking traces to avoiding filter bubbles. <strong>What breaks it:</strong> Optimizing pure click-through rate (CTR) without guardrails promotes clickbait and hurts long-term retention.",
+        problem: 'Running a deep neural ranker over millions of items for every user request is computationally impossible—and new users/items suffer from the cold-start problem.',
+        solution: '<strong>Multi-stage funnel:</strong> (1) <em>Candidate Generation</em> (co-occurrence, Two-Tower embeddings + ANN vector search) narrows millions → hundreds. (2) <em>Feature Enrichment</em> from online store. (3) <em>Heavy Ranking</em> (multi-objective: <code>w<sub>1</sub>P(Click) + w<sub>2</sub>P(Watch) + w<sub>3</sub>P(Share) − w<sub>4</sub>P(Report)</code>). (4) <em>Re-Ranking</em> (Bloom-filter seen exclusion, diversity, cold-start exploration).',
+        principle: '<strong>Coarse cheap funnels protect expensive precision models:</strong> Spend heavy compute only on the top few hundred candidates, and always maintain a cached popularity fallback.',
+        labLang: 'Python (NumPy / pure Python)',
+        lab: 'Build an end-to-end <strong>4-stage mini Recommendation Engine</strong>: (1) item co-occurrence + cosine similarity retrieval, (2) feature join, (3) multi-objective linear ranker, (4) re-ranker applying seen-filter + max-2-per-category diversity + popularity fallback.',
+        labChecks: [
+          'Verify a cold-start user (0 history) still gets a populated regional trending feed.',
+          'Confirm re-ranking enforces diversity so the top 10 never show 5 items from the exact same category.',
+          'Simulate a ranker timeout and confirm graceful fallback to candidate retrieval cache.'
+        ],
+        watch: [
+          { title: 'Google ML System Design: YouTube Recommendations', channel: 'Jay Feng', note: 'Collaborative filtering & cold start', url: 'https://www.youtube.com/watch?v=uF1V2MqX2U0' },
+          { title: 'Design TikTok: Algorithmic Feed Engine', channel: 'TechPrep', note: 'Algorithmic Feed Engine', url: 'https://www.youtube.com/watch?v=c_oEJ14jW8A' }
+        ],
+        read: [
+          { title: 'How to Build an Online Recommendation System', note: 'Databricks Blog', url: 'https://www.databricks.com/blog/guide-to-building-online-recommendation-system' },
+          { title: 'Recommendation Engines: How They Work', note: 'Aerospike', url: 'https://aerospike.com/blog/recommendation-engines-how-they-work/' },
+          { title: 'Building a Recommendation Engine from Scratch', note: 'Medium', url: 'https://medium.com/@olivier.koch/building-a-recommendation-engine-from-scratch-6f4b4935b888' }
+        ]
+      }
+    ]
+  }
+];
+
+const RUBRIC_ITEMS = [
+  ['Phase 0 · Delete-First Gate', 'Did you try deleting every extra tier, cache, queue, or shard—and keep only what provably breaks when removed?'],
+  ['Phase 1–2 · Essence & Assumptions', 'Did you separate root cause from symptom and explicitly drop Analogy/Complexity/Legacy-trap assumptions?'],
+  ['Phase 3 · Ground-Truth Math', 'Are QPS, payload bandwidth, RAM working set, and storage derived from hardware physics and real numbers?'],
+  ['Phase 4 · Minimal → Justified Design', 'Did you start from the simplest viable system and justify each added layer one at a time?'],
+  ['Data Model & Storage Fit', 'Does the storage engine (B+Tree, LSM, inverted index, blob) match the dominant read/write and consistency pattern?'],
+  ['Read/Write Path & Caching', 'Are hot keys, cache invalidation, thundering herds, and replication lag explicitly handled?'],
+  ['Async & Backpressure', 'Are slow side effects decoupled with idempotent consumers, DLQs, and bounded queues?'],
+  ['Resiliency & Failure Modes', 'Are timeouts, jittered retries, circuit breakers, fencing tokens, and SPOF mitigations defined?'],
+  ['Security & Multi-Tenancy', 'Are rate limits, auth boundaries, abuse/PII protections, and noisy-neighbor quotas enforced?'],
+  ['Phase 5 · Validation & Observability', 'Does every decision trace back to a ground truth, with p99 SLIs, error budgets, and known breakage points?']
+];
+
+// ============================================================
+// State Management
+// ============================================================
+const STORE_KEY = 'sd_first_principles_v3';
+let state = { done: {}, rubric: {}, theme: 'light', style: 'clean' };
+try {
+  const saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+  if (saved && typeof saved === 'object') {
+    state = { ...state, ...saved, done: saved.done || {}, rubric: saved.rubric || {} };
+  }
+} catch (e) {}
+
+function saveState() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {}
+}
+
+function colorVars(key) {
+  const map = {
+    accent: ['var(--accent-soft)', 'var(--accent)', 'var(--accent-text)'],
+    teal: ['var(--teal-soft)', 'var(--teal)', 'var(--teal)'],
+    amber: ['var(--amber-soft)', 'var(--amber)', 'var(--amber)'],
+    rose: ['var(--rose-soft)', 'var(--rose)', 'var(--rose)'],
+    violet: ['var(--violet-soft)', 'var(--violet)', 'var(--violet)']
+  };
+  return map[key] || map.accent;
+}
+
+function buildDiagramSVG(mod) {
+  const d = mod.diagram;
+  const nodeMap = {};
+  d.nodes.forEach(n => { nodeMap[n.id] = n; });
+
+  const edgesHtml = d.edges.map(([fromId, toId]) => {
+    const a = nodeMap[fromId], b = nodeMap[toId];
+    if (!a || !b) return '';
+    const x1 = a.x + a.w / 2, y1 = a.y + a.h / 2;
+    const x2 = b.x + b.w / 2, y2 = b.y + b.h / 2;
+    return `<line class="d-edge" data-from="${fromId}" data-to="${toId}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arr-${mod.id})" />`;
+  }).join('');
+
+  const nodesHtml = d.nodes.map(n => {
+    const [fill, stroke, textCol] = colorVars(n.color);
+    const cx = n.x + n.w / 2, cy = n.y + n.h / 2;
+    if (n.type === 'circle') {
+      const r = Math.min(n.w, n.h) / 2;
+      return `<g class="d-node" data-mod="${mod.id}" data-node="${n.id}">
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="transparent" stroke="${stroke}" stroke-width="2.2" stroke-dasharray="6 4" />
+        <text x="${cx}" y="${cy - 4}" text-anchor="middle" font-family="var(--font-mono)" font-size="11.5" font-weight="600" fill="${textCol}">${n.label}</text>
+        <text x="${cx}" y="${cy + 12}" text-anchor="middle" font-family="var(--font-sans)" font-size="10.5" fill="var(--muted)">${n.sub}</text>
+      </g>`;
+    }
+    return `<g class="d-node" data-mod="${mod.id}" data-node="${n.id}">
+      <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.5" />
+      <text x="${cx}" y="${cy + (n.sub ? -4 : 4)}" text-anchor="middle" font-family="var(--font-sans)" font-size="11.5" font-weight="700" fill="var(--text)">${n.label}</text>
+      ${n.sub ? `<text x="${cx}" y="${cy + 12}" text-anchor="middle" font-family="var(--font-mono)" font-size="9.5" fill="${textCol}">${n.sub}</text>` : ''}
+    </g>`;
+  }).join('');
+
+  return `<svg viewBox="${d.viewBox}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${d.title}">
+    <defs>
+      <marker id="arr-${mod.id}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 1 L10 5 L0 9 z" fill="var(--border-strong)" />
+      </marker>
+    </defs>
+    ${edgesHtml}
+    ${nodesHtml}
+  </svg>`;
+}
+
+function renderApp() {
+  document.documentElement.setAttribute('data-theme', state.theme);
+  document.documentElement.setAttribute('data-style', state.style);
+  document.getElementById('themeBtn').textContent = state.theme === 'dark' ? '☀ Light' : '☾ Dark';
+  document.getElementById('styleBtn').textContent = state.style === 'editorial' ? 'Style: Editorial' : 'Style: Clean';
+
+  // Dependency Chain Map
+  document.getElementById('chainGrid').innerHTML = MODULES.map(m => `
+    <button class="chain-card" type="button" data-scroll="${m.id}">
+      <div class="chain-num">${m.badge.split('·')[0].trim()}</div>
+      <div class="chain-title">${m.title.split('—')[0].trim()}</div>
+      <div class="chain-q">${m.chainQ}</div>
+    </button>`).join('');
+
+  // Sidebar
+  const navHtml = MODULES.map(m => {
+    const doneCnt = m.topics.filter(t => state.done[t.id]).length;
+    const topicsLi = m.topics.map(t => `
+      <li>
+        <a class="nav-topic-link ${state.done[t.id] ? 'done' : ''}" href="#topic-${t.id}" data-nav-topic="${t.id}">
+          <span class="nav-dot"></span>
+          <span>${t.id} ${t.title}</span>
+        </a>
+      </li>`).join('');
+    return `<div class="nav-group" data-nav-mod="${m.id}">
+      <button class="nav-mod-btn" type="button" data-scroll="${m.id}">
+        <span>${m.badge.split('·')[0].trim()}: ${m.title.split('—')[0].trim()}</span>
+        <span class="nav-mod-count">${doneCnt}/${m.topics.length}</span>
+      </button>
+      <ul class="nav-topic-list">${topicsLi}</ul>
+    </div>`;
+  }).join('') + `<div class="nav-group">
+    <button class="nav-mod-btn" type="button" data-scroll="capstone">
+      <span>Final: Capstones & Rubric</span>
+      <span class="nav-mod-count">★</span>
+    </button>
+  </div>`;
+  document.getElementById('sidebarNav').innerHTML = navHtml;
+
+  // Modules
+  document.getElementById('modulesContainer').innerHTML = MODULES.map(m => {
+    const doneCnt = m.topics.filter(t => state.done[t.id]).length;
+    const stepsHtml = m.diagram.steps.map((s, idx) => `
+      <button class="step-item ${idx === 0 ? 'active' : ''}" type="button" data-mod="${m.id}" data-step="${idx}">
+        <span class="step-num">${idx + 1}</span>
+        <span><strong>${s.title}:</strong> ${s.text}</span>
+      </button>`).join('');
+
+    const topicsHtml = m.topics.map(t => {
+      const checked = !!state.done[t.id];
+      const tableHtml = t.table ? `<div class="table-wrap"><table>
+        <thead><tr>${t.table.headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+        <tbody>${t.table.rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>
+      </table></div>` : '';
+      const codeHtml = t.code ? `<pre class="code-block"><code>${t.code}</code></pre>` : '';
+      const checksHtml = t.labChecks.map(c => `<li>${c}</li>`).join('');
+      const watchHtml = t.watch.map(w => `<li><a href="${w.url}" target="_blank" rel="noopener noreferrer">${w.title}</a><span class="res-note">${w.channel} — ${w.note}</span></li>`).join('');
+      const readHtml = t.read.map(r => `<li><a href="${r.url}" target="_blank" rel="noopener noreferrer">${r.title}</a><span class="res-note">${r.note}</span></li>`).join('');
+
+      return `<article class="topic-card" id="topic-${t.id}" data-topic="${t.id}" data-search="${(t.id + ' ' + t.title + ' ' + t.deleteFirst + ' ' + t.problem + ' ' + t.assumptions + ' ' + t.groundTruths + ' ' + t.solution + ' ' + t.validate + ' ' + t.principle + ' ' + t.lab).toLowerCase().replace(/<[^>]+>/g, '').replace(/"/g, '')}">
+        <div class="topic-top">
+          <div class="topic-title-wrap">
+            <span class="topic-id">${t.id}</span>
+            <h3>${t.title}</h3>
+          </div>
+          <button class="done-toggle ${checked ? 'checked' : ''}" type="button" data-toggle="${t.id}">
+            ${checked ? '✓ Built' : '○ Mark Built'}
+          </button>
+        </div>
+
+        <div class="fp-matrix">
+          <div class="fp-box delete-first"><span class="fp-label">0 · Delete First — Should It Exist?</span>${t.deleteFirst}</div>
+          <div class="fp-box problem"><span class="fp-label">1 · Problem Essence</span>${t.problem}</div>
+          <div class="fp-box assumptions"><span class="fp-label">2 · Assumptions Challenged</span>${t.assumptions}</div>
+          <div class="fp-box ground-truths"><span class="fp-label">3 · Ground Truths (Irreducible)</span>${t.groundTruths}</div>
+          <div class="fp-box solution"><span class="fp-label">4 · Reason Upward (Minimal → Design)</span>${t.solution}</div>
+          <div class="fp-box validate"><span class="fp-label">5 · Validate &amp; What Breaks It</span>${t.validate}</div>
+        </div>
+        <div class="principle-bar"><span class="p-tag">Design Principle</span>${t.principle}</div>
+
+        ${tableHtml}
+        ${codeHtml}
+
+        <div class="lab-box">
+          <div class="lab-head">
+            <span class="lab-label">Build Lab · Prove Phases 0–5 in Code</span>
+            <span class="lab-lang">${t.labLang}</span>
+          </div>
+          <p>${t.lab}</p>
+          <ul class="lab-checks">${checksHtml}</ul>
+        </div>
+
+        <div class="resource-grid">
+          <div class="res-box"><span class="res-label watch">▶ Watch (YouTube)</span><ul class="res-list">${watchHtml}</ul></div>
+          <div class="res-box"><span class="res-label read">📄 Read (Docs & Blogs)</span><ul class="res-list">${readHtml}</ul></div>
+        </div>
+      </article>`;
+    }).join('');
+
+    return `<section class="module-panel" id="${m.id}" data-mod-panel="${m.id}">
+      <div class="module-header">
+        <div>
+          <div class="module-badge">${m.badge}</div>
+          <h2>${m.title}</h2>
+          <p class="module-sub">${m.sub}</p>
+        </div>
+        <span class="module-progress-chip" id="chip-${m.id}">${doneCnt} / ${m.topics.length} built</span>
+      </div>
+      <div class="diagram-workbench">
+        <div class="diagram-canvas">
+          <div class="diagram-title-row">
+            <span class="diagram-title">${m.diagram.title}</span>
+            <span class="diagram-hint">Click any node or step</span>
+          </div>
+          ${buildDiagramSVG(m)}
+        </div>
+        <div class="diagram-side">
+          <div class="steps-label">Guided Walkthrough</div>
+          ${stepsHtml}
+          <div class="inspector-box" id="inspector-${m.id}">
+            <strong>Node Inspector</strong>
+            Click a diagram node to inspect its architectural role and trade-offs.
+          </div>
+        </div>
+      </div>
+      <div class="topics-wrap">${topicsHtml}</div>
+    </section>`;
+  }).join('');
+
+  // Rubric
+  document.getElementById('rubricList').innerHTML = RUBRIC_ITEMS.map(([title, desc], i) => {
+    const c = !!state.rubric[i];
+    return `<li class="rubric-item ${c ? 'checked' : ''}" data-rubric-row="${i}">
+      <input type="checkbox" ${c ? 'checked' : ''} data-rubric="${i}" />
+      <span><strong>${title}:</strong> ${desc}</span>
+    </li>`;
+  }).join('');
+
+  MODULES.forEach(m => applyStepHighlight(m.id, 0));
+  updateProgressUI();
+}
+
+function applyStepHighlight(modId, stepIdx) {
+  const mod = MODULES.find(x => x.id === modId);
+  if (!mod) return;
+  const step = mod.diagram.steps[stepIdx];
+  const panel = document.getElementById(modId);
+  if (!panel || !step) return;
+
+  panel.querySelectorAll('.step-item').forEach((btn, i) => btn.classList.toggle('active', i === stepIdx));
+  const set = new Set(step.highlight);
+  panel.querySelectorAll('.d-node').forEach(el => {
+    const id = el.getAttribute('data-node');
+    el.classList.toggle('d-dim', !set.has(id));
+    el.classList.toggle('selected', set.has(id));
+  });
+  panel.querySelectorAll('.d-edge').forEach(el => {
+    el.classList.toggle('d-dim', !(set.has(el.getAttribute('data-from')) && set.has(el.getAttribute('data-to'))));
+  });
+
+  const firstNode = mod.diagram.nodes.find(n => n.id === step.highlight[0]);
+  if (firstNode) {
+    document.getElementById('inspector-' + modId).innerHTML = `<strong>${firstNode.label}</strong>${firstNode.desc}`;
+  }
+}
+
+function selectNode(modId, nodeId) {
+  const mod = MODULES.find(x => x.id === modId);
+  if (!mod) return;
+  const node = mod.diagram.nodes.find(n => n.id === nodeId);
+  if (!node) return;
+  const panel = document.getElementById(modId);
+
+  panel.querySelectorAll('.d-node').forEach(el => {
+    const id = el.getAttribute('data-node');
+    el.classList.toggle('selected', id === nodeId);
+    el.classList.toggle('d-dim', id !== nodeId);
+  });
+  panel.querySelectorAll('.d-edge').forEach(el => {
+    el.classList.toggle('d-dim', el.getAttribute('data-from') !== nodeId && el.getAttribute('data-to') !== nodeId);
+  });
+  panel.querySelectorAll('.step-item').forEach(btn => btn.classList.remove('active'));
+  document.getElementById('inspector-' + modId).innerHTML = `<strong>${node.label} ${node.sub ? '(' + node.sub + ')' : ''}</strong>${node.desc}`;
+}
+
+function updateProgressUI() {
+  const total = MODULES.reduce((acc, m) => acc + m.topics.length, 0);
+  const done = Object.values(state.done).filter(Boolean).length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  document.getElementById('topProgressFill').style.width = pct + '%';
+  document.getElementById('topProgressText').textContent = `${done}/${total}`;
+  document.getElementById('heroPct').textContent = `${pct}%`;
+
+  MODULES.forEach(m => {
+    const cnt = m.topics.filter(t => state.done[t.id]).length;
+    const chip = document.getElementById('chip-' + m.id);
+    if (chip) chip.textContent = `${cnt} / ${m.topics.length} built`;
+    const navBtn = document.querySelector(`[data-nav-mod="${m.id}"] .nav-mod-count`);
+    if (navBtn) navBtn.textContent = `${cnt}/${m.topics.length}`;
+    m.topics.forEach(t => {
+      const btn = document.querySelector(`[data-toggle="${t.id}"]`);
+      if (btn) {
+        btn.classList.toggle('checked', !!state.done[t.id]);
+        btn.textContent = state.done[t.id] ? '✓ Built' : '○ Mark Built';
+      }
+      const link = document.querySelector(`[data-nav-topic="${t.id}"]`);
+      if (link) link.classList.toggle('done', !!state.done[t.id]);
+    });
+  });
+
+  const rDone = Object.values(state.rubric).filter(Boolean).length;
+  document.getElementById('rubricScoreChip').textContent = `Score: ${rDone} / 10`;
+  document.getElementById('rubricScoreInline').textContent = `${rDone} / 10`;
+}
+
+// Story Mode
+const STORY_STOPS = MODULES.map((m, i) => ({
+  id: m.id,
+  tag: `Story Stop ${i + 1} of ${MODULES.length + 1} · ${m.badge}`,
+  caption: m.storyCaption
+})).concat([{
+  id: 'capstone',
+  tag: `Story Stop ${MODULES.length + 1} of ${MODULES.length + 1} · Final Integration`,
+  caption: 'Capstone Builds & Rubric: Assemble all 9 stages into full end-to-end systems and verify every invariant.'
+}]);
+let storyIdx = 0;
+
+function openStory(idx) {
+  storyIdx = (idx + STORY_STOPS.length) % STORY_STOPS.length;
+  const s = STORY_STOPS[storyIdx];
+  document.getElementById('storyBar').classList.add('open');
+  document.getElementById('storyBtn').classList.add('active');
+  document.getElementById('storyStepTag').textContent = s.tag;
+  document.getElementById('storyCaption').textContent = s.caption;
+  const el = document.getElementById(s.id);
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// Events
+document.addEventListener('click', e => {
+  const stepBtn = e.target.closest('.step-item');
+  if (stepBtn) { applyStepHighlight(stepBtn.getAttribute('data-mod'), Number(stepBtn.getAttribute('data-step'))); return; }
+  const node = e.target.closest('.d-node');
+  if (node) { selectNode(node.getAttribute('data-mod'), node.getAttribute('data-node')); return; }
+  const toggle = e.target.closest('[data-toggle]');
+  if (toggle) {
+    const id = toggle.getAttribute('data-toggle');
+    state.done[id] = !state.done[id];
+    saveState(); updateProgressUI(); return;
+  }
+  const scrollBtn = e.target.closest('[data-scroll]');
+  if (scrollBtn) {
+    const target = document.getElementById(scrollBtn.getAttribute('data-scroll'));
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById('sidebar').classList.remove('open');
+    return;
+  }
+  const rubricRow = e.target.closest('[data-rubric-row]');
+  if (rubricRow && e.target.tagName !== 'INPUT') {
+    const i = rubricRow.getAttribute('data-rubric-row');
+    const cb = rubricRow.querySelector('input');
+    cb.checked = !cb.checked;
+    state.rubric[i] = cb.checked;
+    rubricRow.classList.toggle('checked', cb.checked);
+    saveState(); updateProgressUI();
+  }
+});
+
+document.addEventListener('change', e => {
+  if (e.target.matches('[data-rubric]')) {
+    const i = e.target.getAttribute('data-rubric');
+    state.rubric[i] = e.target.checked;
+    e.target.closest('.rubric-item').classList.toggle('checked', e.target.checked);
+    saveState(); updateProgressUI();
+  }
+});
+
+document.getElementById('searchInput').addEventListener('input', e => {
+  const q = e.target.value.trim().toLowerCase();
+  let visibleModules = 0;
+  document.querySelectorAll('[data-mod-panel]').forEach(panel => {
+    let any = false;
+    panel.querySelectorAll('.topic-card').forEach(card => {
+      const match = !q || card.getAttribute('data-search').includes(q);
+      card.style.display = match ? '' : 'none';
+      if (match) any = true;
+    });
+    panel.style.display = any ? '' : 'none';
+    if (any) visibleModules++;
+  });
+  document.getElementById('emptySearch').style.display = visibleModules === 0 ? 'block' : 'none';
+});
+
+document.getElementById('themeBtn').addEventListener('click', () => {
+  state.theme = state.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', state.theme);
+  document.getElementById('themeBtn').textContent = state.theme === 'dark' ? '☀ Light' : '☾ Dark';
+  saveState();
+});
+document.getElementById('styleBtn').addEventListener('click', () => {
+  state.style = state.style === 'editorial' ? 'clean' : 'editorial';
+  document.documentElement.setAttribute('data-style', state.style);
+  document.getElementById('styleBtn').textContent = state.style === 'editorial' ? 'Style: Editorial' : 'Style: Clean';
+  saveState();
+});
+document.getElementById('printBtn').addEventListener('click', () => window.print());
+document.getElementById('menuBtn').addEventListener('click', () => document.getElementById('sidebar').classList.toggle('open'));
+document.getElementById('storyBtn').addEventListener('click', () => openStory(0));
+document.getElementById('startStoryHero').addEventListener('click', () => openStory(0));
+document.getElementById('storyPrev').addEventListener('click', () => openStory(storyIdx - 1));
+document.getElementById('storyNext').addEventListener('click', () => openStory(storyIdx + 1));
+document.getElementById('storyClose').addEventListener('click', () => {
+  document.getElementById('storyBar').classList.remove('open');
+  document.getElementById('storyBtn').classList.remove('active');
+});
+document.getElementById('jumpMapBtn').addEventListener('click', () => document.getElementById('dep-map').scrollIntoView({ behavior: 'smooth' }));
+document.getElementById('jumpCapstoneBtn').addEventListener('click', () => document.getElementById('capstone').scrollIntoView({ behavior: 'smooth' }));
+document.getElementById('resetProgressBtn').addEventListener('click', () => {
+  state.done = {};
+  state.rubric = {};
+  saveState();
+  renderApp();
+});
+
+renderApp();
+</script>
+</body>
+</html>

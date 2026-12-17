@@ -1,0 +1,338 @@
+{
+ "id": "1.1",
+ "stage": 1,
+ "slug": "what-is-system-design",
+ "title": "What is system design?",
+ "summary": "System design is choosing components and how requests and data flow between them so a system meets its goals when any one machine can saturate or die.",
+ "readingMinutes": 20,
+ "level": "core",
+ "prerequisites": [],
+ "learningGoals": [
+  "Define system design as a set of trade-off decisions driven by functional and non-functional requirements",
+  "Name the four primitives every system is built from: compute, state, communication and the edge",
+  "Explain why stateless servers can be cloned and stateful ones cannot, using the lost-session bug",
+  "Compare vertical and horizontal scaling and identify single points of failure and blast radius",
+  "Distinguish high-level design from low-level design, and a modular monolith from microservices"
+ ],
+ "hook": "<p>You built a small photo-sharing app over a weekend. One virtual machine runs your web server, your code and a Postgres database. On Monday a post about it goes viral. Traffic jumps from 5 requests per second to 600. Pages that took 80 ms now take 9 seconds, and the database and the app are fighting over the same 4 CPU cores.</p>\n<p>You restart the machine to apply a fix, and for 90 seconds <em>every</em> user sees an error. Later someone uploads a 40 MB video and the disk fills. Nothing in your code is wrong. What failed is the <strong>shape</strong> of the system: what runs where, what talks to what, and what happens when one piece dies.</p>\n<p>That shape is what system design is about. This chapter gives you the vocabulary for it and shows how each extra box in a diagram should exist only because a specific number forced it in.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>A restaurant, not a recipe</strong><p>Writing code is like writing a recipe. System design is like designing the restaurant: how many cooks, where the fridge goes, who takes orders, what happens when a cook calls in sick, and how you serve 300 diners on Saturday night when the recipe only says \"serves 4\".</p></div>\n<p>A cook who remembers each diner's order in their head is fast, until that cook goes home and the orders are lost. Put the orders on a ticket rail that every cook can read, and any cook can finish any dish. That ticket rail is the difference between a <strong>stateful</strong> and a <strong>stateless</strong> worker, and it is the single most important idea in this chapter.</p>\n<p>The mental model to keep: a system is a few kinds of building blocks (cooks, fridges, ticket rails, the front door) connected by paths. Design means choosing the blocks and paths so the restaurant keeps serving when it is busy and when something breaks.</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting the whole architecture: one process on one big machine, app and database together. This is the right answer more often than people think. A modern server can have 96+ CPU cores and 768 GiB of RAM, and Stack Overflow served about 209 million HTTP requests a day from a handful of web servers. A single box has <strong>zero network hops</strong> inside it, no partial failures, and one thing to monitor.</p>\n<p>What forces more boxes back in is concrete: (1) a crash or deploy takes 100% of users down, which breaks an availability target; (2) one resource such as CPU, disk I/O or RAM saturates and there is no bigger box to buy, or it costs too much; (3) data outgrows one disk or one machine's memory. Until one of these happens with a real number attached, keep the single box.</p>",
+  "essence": "<p>Serve N users within a latency target L and an availability target A, when every machine has finite CPU, RAM, disk and network capacity and can fail as a single unit at any moment.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"Real systems need microservices and Kubernetes\": Stack Overflow and Shopify run very large businesses on monoliths.",
+    "\"More boxes means more reliable\": every added box is another thing that can fail, and serial dependencies multiply their failure rates.",
+    "\"The network is free\": a same-datacenter round trip costs about 5,000 times a RAM read."
+   ],
+   "kept": [
+    "One machine has hard ceilings on CPU, RAM, disk IOPS (I/O operations per second) and network bandwidth.",
+    "Hardware fails at a steady rate; at fleet scale, rare failures happen daily.",
+    "Light in fiber is finite: about 10 ms of round trip per 1,000 km, and no software removes it."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "Main-memory reference ≈ 100 ns; same-datacenter round trip ≈ 500 µs (5,000× slower)",
+    "why": "Splitting one process into two services turns function calls into network calls. Do it only for a reason."
+   },
+   {
+    "fact": "Fiber carries light at ≈ 200,000 km/s, so 1,000 km costs ≈ 10 ms round trip",
+    "why": "A user 8,000 km away pays ≈ 80 ms per round trip before your code runs. Only moving data closer (CDN, regions) helps."
+   },
+   {
+    "fact": "A large single DB instance offers ≈ 96 vCPU and 768 GiB RAM (e.g. AWS r5.24xlarge)",
+    "why": "Vertical scaling goes much further than beginners expect; Figma ran its core Postgres on one instance for years."
+   },
+   {
+    "fact": "Stack Overflow 2016: ≈ 209M HTTP requests/day ≈ 2,400 req/s average on 9 web servers",
+    "why": "A well-cached monolith on a few big boxes handles serious traffic. Scale is a number, not a vibe."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: one process, one box",
+    "text": "<p>App and database on one VM. Zero network hops, one deploy, one log file. Perfect for the first thousands of users.</p>",
+    "breaks": "Every deploy or crash is a 100% outage (five 2-minute deploys a week is already ≈ 8.7 hours of downtime a year), and app and DB fight for the same CPU and RAM."
+   },
+   {
+    "title": "v1: move the database to its own box",
+    "text": "<p>Now each tier can be sized and tuned on its own: lots of RAM for the DB, more cores for the app. You pay one network hop (≈ 0.5 ms) per query.</p>",
+    "breaks": "The single app server saturates on CPU at a few hundred requests per second, and it is still a single point of failure."
+   },
+   {
+    "title": "v2: N stateless app servers behind a load balancer",
+    "text": "<p>A load balancer spreads requests across identical app servers. Add servers to add capacity; restart them one at a time for zero-downtime (rolling) deploys.</p>",
+    "breaks": "Anything kept in one server's memory (login sessions, uploaded files on local disk) now breaks when the next request lands on a different server. The one database is the new bottleneck and single point of failure."
+   },
+   {
+    "title": "v3: externalise state",
+    "text": "<p>Sessions move to a shared store (Redis or the DB). Images go to an object store, and the DB keeps only their keys. Static files are served from a CDN near the user. Read-heavy queries get a cache or read replicas.</p>",
+    "breaks": "Slow side effects inside a request (sending email, resizing images) inflate tail latency, and one failing email provider can stall checkout."
+   },
+   {
+    "title": "v4: queue the slow work, then partition data",
+    "text": "<p>Slow work goes onto a queue and background workers do it later. When one database can no longer hold the data or the write rate, you partition it. Stages 2 to 5 cover each of these in depth.</p>",
+    "breaks": "Each step added real operational cost. The design is only justified if each component maps to a measured bottleneck."
+   }
+  ],
+  "validate": "<p>For every box in your diagram, name the bottleneck or failure mode it fixes and the number that forced it (\"the DB hit 70% CPU at 1,800 QPS\"). If you cannot, delete the box.</p>\n<p>Then test it: kill one app server under load and check that the error rate stays near zero; restart the session store and see who gets logged out. Hunt for <strong>hidden state</strong>: files written to local disk, in-memory caches that disagree, a cron job that only runs on \"server 1\". Any of these silently turns a stateless tier back into a stateful one.</p>"
+ },
+ "sections": [
+  {
+   "id": "definition",
+   "heading": "System design is trade-offs, not a diagram",
+   "body": "<p>System design is choosing the <strong>components</strong> of a system, the <strong>boundaries</strong> between them, and how <strong>requests and data flow</strong> through them, so that it meets its requirements under real constraints. The diagram is only the output. The work is the decisions behind it.</p>\n<p>Requirements come in two kinds. <strong>Functional requirements</strong> say what the system does: \"users can upload a photo\", \"followers see it in their feed\". <strong>Non-functional requirements</strong> (NFRs) say how well it does it: latency (how long one request takes), throughput (how many requests per second), availability (the fraction of time or requests that succeed), durability (data is never lost), consistency (everyone sees the same data), cost and operability (how easy it is to run).</p>\n<p>The NFRs are where design happens, because they conflict. Keeping three copies of data improves durability and costs 3× the storage. Waiting for all copies to confirm a write improves consistency and adds latency. A good design is not the one with the most boxes; it is the one whose trade-offs match what this product needs.</p>\n<div class=\"callout tip\"><strong>Say it as a trade-off</strong><p>Practise phrasing every choice as \"X buys A, costs B, and I accept B because of requirement R\". For example: \"A cache buys 10× faster reads, costs staleness of up to 60 seconds, and I accept that because a like count can lag.\"</p></div>"
+  },
+  {
+   "id": "primitives",
+   "heading": "The four primitives every system is built from",
+   "body": "<p>Behind the hundreds of product names (Kafka, DynamoDB, Nginx, Cloudflare…) there are only four kinds of building blocks. Learn to see them and any architecture becomes readable.</p>\n<ul>\n<li><strong>Compute</strong>: processes that run your code. Ideally stateless, so you can run as many copies as you need. (Load balancing is covered in Stage 5.)</li>\n<li><strong>State</strong>: places that remember things. Databases hold structured records (Stage 2). Caches hold fast, disposable copies (Stage 3). Object or blob stores hold large files such as images and videos (Stage 6).</li>\n<li><strong>Communication</strong>: how components talk. Synchronous calls (HTTP, RPC: remote procedure call) wait for an answer. Asynchronous messages go through queues and streams and do not wait (Stage 4).</li>\n<li><strong>The edge</strong>: what sits between users and your servers. DNS turns names into addresses, a CDN (content delivery network) caches content near users, and load balancers spread traffic.</li>\n</ul>\n<p>Every component you will meet in this course is one of these, specialised for a particular constraint. A cache is state traded for freshness. A queue is communication traded for immediacy. When you meet a new technology, first ask which primitive it is and which constraint it relaxes.</p>"
+  },
+  {
+   "id": "stateless-stateful",
+   "heading": "Stateless vs stateful: the split that decides how you scale",
+   "body": "<p>A server is <strong>stateless</strong> when it keeps nothing between requests that another server could not reproduce. Each request carries everything needed (a session ID, a token), and the server fetches any data from shared stores. Stateless servers are interchangeable, so you can clone them, kill them and replace them freely.</p>\n<p>A component is <strong>stateful</strong> when it holds data that exists nowhere else: a database's rows, a file on a server's local disk, a session in a process's memory. You cannot just clone it, because the clone would not have the data. Scaling state means copying it (replication) or splitting it (partitioning), and both bring hard problems about keeping the copies in agreement. That is why most of this course is about state.</p>\n<p>The classic beginner bug shows the difference. In v1 you store the login session in the app's memory. In v2 you add a second app server behind a round-robin load balancer. The user logs in on App 1, the next click goes to App 2, App 2 has never heard of them, and they are logged out. The sequence below walks through it and the fix.</p>\n<div class=\"callout warn\"><strong>Sticky sessions are a band-aid</strong><p>A load balancer can pin each user to one server (\"sticky sessions\"). It hides the bug, but when that server crashes or is redeployed, its users still lose their sessions, and load becomes uneven. Move the state out instead.</p></div>",
+   "diagram": "lost-session"
+  },
+  {
+   "id": "scaling",
+   "heading": "Vertical vs horizontal scaling, and failure domains",
+   "body": "<p><strong>Vertical scaling</strong> (scaling up) means a bigger machine: more cores, more RAM, faster disks. It needs no code changes, has no network hops, and keeps strong consistency trivially, because there is only one copy. But it has a ceiling (the biggest box you can buy), the price per unit of capacity rises near the top, and the machine is one <strong>failure domain</strong>: when it dies, everything on it dies.</p>\n<p><strong>Horizontal scaling</strong> (scaling out) means more machines. It has no hard ceiling and lets you survive one machine's death. In exchange it brings in the network: calls can be slow or lost, some machines can fail while others keep running (<em>partial failure</em>), and machines must coordinate.</p>\n<p><strong>Worked example: how many app servers?</strong> Say peak traffic is 3,000 requests/s and each request uses 20 ms of CPU. One core handles 1 / 0.020 = 50 requests/s. A 16-core server at a safe 70% utilisation handles 16 × 50 × 0.7 = 560 requests/s. You need 3,000 / 560 ≈ 5.4, so 6 servers, plus one spare so you survive a failure or a deploy (called N+1): <strong>7 servers</strong>. Notice that this math only works because the servers are stateless and interchangeable.</p>\n<p>A <strong>single point of failure</strong> (SPOF) is any component whose failure stops the whole system. The <strong>blast radius</strong> of a failure is how much it takes down. Design shrinks both: redundant copies remove SPOFs, and splitting users into independent groups (cells, regions) shrinks the blast radius.</p>",
+   "diagram": "stateless-vs-stateful"
+  },
+  {
+   "id": "network-cost",
+   "heading": "Why every new box costs you something",
+   "body": "<p>In 1994 engineers at Sun Microsystems wrote down the <strong>fallacies of distributed computing</strong>: beliefs that feel true and are false. The first three matter most here: the network is reliable, latency is zero, and bandwidth is infinite.</p>\n<p>Put numbers on it. A RAM read takes about 100 ns. A round trip to another machine in the same datacenter takes about 500 µs. That is 500,000 ns / 100 ns = <strong>5,000× slower</strong>. A page that makes 20 sequential calls to other services spends 10 ms just on the hops, before any work is done. And any of those calls can time out, fail halfway, or succeed while the reply is lost.</p>\n<p>So splitting a component across the network is never free. It is worth it when it buys something the requirements need: independent scaling, isolation of failures, or independent deploys for different teams. If it buys none of those, keep the function call.</p>"
+  },
+  {
+   "id": "hld-lld",
+   "heading": "HLD vs LLD, and monolith vs microservices",
+   "body": "<p><strong>High-level design</strong> (HLD) decides the components, how data flows between them, the APIs between them, the storage choice, and the <strong>core data model</strong>: the main entities, their keys and the access patterns (which data is looked up by which key). The data model belongs in HLD because it drives the storage choice. <strong>Low-level design</strong> (LLD) then refines the inside of each component: classes and modules, concurrency, exact columns and indexes. Design interviews labelled \"system design\" are mostly HLD.</p>\n<p>One HLD decision deserves special care: one deployable application (a <strong>monolith</strong>) or many small services (<strong>microservices</strong>). This is mostly an <em>organisational</em> trade-off, not a sign of maturity. Microservices let many teams deploy independently and scale parts separately. They cost network calls between parts, partial failures, distributed debugging, and a lot of operational tooling.</p>\n<p>A <strong>modular monolith</strong>, one deployable with strictly enforced internal boundaries, gives much of the code organisation benefit without the network. It is a valid end state, not a waiting room. A good default (Martin Fowler's \"Monolith First\") is to start with one, learn where the real boundaries are, and split only when a team or scaling need forces it.</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "lost-session",
+   "type": "sequence",
+   "title": "Why in-memory sessions break a second server",
+   "caption": "The login lands on App 1, the next click on App 2, and the user is logged out. The bottom segment shows the fix: a shared session store makes the app servers interchangeable."
+  },
+  {
+   "id": "stateless-vs-stateful",
+   "type": "architecture",
+   "title": "Stateless compute, externalised state",
+   "caption": "Any app server can serve any request because sessions, rows and blobs live in shared stores. Note that the app uploads blobs to the object store; the database only stores their keys."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "Stack Overflow: a few big boxes go very far",
+   "scenario": "One of the most visited sites on the web needed to serve hundreds of millions of requests a day with low latency.",
+   "how": "<p>In 2016 it served about 209 million HTTP requests a day (≈ 2,400 req/s average) from 9 web servers running one monolithic application, backed by 2 SQL Server clusters and Redis caching, with lots of headroom left on each machine. The team chose vertical scale, heavy caching and careful performance work over many small services. The trade-off they accepted: big expensive machines and a single codebase, in return for very few network hops and a tiny operations team.</p>"
+  },
+  {
+   "name": "Segment: microservices, then back to one service",
+   "scenario": "Segment forwards customer analytics events to hundreds of destinations. They had built one microservice and one queue per destination.",
+   "how": "<p>That grew to 140+ services. Three full-time engineers spent most of their time keeping them alive, and shared libraries drifted into many versions. In 2018 they merged the destination services back into one service with one repository, which made changes and testing far easier. The trade-off they accepted: a larger blast radius, since one bad deploy now affects all destinations, in return for much less operational load.</p>"
+  },
+  {
+   "name": "Shopify: a modular monolith at scale",
+   "scenario": "Over a thousand developers work on one large Ruby on Rails codebase that runs a big commerce platform.",
+   "how": "<p>Instead of splitting into services, Shopify reorganised the code into components with explicit boundaries and built tooling to detect code that crosses them. Teams get clear ownership and fewer accidental couplings, while calls between components stay in-process. The trade-off: they must enforce boundaries through tooling and discipline rather than the network.</p>"
+  },
+  {
+   "name": "Uber: when microservices fit the organisation",
+   "scenario": "Uber went from two monoliths in 2012–13 to about 2,200 critical microservices as the company and its engineering teams grew quickly.",
+   "how": "<p>Independent services let many teams ship in parallel, but debugging one incident could involve dozens of services and many teams. Uber responded with Domain-Oriented Microservice Architecture (DOMA): grouping services into domains behind gateways and layers. The lesson is that microservices are a way to scale an organisation, and they need structure of their own to stay manageable.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Choosing how to grow",
+  "headers": [
+   "Option",
+   "Great for",
+   "Hurts when",
+   "Example"
+  ],
+  "rows": [
+   [
+    "Single box (vertical)",
+    "Early products, strong consistency, tiny ops team",
+    "You hit the biggest box, or one crash must not stop everything",
+    "Stack Overflow's large SQL Servers"
+   ],
+   [
+    "Stateless fleet + shared state",
+    "Most web backends; easy rolling deploys",
+    "The shared database becomes the bottleneck",
+    "Typical LB + app servers + Postgres"
+   ],
+   [
+    "Modular monolith",
+    "Many teams, one product, fast in-process calls",
+    "Parts need very different scaling or release cycles",
+    "Shopify"
+   ],
+   [
+    "Microservices",
+    "Many independent teams and very different workloads",
+    "Small team, unclear boundaries, weak tooling",
+    "Uber (with DOMA)"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "RAM read vs same-datacenter round trip",
+   "value": "100 ns vs 500 µs (5,000×)",
+   "note": "every network hop you add costs thousands of memory reads"
+  },
+  {
+   "label": "Round trip per 1,000 km of fiber",
+   "value": "≈ 10 ms",
+   "note": "physics; only moving data closer reduces it"
+  },
+  {
+   "label": "Big single DB instance",
+   "value": "≈ 96 vCPU, 768 GiB RAM",
+   "note": "vertical scaling has a lot of headroom"
+  },
+  {
+   "label": "Stack Overflow 2016",
+   "value": "≈ 2,400 req/s avg on 9 web servers",
+   "note": "209M requests/day ÷ 86,400 s"
+  },
+  {
+   "label": "Capacity of one core at 20 ms CPU/request",
+   "value": "50 req/s",
+   "note": "1 / 0.020 s; multiply by cores and target utilisation"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "Starting with microservices for a new product",
+   "fix": "Start with a (modular) monolith. Split only when a named team or scaling need forces it, and you know where the boundaries are."
+  },
+  {
+   "mistake": "Keeping sessions or uploads on the app server",
+   "fix": "Store sessions in a shared store and files in an object store, so any server can handle any request."
+  },
+  {
+   "mistake": "Adding a cache, queue or replica \"because big systems have one\"",
+   "fix": "Every component must map to a measured bottleneck or failure mode. No number, no box."
+  },
+  {
+   "mistake": "Writing blobs into the database, or drawing the DB as writing to the object store",
+   "fix": "The app (or the client via a pre-signed URL) uploads the blob to the object store and saves only its key in the DB."
+  },
+  {
+   "mistake": "Counting replicas as reliability while they share one power supply, rack or config push",
+   "fix": "Redundancy helps only when failures are independent. Spread copies across failure domains."
+  }
+ ],
+ "interview": "<p>Interviewers rarely ask \"what is system design?\" directly, but they test it in every question. A strong candidate states the requirements before drawing, starts with a simple design, and justifies every extra component with a number (\"at 50K QPS one Postgres primary is not enough for reads, so…\"). Saying \"I'd start with a monolith and stateless app servers; here is what would make me split\" signals more judgment than listing ten technologies.</p>",
+ "quiz": [
+  {
+   "q": "Your app stores the shopping cart in a dictionary in the server process. You add a second server behind a round-robin load balancer. What happens, and what are two ways to fix it? Which one do you prefer?",
+   "a": "<p>About half of each user's requests land on the server that does not have their cart, so the cart appears to empty and refill randomly, or the user is logged out. Fix 1: <strong>sticky sessions</strong>, so the load balancer pins each user to one server. Fix 2: <strong>move the cart to a shared store</strong> such as Redis or the database. Prefer fix 2: sticky sessions lose the cart when that server crashes or is redeployed and make load uneven, while a shared store makes the servers truly stateless and interchangeable.</p>"
+  },
+  {
+   "q": "A same-datacenter round trip is about 500 µs and a RAM read about 100 ns. How many times slower is the network hop? If a request makes 30 sequential service calls, how much time is spent only on hops?",
+   "a": "<p>500 µs = 500,000 ns, and 500,000 / 100 = <strong>5,000×</strong>. Thirty sequential hops cost 30 × 0.5 ms = <strong>15 ms</strong> before any real work. That is why you should not split a component across the network without a reason, and why sequential calls are worse than parallel ones.</p>"
+  },
+  {
+   "q": "Peak traffic is 2,000 requests/s and each request uses 40 ms of CPU. Servers have 8 cores and you run them at 70%. How many servers do you need, including one spare?",
+   "a": "<p>One core: 1 / 0.040 = 25 req/s. One server: 8 × 25 × 0.7 = 140 req/s. Needed: 2,000 / 140 ≈ 14.3, so 15 servers, plus 1 spare for failures and deploys = <strong>16 servers</strong>. If that seems like a lot, the first lever is reducing the 40 ms of CPU per request, not adding servers.</p>"
+  },
+  {
+   "q": "Why is the core data model (entities, keys, access patterns) part of high-level design rather than low-level design?",
+   "a": "<p>Because it decides the storage choice and the scaling plan. Whether you mostly look up by user ID, scan by time range, or join across many tables determines whether a relational database, a key-value store or something else fits, and later how data can be partitioned. Those are architecture-level choices. LLD then refines exact columns, types and indexes inside that choice.</p>"
+  },
+  {
+   "q": "Segment merged 140+ microservices back into one service. What did they gain, and what did they give up?",
+   "a": "<p>They gained far less operational work (fewer deploys, queues and divergent library versions to maintain), simpler testing and faster changes. They gave up isolation: one bad deploy or one misbehaving destination can now affect all destinations, so the blast radius is larger. They accepted that because the operational cost of the microservices was hurting them more than the isolation was helping.</p>"
+  }
+ ],
+ "lab": {
+  "title": "Break and fix a two-server web app",
+  "lang": "Python / Node / Go",
+  "goal": "<p>Build the v0 to v3 evolution on your laptop: a tiny load balancer in front of two app processes. You will see the lost-session bug happen, fix it by externalising state, and watch the system survive a killed server.</p>",
+  "steps": [
+   "<p>Write a small HTTP app with <code>POST /login</code> (stores <code>{session_id: user}</code> in an in-memory dictionary and sets a cookie) and <code>GET /me</code> (returns the user for the cookie, or 401). Add a response header <code>X-Server: &lt;port&gt;</code>.</p>",
+   "<p>Run two copies on ports 8001 and 8002. Write a ~40-line round-robin proxy on port 8000 that forwards each request to the next backend in turn.</p>",
+   "<p>Log in through the proxy, then call <code>/me</code> five times. Record how many calls return 401 and which <code>X-Server</code> answered each one.</p>",
+   "<p>Fix it: move sessions to a shared store (Redis, or a SQLite file both processes open). Repeat step 3 and confirm every call succeeds.</p>",
+   "<p>Add health checks to the proxy: every second call <code>GET /health</code> on each backend and skip any backend that fails twice in a row.</p>",
+   "<p>Run a load loop (for example 50 requests/s for 60 s) and kill one backend in the middle. Count failed requests before and after the health check removes it.</p>",
+   "<p>Write down three failure modes that did not exist in the single-process version (for example: the session store is down; the proxy is now a single point of failure; a request is in flight on the killed server).</p>"
+  ],
+  "checks": [
+   "With in-memory sessions, roughly half of /me calls return 401; with the shared store, none do.",
+   "After killing a backend, errors stop within about 2 seconds and all traffic goes to the survivor.",
+   "You can name the new single point of failure your fix introduced (the session store or the proxy)."
+  ]
+ },
+ "keyTakeaways": [
+  "System design is choosing components, boundaries and data flow so the system meets its requirements; the diagram is just the output of trade-off decisions.",
+  "Everything is built from compute, state, communication and the edge. Most of the difficulty lives in state.",
+  "Stateless servers can be cloned behind a load balancer; state must be moved into stores designed to hold it.",
+  "A single big box goes further than you think. Add each new component only when a measured bottleneck or failure mode forces it.",
+  "Microservices are an organisational trade-off. A modular monolith is a valid end state."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "How to approach System Design?",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=1r9bPisYaOQ",
+    "note": "The course's anchor: start naive, then evolve the design under load and failure."
+   },
+   {
+    "title": "Scalability Simply Explained in 10 Minutes",
+    "channel": "ByteByteGo",
+    "url": "https://www.youtube.com/watch?v=EWS_CIxttVw",
+    "note": "Vertical vs horizontal scaling and statelessness, with clear animations."
+   },
+   {
+    "title": "What are Microservices?",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=qoAox0FGzRQ",
+    "note": "An honest look at what microservices buy and what they cost."
+   },
+   {
+    "title": "System Design Primer ⭐️: How to start with distributed systems?",
+    "channel": "Gaurav Sen",
+    "url": "https://www.youtube.com/watch?v=SqcXvc3ZmRU",
+    "note": "A gentle tour of the jump from one server to many."
+   }
+  ],
+  "read": [
+   {
+    "title": "Stack Overflow: The Architecture - 2016 Edition",
+    "source": "Nick Craver",
+    "url": "https://nickcraver.com/blog/2016/02/17/stack-overflow-the-architecture-2016-edition/",
+    "note": "Real numbers showing how far a few big boxes plus caching go."
+   },
+   {
+    "title": "Fallacies of Distributed Computing Every Engineer Should Know",
+    "source": "Arpit Bhayani",
+    "url": "https://arpitbhayani.me/blogs/mistaken-beliefs-of-distributed-systems",
+    "note": "Why every network hop you add has a cost."
+   },
+   {
+    "title": "Goodbye Microservices",
+    "source": "Twilio Segment",
+    "url": "https://segment.com/blog/goodbye-microservices/",
+    "note": "A candid account of splitting too early and consolidating back."
+   },
+   {
+    "title": "Monolith First",
+    "source": "Martin Fowler",
+    "url": "https://martinfowler.com/bliki/MonolithFirst.html",
+    "note": "The short argument for starting with one deployable."
+   }
+  ]
+ }
+}

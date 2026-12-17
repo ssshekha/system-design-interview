@@ -1,0 +1,21 @@
+{
+ "n": 9,
+ "slug": "critical-systems",
+ "badge": "Stage 9 · Critical Systems",
+ "title": "Critical Systems",
+ "question": "How do we build systems where storage shape, money or attention is at stake, and keep the expensive work off the critical path?",
+ "summary": "Three end-to-end case studies: GitHub Gists, real-time fraud detection and a recommendation engine, all built on \"cheap path first, expensive path only where it pays\".",
+ "overview": "<p>This stage puts the whole course to work on three systems that people depend on every day. Each is a full case study: requirements, back-of-the-envelope math, a v0 that is honestly too simple, and a sequence of improvements driven by what actually breaks.</p>\n<p><strong>9.1 GitHub Gists</strong> is a storage-shape problem: tens of millions of tiny, versioned, mostly immutable text bundles. You will split metadata from content, use content addressing so revisions and forks are nearly free, replicate with a 2-of-3 quorum, and serve user content safely. <strong>9.2 Fraud Detection</strong> is a decision under a latency budget: rules, streaming features and an ML model must answer in tens of milliseconds with labels that arrive months later. <strong>9.3 Recommendation Engine</strong> is a compute-budget problem: choosing 20 items from 100 million per request with a funnel of cheap retrieval and expensive ranking.</p>\n<p>The same idea runs through all three: <em>do the cheap thing first, and spend expensive work only where it changes the outcome</em>. Gists cache rendered content forever by hash; fraud keeps heavy computation asynchronous; recommendations rank only the survivors of retrieval. After this stage you should be able to take an unfamiliar product, find the budget that shapes it (bytes, milliseconds or CPU), and derive its architecture from that budget.</p>",
+ "diagram": {
+  "id": "stage-map",
+  "type": "architecture",
+  "title": "Cheap path first, expensive path only where it pays",
+  "caption": "Each case study keeps the hot path small: a metadata row and immutable objects for gists, rules and precomputed features for fraud, cheap retrieval for recommendations. The expensive step runs only where it pays."
+ },
+ "topics": [
+  "9.1",
+  "9.2",
+  "9.3"
+ ],
+ "bridge": "<p>You now have every building block and have seen them combined under real constraints. What remains is practice without a guide: take a brief, size it, design v0, break it and evolve it on your own. Head to the <a href=\"../../capstones.html\">Capstones and design rubric</a> to run three end-to-end builds and review your designs against a 10-point checklist.</p>"
+}

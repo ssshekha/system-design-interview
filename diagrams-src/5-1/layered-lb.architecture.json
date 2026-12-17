@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Layered load balancing: DNS, L4, L7, backends", "output": "layered-lb.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "client", "type": "external", "label": "Client", "sublabel": "browser / app",
+      "explanation": "Knows one name (api.example.com) and, after DNS, one virtual IP (VIP). It never learns which machine actually served it." },
+    { "id": "dns", "type": "cloud", "label": "DNS / anycast", "sublabel": "region + VIP",
+      "explanation": "Global server load balancing (GSLB): DNS answers with the VIP of a healthy, nearby region, or the same VIP is announced from many sites (anycast) so the internet routes you to the closest one. Failover here is slow (DNS caching) or coarse (whole site)." },
+    { "id": "router", "type": "cloud", "label": "Edge router", "sublabel": "ECMP over BGP",
+      "explanation": "Every L4 node announces the same VIP over BGP. The router treats them as equal-cost paths (ECMP) and hashes each flow's 5-tuple to one of them. No single L4 box is a single point of failure: if one stops announcing, its flows rehash to the others." },
+    { "id": "l4", "type": "backend", "label": "L4 tier", "sublabel": "N nodes, consistent hash",
+      "explanation": "Looks only at IPs and ports, never at HTTP. Uses consistent hashing plus a connection table so an existing TCP flow keeps reaching the same L7 proxy even when nodes are added or removed (Maglev, Katran, GLB). Cheap per packet; how cheap depends on the design (XDP, DPDK or a user-space proxy)." },
+    { "id": "l7", "type": "backend", "label": "L7 proxy tier", "sublabel": "TLS, routing, retries",
+      "explanation": "Terminates TLS, parses each HTTP or gRPC request and picks a backend per request with least-outstanding-requests or power-of-two-choices. Runs active health checks and passive outlier ejection, drains connections on deploys. More CPU per request than L4, scaled out horizontally." },
+    { "id": "b1", "type": "backend", "label": "Backend 1", "sublabel": "healthy",
+      "explanation": "Stateless app server. Session data lives in Redis or the database, so any backend can serve any request and losing one only removes capacity." },
+    { "id": "b2", "type": "backend", "label": "Backend 2", "sublabel": "healthy",
+      "explanation": "Same as Backend 1. Size the pool for N+1: with 3 backends at 1000 RPS each, keep peak at or below 2000 RPS so losing one is survivable." },
+    { "id": "b3", "type": "backend", "label": "Backend 3", "sublabel": "ejected: 3 failed probes",
+      "explanation": "Failed its health check 3 times in a row (or returned 5 consecutive 5xx). The proxy stops sending new requests; in-flight ones finish. It is probed again and readmitted with slow start once healthy." },
+    { "id": "store", "type": "database", "label": "Session / data store", "sublabel": "shared state",
+      "explanation": "Keeping state out of the backends is what makes them interchangeable. Sticky sessions are a crutch that breaks balancing and loses users on failover." }
+  ],
+  "connections": [
+    { "id": "c-dns", "from": "client", "to": "dns", "label": "resolve name", "variant": "dashed" },
+    { "id": "c-router", "from": "client", "to": "router", "label": "TCP to VIP", "variant": "emphasis" },
+    { "id": "r-l4", "from": "router", "to": "l4", "label": "hash 5-tuple", "variant": "emphasis" },
+    { "id": "l4-l7", "from": "l4", "to": "l7", "label": "same flow, same proxy", "variant": "emphasis" },
+    { "id": "l7-b1", "from": "l7", "to": "b1", "label": "per request" },
+    { "id": "l7-b2", "from": "l7", "to": "b2" },
+    { "id": "l7-b3", "from": "l7", "to": "b3", "label": "probe only", "variant": "security" },
+    { "id": "b1-s", "from": "b1", "to": "store" },
+    { "id": "b2-s", "from": "b2", "to": "store" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Why layers", "items": ["DNS picks a site, L4 spreads flows cheaply, L7 makes smart per-request choices", "Each layer removes the single point of failure of the layer above"] },
+    { "dot": "rose", "title": "Failure handling", "items": ["Dead backend: ejected after interval x threshold", "Dead L4 node: BGP withdraws it, flows rehash"] }
+  ]
+}

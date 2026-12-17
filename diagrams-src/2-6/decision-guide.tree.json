@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "diagram_type": "tree",
+  "meta": {
+    "title": "Pick a store by its dominant access pattern",
+    "output": "decision-guide.html",
+    "quality_profile": "showcase"
+  },
+  "nodes": [
+    {
+      "id": "root",
+      "label": "Default: one SQL DB",
+      "sublabel": "split off an entity only on a measured misfit"
+    },
+    {
+      "id": "q-tx",
+      "label": "Needs joins + ACID",
+      "parent": "root",
+      "sublabel": "orders, payments, users"
+    },
+    {
+      "id": "q-key",
+      "label": "Huge writes, simple key",
+      "parent": "root",
+      "sublabel": "messages, events, sessions"
+    },
+    {
+      "id": "q-shape",
+      "label": "Other query shape",
+      "parent": "root",
+      "sublabel": "text, hops, scans"
+    },
+    {
+      "id": "rdbms",
+      "label": "Postgres / MySQL",
+      "parent": "q-tx",
+      "sublabel": "replicas, then shard by tenant"
+    },
+    {
+      "id": "newsql",
+      "label": "Distributed SQL",
+      "parent": "q-tx",
+      "sublabel": "only if writes outgrow sharding"
+    },
+    {
+      "id": "kv",
+      "label": "Key-value",
+      "parent": "q-key",
+      "sublabel": "DynamoDB, Redis: get/put by key"
+    },
+    {
+      "id": "wide",
+      "label": "Wide-column",
+      "parent": "q-key",
+      "sublabel": "Cassandra, ScyllaDB: key + sort"
+    },
+    {
+      "id": "search",
+      "label": "Search index",
+      "parent": "q-shape",
+      "sublabel": "full-text, facets; fed by CDC"
+    },
+    {
+      "id": "graph",
+      "label": "Graph DB",
+      "parent": "q-shape",
+      "sublabel": "many-hop traversals"
+    },
+    {
+      "id": "olap",
+      "label": "Column warehouse",
+      "parent": "q-shape",
+      "sublabel": "scans + aggregates; fed by CDC"
+    }
+  ],
+  "layout": {
+    "nodeW": 160,
+    "nodeMaxW": 220
+  }
+}

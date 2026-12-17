@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 6: Essentials at Scale · System Design from First Principles</title>
+<meta name="description" content="Bloom filters, consistent hashing, communication protocols, blob storage and big data: five primitives that each skip work every request would otherwise pay for.">
+<meta property="og:title" content="Stage 6: Essentials at Scale">
+<meta property="og:description" content="Bloom filters, consistent hashing, communication protocols, blob storage and big data: five primitives that each skip work every request would otherwise pay for.">
+<meta name="theme-color" content="#4338ca">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234338ca'/%3E%3Ctext x='32' y='42' font-size='28' text-anchor='middle' fill='white' font-family='system-ui' font-weight='700'%3ESD%3C/text%3E%3C/svg%3E">
+<script>(function(){try{var t=localStorage.getItem('sdfp-theme');if(!t)t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}})()</script>
+<link rel="stylesheet" href="../../assets/site.css">
+</head>
+<body class="" data-rel="../../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <button class="icon-btn menu-btn" id="menuBtn" aria-label="Toggle course contents" aria-controls="sidebar">☰</button>
+  <a class="brand" href="../../index.html"><span class="brand-mark">SD</span><span class="brand-text">System Design from First Principles</span></a>
+  <div class="search" role="search">
+    <input id="searchInput" type="search" placeholder="Search topics…  ( / )" autocomplete="off" aria-label="Search the course">
+    <div id="searchResults" class="search-results" hidden></div>
+  </div>
+  <button class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+</header>
+<div class="shell with-sidebar">
+  <nav class="sidebar" id="sidebar" aria-label="Course contents">
+  <div class="sidebar-head"><a href="../../index.html" class="sidebar-home">Course home</a><span class="sidebar-progress" data-progress-total="35"></span></div>
+  <a class="side-link" href="../../method.html">The first-principles method</a>
+  <details class="side-stage">
+    <summary><span class="side-num">1</span><span>Introduction to System Design</span></summary>
+    <a class="side-link stage-link" href="../../stages/01-foundations/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="1.1" href="../../stages/01-foundations/1-1-what-is-system-design.html"><span class="side-id">1.1</span>What is system design?</a>
+    <a class="side-link topic-link" data-topic="1.2" href="../../stages/01-foundations/1-2-how-to-approach-system-design.html"><span class="side-id">1.2</span>How to approach System Design?</a>
+    <a class="side-link topic-link" data-topic="1.3" href="../../stages/01-foundations/1-3-how-to-know-you-built-a-good-system.html"><span class="side-id">1.3</span>How to understand that you have built a good system?</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">2</span><span>Databases</span></summary>
+    <a class="side-link stage-link" href="../../stages/02-databases/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="2.1" href="../../stages/02-databases/2-1-relational-databases.html"><span class="side-id">2.1</span>Relational databases</a>
+    <a class="side-link topic-link" data-topic="2.2" href="../../stages/02-databases/2-2-database-isolation-levels.html"><span class="side-id">2.2</span>Database Isolation Levels</a>
+    <a class="side-link topic-link" data-topic="2.3" href="../../stages/02-databases/2-3-scaling-databases.html"><span class="side-id">2.3</span>Scaling Databases</a>
+    <a class="side-link topic-link" data-topic="2.4" href="../../stages/02-databases/2-4-sharding-and-partitioning.html"><span class="side-id">2.4</span>Sharding and Partitioning</a>
+    <a class="side-link topic-link" data-topic="2.5" href="../../stages/02-databases/2-5-non-relational-databases.html"><span class="side-id">2.5</span>Non-relational Databases</a>
+    <a class="side-link topic-link" data-topic="2.6" href="../../stages/02-databases/2-6-picking-the-right-database.html"><span class="side-id">2.6</span>Picking the right database</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">3</span><span>Caching</span></summary>
+    <a class="side-link stage-link" href="../../stages/03-caching/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="3.1" href="../../stages/03-caching/3-1-understanding-caching.html"><span class="side-id">3.1</span>Understanding Caching</a>
+    <a class="side-link topic-link" data-topic="3.2" href="../../stages/03-caching/3-2-populating-and-scaling-caches.html"><span class="side-id">3.2</span>Populating and Scaling Caches</a>
+    <a class="side-link topic-link" data-topic="3.3" href="../../stages/03-caching/3-3-caching-at-different-levels-of-architecture.html"><span class="side-id">3.3</span>Caching at different levels of architecture</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">4</span><span>Asynchronous Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/04-asynchronous-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="4.1" href="../../stages/04-asynchronous-systems/4-1-message-queues.html"><span class="side-id">4.1</span>Message Queues</a>
+    <a class="side-link topic-link" data-topic="4.2" href="../../stages/04-asynchronous-systems/4-2-message-streams-and-kafka-essentials.html"><span class="side-id">4.2</span>Message Streams and Kafka Essentials</a>
+    <a class="side-link topic-link" data-topic="4.3" href="../../stages/04-asynchronous-systems/4-3-real-time-pubsub.html"><span class="side-id">4.3</span>Real-time PubSub</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">5</span><span>Resiliency</span></summary>
+    <a class="side-link stage-link" href="../../stages/05-resiliency/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="5.1" href="../../stages/05-resiliency/5-1-load-balancers.html"><span class="side-id">5.1</span>Load Balancers</a>
+    <a class="side-link topic-link" data-topic="5.2" href="../../stages/05-resiliency/5-2-circuit-breakers.html"><span class="side-id">5.2</span>Circuit Breakers</a>
+    <a class="side-link topic-link" data-topic="5.3" href="../../stages/05-resiliency/5-3-data-redundancy-and-recovery.html"><span class="side-id">5.3</span>Data Redundancy and Recovery</a>
+    <a class="side-link topic-link" data-topic="5.4" href="../../stages/05-resiliency/5-4-leader-election.html"><span class="side-id">5.4</span>Leader Election for auto-recovery</a>
+  </details>
+  <details class="side-stage" open>
+    <summary><span class="side-num">6</span><span>Essentials at Scale</span></summary>
+    <a class="side-link stage-link active" href="../../stages/06-essentials-at-scale/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="6.1" href="../../stages/06-essentials-at-scale/6-1-bloom-filters.html"><span class="side-id">6.1</span>Bloom Filters</a>
+    <a class="side-link topic-link" data-topic="6.2" href="../../stages/06-essentials-at-scale/6-2-consistent-hashing.html"><span class="side-id">6.2</span>Consistent Hashing</a>
+    <a class="side-link topic-link" data-topic="6.3" href="../../stages/06-essentials-at-scale/6-3-client-server-and-communication-protocols.html"><span class="side-id">6.3</span>Client-server and Communication Protocols</a>
+    <a class="side-link topic-link" data-topic="6.4" href="../../stages/06-essentials-at-scale/6-4-blob-storage-and-s3.html"><span class="side-id">6.4</span>Blob Storage and S3</a>
+    <a class="side-link topic-link" data-topic="6.5" href="../../stages/06-essentials-at-scale/6-5-introduction-to-big-data.html"><span class="side-id">6.5</span>Introduction to Big Data</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">7</span><span>Consumer-Facing Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/07-consumer-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="7.1" href="../../stages/07-consumer-systems/7-1-ecommerce-product-listing.html"><span class="side-id">7.1</span>Designing e-Commerce Product Listing</a>
+    <a class="side-link topic-link" data-topic="7.2" href="../../stages/07-consumer-systems/7-2-tinder-feed.html"><span class="side-id">7.2</span>Designing Tinder Feed</a>
+    <a class="side-link topic-link" data-topic="7.3" href="../../stages/07-consumer-systems/7-3-scaling-notifications.html"><span class="side-id">7.3</span>Designing and Scaling Notifications</a>
+    <a class="side-link topic-link" data-topic="7.4" href="../../stages/07-consumer-systems/7-4-twitter-trends.html"><span class="side-id">7.4</span>Designing Twitter Trends</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">8</span><span>Common Utilities</span></summary>
+    <a class="side-link stage-link" href="../../stages/08-common-utilities/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="8.1" href="../../stages/08-common-utilities/8-1-designing-url-shorteners.html"><span class="side-id">8.1</span>Designing URL Shorteners</a>
+    <a class="side-link topic-link" data-topic="8.2" href="../../stages/08-common-utilities/8-2-designing-api-rate-limiter.html"><span class="side-id">8.2</span>Designing API Rate Limiter</a>
+    <a class="side-link topic-link" data-topic="8.3" href="../../stages/08-common-utilities/8-3-designing-realtime-abuse-masker.html"><span class="side-id">8.3</span>Designing Realtime Abuse Masker</a>
+    <a class="side-link topic-link" data-topic="8.4" href="../../stages/08-common-utilities/8-4-designing-web-crawler.html"><span class="side-id">8.4</span>Designing Web Crawler</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">9</span><span>Critical Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/09-critical-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="9.1" href="../../stages/09-critical-systems/9-1-designing-github-gists.html"><span class="side-id">9.1</span>Designing GitHub Gists</a>
+    <a class="side-link topic-link" data-topic="9.2" href="../../stages/09-critical-systems/9-2-designing-fraud-detection.html"><span class="side-id">9.2</span>Designing Fraud Detection</a>
+    <a class="side-link topic-link" data-topic="9.3" href="../../stages/09-critical-systems/9-3-designing-recommendation-engine.html"><span class="side-id">9.3</span>Designing Recommendation Engine</a>
+  </details>
+  <a class="side-link" href="../../capstones.html">Capstones &amp; design rubric</a>
+  <a class="side-link" href="../../reading-list.html">Reading list: blogs &amp; papers</a>
+</nav>
+  <main id="main" class="main">
+<article class="article wide">
+<nav class="crumbs"><a href="../../index.html">Home</a> / <span>Stage 6</span></nav>
+<header class="stage-hero">
+  <p class="eyebrow">Stage 6 · Essentials at Scale</p>
+  <h1>Essentials at Scale</h1>
+  <p class="big-q">Which data structures, protocols and storage primitives let one design survive 100× growth without 100× the cost?</p>
+  <div class="meta-row"><span class="chip">5 topics</span><span class="chip">≈ 1.8 h reading</span><span class="chip stage-progress" data-stage-topics="6.1,6.2,6.3,6.4,6.5"></span></div>
+</header>
+<section class="prose"><p>The first five stages gave you the big building blocks: databases, caches, queues and the patterns that keep them alive under failure. This stage is about the smaller primitives that sit inside those blocks and decide whether they still work at 100 times the load. They share one idea: <strong>do less work per request</strong>. A Bloom filter skips disk reads for keys that are not there. Consistent hashing skips moving data when a node joins or dies. The right protocol skips handshakes, bytes and empty polls. Presigned uploads to blob storage skip your servers entirely. Columnar big-data formats skip the rows and columns a query does not need.</p><p>Read the topics roughly in the order a request meets them. <strong>6.3</strong> is how the client talks to you at all, priced in round trips. <strong>6.2</strong> decides which node owns a key without a central lookup. <strong>6.1</strong> decides, on that node, whether looking is even worth it. <strong>6.4</strong> handles the large bytes (images, video, backups) that do not belong in a database, and <strong>6.5</strong> covers what happens to the firehose of events and logs once you want to analyse them.</p><p>After this stage you should be able to size a filter, explain why mod-N sharding melts down on scale-out, count the round trips in a connection, pick between polling, SSE and WebSockets, design an upload path that never touches your app servers, and sketch a basic batch and streaming data platform.</p></section>
+<figure class="diagram" id="fig-stage-map">
+  <a class="diagram-frame" href="../../diagrams/s6/stage-map.html" target="_blank" rel="noopener noreferrer" aria-label="Open interactive diagram: Stage 6 map: doing less work per request">
+    <img class="only-light" src="../../diagrams/s6/stage-map.light.svg" alt="Stage 6 map: doing less work per request" loading="lazy" decoding="async">
+    <img class="only-dark" src="../../diagrams/s6/stage-map.dark.svg" alt="Stage 6 map: doing less work per request" loading="lazy" decoding="async">
+  </a>
+  <figcaption><strong>Stage 6 map: doing less work per request.</strong> Follow a request: the protocol gets it to you cheaply, consistent hashing finds the owner node, a Bloom filter skips pointless reads; big bytes go to blob storage and events feed the big-data platform. <a class="diagram-open" href="../../diagrams/s6/stage-map.html" target="_blank" rel="noopener noreferrer">Open interactive diagram ↗</a></figcaption>
+</figure>
+<h2>Topics in this stage</h2>
+<ol class="topic-list">
+<li><a class="topic-card" href="../../stages/06-essentials-at-scale/6-1-bloom-filters.html" data-topic="6.1">
+  <span class="topic-id">6.1</span>
+  <span class="topic-body"><strong>Bloom Filters</strong><span class="muted">Answer &quot;have I seen this key?&quot; in about 10 bits per key: definitely no, or probably yes, so most misses never touch disk.</span></span>
+  <span class="topic-meta">20 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/06-essentials-at-scale/6-2-consistent-hashing.html" data-topic="6.2">
+  <span class="topic-id">6.2</span>
+  <span class="topic-body"><strong>Consistent Hashing</strong><span class="muted">Map keys to nodes so that adding or losing a node moves only about 1/N of the keys instead of nearly all of them.</span></span>
+  <span class="topic-meta">20 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/06-essentials-at-scale/6-3-client-server-and-communication-protocols.html" data-topic="6.3">
+  <span class="topic-id">6.3</span>
+  <span class="topic-body"><strong>Client-server and Communication Protocols</strong><span class="muted">How clients and servers talk: TCP vs QUIC, HTTP/1.1 vs 2 vs 3, polling vs SSE vs WebSockets, and REST vs gRPC vs GraphQL, priced in round trips.</span></span>
+  <span class="topic-meta">24 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/06-essentials-at-scale/6-4-blob-storage-and-s3.html" data-topic="6.4">
+  <span class="topic-id">6.4</span>
+  <span class="topic-body"><strong>Blob Storage and S3</strong><span class="muted">Why big immutable files live in object storage, how S3-like systems stay durable cheaply, and how presigned multipart uploads keep bytes off your servers.</span></span>
+  <span class="topic-meta">22 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/06-essentials-at-scale/6-5-introduction-to-big-data.html" data-topic="6.5">
+  <span class="topic-id">6.5</span>
+  <span class="topic-body"><strong>Introduction to Big Data</strong><span class="muted">When data outgrows one machine: batch vs stream, MapReduce to Spark, columnar Parquet, partitioned lakehouses, and sketches like HyperLogLog.</span></span>
+  <span class="topic-meta">24 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+</ol>
+<div class="callout note"><strong>What's next</strong><p>You now have a full toolbox: storage, caching, async processing, resiliency and the scale primitives from this stage. What remains is putting them together under real product constraints, where the hard part is choosing which tool fits which requirement. Stage 7, <strong>Consumer-facing system designs</strong>, does exactly that for an e-commerce product listing, a Tinder-style feed, a notification system and Twitter-style trends, using the round-trip, hashing and filtering arithmetic you practised here.</p></div>
+<nav class="pager">
+  <a class="pager-prev" href="../../stages/05-resiliency/index.html"><span>← Stage 5</span><strong>Resiliency</strong></a>
+  <a class="pager-next" href="../../stages/07-consumer-systems/index.html"><span>Stage 7 →</span><strong>Consumer-Facing Systems</strong></a>
+</nav>
+</article>
+  </main>
+</div>
+<footer class="footer">
+  <p>System Design from First Principles · Free, self-paced, open source. Syllabus inspired by Arpit Bhayani's <em>System Design for Beginners</em>. Diagrams rendered with <a href="https://github.com/tt-a1i/archify" target="_blank" rel="noopener noreferrer">Archify</a>. Progress is stored only in your browser.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/site.js"></script>
+</body>
+</html>

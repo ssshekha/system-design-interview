@@ -1,0 +1,358 @@
+{
+  "id": "2.2",
+  "stage": 2,
+  "slug": "database-isolation-levels",
+  "title": "Database Isolation Levels",
+  "summary": "What can go wrong when transactions run at the same time, what each isolation level really prevents in Postgres and MySQL, and how to protect an invariant.",
+  "readingMinutes": 24,
+  "level": "core",
+  "prerequisites": [
+    "2.1"
+  ],
+  "learningGoals": [
+    "Draw a two-transaction timeline for each anomaly: dirty read, non-repeatable read, phantom, lost update and write skew",
+    "Explain how MVCC snapshots let readers and writers proceed without blocking each other",
+    "Predict which anomalies Read Committed, Repeatable Read and Serializable allow in Postgres and in MySQL InnoDB",
+    "Choose the cheapest correct fix for a race: an atomic update, a row lock, a version check, a constraint, or Serializable with retries",
+    "Estimate the throughput ceiling of a hot row protected by a lock"
+  ],
+  "hook": "<p>A hospital scheduling app has one rule: at least one doctor must be on call. Alice and Bob are both on call tonight and both feel ill. At 21:00:00.120 Alice taps \"go off call\"; at 21:00:00.135 Bob does the same. The code is careful: each request runs <code>SELECT count(*) FROM doctors WHERE on_call</code>, sees 2, and only then updates its own row. Both requests run inside transactions. Both succeed. Nobody is on call.</p>\n<p>No error, no deadlock, no log line. The database did exactly what its default isolation level promised; the promise was just weaker than the developer assumed. Races like this cost real money elsewhere: two people buy the last ticket, a coupon is redeemed twice, a balance goes negative.</p>\n<p>This chapter is about that promise. You will learn the five things that can go wrong when transactions overlap, which ones each isolation level actually prevents (the labels mean different things in different databases), and the small set of tools that make a specific invariant safe without slowing everything down.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>Shared spreadsheet vs. personal photocopies</strong><p>Imagine a team editing one shared spreadsheet. If everyone types into the live sheet, you see half-finished edits (dirty reads), numbers change while you are summing a column (non-repeatable reads), and two people overwrite each other's cells (lost updates). One fix is a talking stick: only one person edits at a time. Correct, but everyone else waits.</p><p>A smarter office gives each person a <strong>photocopy</strong> of the sheet as it was when they started. You can read your copy in peace, and your reading never blocks anyone's writing. When you hand your changes back, the office checks whether anyone else changed the same cells meanwhile. That is MVCC with snapshot isolation. The catch: if you and a colleague each decide something from your own photocopy and edit <em>different</em> cells, the office sees no conflict, yet the combined result can break a rule neither of you would have broken alone.</p></div>\n<p><strong>Isolation</strong>, the I in ACID, is the promise that concurrent transactions do not see each other's half-done work. <strong>Serializable</strong>, the strongest level, means the outcome equals <em>some</em> one-at-a-time order of the transactions. Every weaker level trades away some of that guarantee for less waiting. The skill is knowing exactly what you gave up.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting isolation concerns entirely. If transactions never read-then-write shared data (an append-only event log, inserts with unique IDs, single atomic <code>UPDATE ... SET n = n + 1</code> statements), the default Read Committed level is fine and you need nothing else. Many services live here happily.</p><p>It comes back the moment code <strong>reads a value, decides something in application memory, and writes based on that decision</strong>: check a balance then debit, check seats then book, check on-call count then leave. Each of those is a race window. If two requests can overlap inside it, and they will once you have real traffic, you need the database to referee.</p>",
+    "essence": "<p>Give each transaction the <strong>illusion that it runs alone</strong>, without actually running transactions one at a time, and know precisely where that illusion leaks.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Wrapping code in a transaction makes it race-free.\" At Read Committed, a transaction gives atomicity, not protection against read-then-write races.",
+        "\"Repeatable Read means the same thing everywhere.\" Postgres Repeatable Read is snapshot isolation and detects lost updates; MySQL's does not; Oracle's 'Serializable' is snapshot isolation.",
+        "\"The ANSI SQL standard precisely defines the levels.\" Berenson et al. (1995) showed its definitions are ambiguous and omit lost update, read skew and write skew.",
+        "\"Serializable is too slow to use.\" Postgres SSI often costs only a few percent over snapshot isolation; the real cost is handling retries."
+      ],
+      "kept": [
+        "Real concurrency produces interleavings; any read-decide-write sequence can be interleaved with another.",
+        "A lock held across a network round trip holds up every waiter for at least that round trip.",
+        "Optimistic schemes must abort some transactions, so the application must be able to retry.",
+        "Keeping old row versions costs storage until no transaction can still see them."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "A same-datacenter round trip is ≈ 0.5 ms, so a row lock held across one app round trip caps that row at ≈ 2,000 transactions per second.",
+        "why": "Locking is correct but serializes everyone who touches the hot row; the cap comes from latency, not CPU."
+      },
+      {
+        "fact": "Postgres defaults to Read Committed; MySQL InnoDB defaults to Repeatable Read.",
+        "why": "The same application code has different race behavior on the two databases."
+      },
+      {
+        "fact": "Postgres transaction IDs are 32-bit (about 4 billion); vacuum must freeze old rows before the counter wraps, and the database refuses writes if it gets too close.",
+        "why": "MVCC is not free: old versions and transaction IDs need continuous cleanup."
+      },
+      {
+        "fact": "Serializable isolation in Postgres reports conflicts as SQLSTATE 40001 (serialization_failure), and the transaction must be retried from the start.",
+        "why": "The strongest level shifts work from the database to your retry loop."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: one global lock",
+        "text": "<p>Only one transaction runs at a time. Every history is serial, so every invariant your code checks holds.</p>",
+        "breaks": "Throughput is one transaction at a time. At 2 ms per transaction that is 500 per second for the whole database, whatever the hardware."
+      },
+      {
+        "title": "v1: row locks held until commit (two-phase locking)",
+        "text": "<p>Take a shared lock to read a row and an exclusive lock to write it, and hold them all until commit. Unrelated transactions now run in parallel. Add range (predicate or next-key) locks and you get true serializability.</p>",
+        "breaks": "Readers block writers and writers block readers. A long report locks the rows it read for minutes; deadlocks appear and one transaction must be killed."
+      },
+      {
+        "title": "v2: MVCC snapshots",
+        "text": "<p>Keep multiple versions of each row, tagged with the transaction that created and deleted them. A reader sees the versions committed before its snapshot and never waits for a writer. Writers still lock rows against other writers. This is Read Committed and Snapshot Isolation.</p>",
+        "breaks": "Write skew slips through: two transactions read the same condition, write different rows, and break an invariant. Old versions pile up and must be vacuumed."
+      },
+      {
+        "title": "v3: serializable snapshot isolation, or explicit locks on the invariant",
+        "text": "<p>Either let the database track read/write dependencies and abort a transaction that might produce a non-serial result (SSI), or lock exactly what the invariant depends on (<code>SELECT ... FOR UPDATE</code>, a constraint, a lock row). Readers still never block.</p>",
+        "breaks": "Correctness now depends on retry loops and on keeping transactions short. Long transactions still bloat tables, and hot rows still serialize."
+      }
+    ],
+    "validate": "<p>Prove isolation with a test that forces the interleaving, not with load and hope. Open two sessions, step them through the exact timeline (read in T1, read in T2, write in T1, write in T2, commit both), and assert the invariant afterwards. Kleppmann's Hermitage suite does exactly this for each anomaly and engine. In production, monitor the rate of SQLSTATE 40001 and 40P01 (deadlock) errors and retries, lock wait time, the age of the oldest open transaction, and dead-tuple counts.</p><p><strong>What breaks it:</strong> a transaction that stays open while it calls an external API (holds locks and pins old versions), a retry loop that retries only the last statement instead of the whole transaction, and assuming an isolation level behaves the same after migrating from MySQL to Postgres (or to a managed variant: Jepsen found Amazon RDS for PostgreSQL Multi-AZ clusters violating snapshot isolation).</p>"
+  },
+  "sections": [
+    {
+      "id": "anomalies",
+      "heading": "The five anomalies, as timelines",
+      "body": "<p>An <strong>anomaly</strong> is a result that could not happen if the transactions had run one after another. Learn them as timelines of two transactions, T1 and T2, because that is how you will spot them in code review.</p>\n<p><strong>1. Dirty read: seeing uncommitted data.</strong></p>\n<pre><code>T1: UPDATE accounts SET balance = 0 WHERE id = 1;   -- not committed\nT2: SELECT balance FROM accounts WHERE id = 1;      -- sees 0\nT1: ROLLBACK;                                       -- 0 never existed</code></pre>\n<p>T2 acted on a value that was never real. Every practical level from Read Committed up prevents this. (The related <strong>dirty write</strong>, overwriting another transaction's uncommitted write, is prevented at every level by row write locks.)</p>\n<p><strong>2. Non-repeatable read (read skew): the same query, different answers.</strong></p>\n<pre><code>T1: SELECT balance FROM accounts WHERE id = 1;   -- 500\nT2: UPDATE accounts SET balance = 400 WHERE id = 1; COMMIT;\nT1: SELECT balance FROM accounts WHERE id = 1;   -- 400</code></pre>\n<p>Within one transaction, data changed under you. The dangerous form is <em>read skew</em>: a report reads account A before a transfer and account B after it, and the total is off by the transfer amount.</p>\n<p><strong>3. Phantom: new rows appear in a range.</strong></p>\n<pre><code>T1: SELECT count(*) FROM bookings WHERE room = 7 AND day = '2026-12-24';  -- 0\nT2: INSERT INTO bookings (room, day) VALUES (7, '2026-12-24'); COMMIT;\nT1: SELECT count(*) ...;                                                  -- 1</code></pre>\n<p>Locking the rows you read cannot stop this, because the new row did not exist when you read. Preventing phantoms needs a snapshot (for reads) or locks on the <em>range</em> (for writes).</p>\n<p><strong>4. Lost update: two read-modify-write cycles.</strong> Both read <code>likes = 100</code>, both compute in application code, both write; the second write erases the first. The diagram below walks through it.</p>\n<p><strong>5. Write skew: same read, different rows.</strong> Both read a condition, each writes a <em>different</em> row based on it, and together they break the condition. The doctors example in the hook is write skew; so is double-booking a meeting room when each booking is its own row. It is the hardest one, because no single row was written twice.</p>",
+      "diagram": "lost-update"
+    },
+    {
+      "id": "levels",
+      "heading": "The four levels, and why the labels lie",
+      "body": "<p>SQL defines four isolation levels. Here is what each means in practice:</p>\n<ul>\n<li><strong>Read Uncommitted</strong>: may see uncommitted data. Almost never used; Postgres silently treats it as Read Committed.</li>\n<li><strong>Read Committed</strong> (Postgres default): each <em>statement</em> sees data committed before that statement began. No dirty reads; everything else is possible.</li>\n<li><strong>Repeatable Read</strong> (MySQL default): rows you have read will not change under you. In Postgres this is implemented as <strong>Snapshot Isolation (SI)</strong>: the whole transaction sees one snapshot taken at its first query.</li>\n<li><strong>Serializable</strong>: the result equals some serial order. No anomalies at all.</li>\n</ul>\n<p>The trouble is that the 1992 ANSI standard defined these levels by the phenomena they forbid, and in 1995 Berenson, Bernstein, Gray and colleagues showed those definitions were ambiguous and incomplete: they did not mention lost update or write skew, and Snapshot Isolation did not fit anywhere. Vendors filled the gaps differently. So the same label buys different guarantees:</p>\n<ul>\n<li><strong>Postgres Repeatable Read</strong> (SI) prevents dirty reads, non-repeatable reads and phantoms (your snapshot never changes). If two transactions update the same row, the second gets <code>ERROR: could not serialize access due to concurrent update</code>, so <strong>lost updates are caught</strong>. Write skew is allowed.</li>\n<li><strong>MySQL InnoDB Repeatable Read</strong> is a hybrid. Plain <code>SELECT</code>s read a snapshot, but <code>UPDATE</code>, <code>DELETE</code> and locking reads (<code>FOR UPDATE</code>) operate on the <em>latest committed</em> rows, using next-key locks on ranges. It <strong>does not detect lost updates</strong>: the second writer simply overwrites. Write skew is allowed.</li>\n<li><strong>Oracle \"Serializable\"</strong> is actually snapshot isolation and allows write skew.</li>\n<li><strong>Postgres Serializable</strong> uses SSI (below). <strong>MySQL Serializable</strong> uses locking: plain reads become shared-lock reads, so readers and writers block each other.</li>\n</ul>\n<p>The table at the end of this chapter summarizes it. The practical rule: never assume; check the engine's documentation and, for anything involving money, write a test that forces the interleaving.</p>"
+    },
+    {
+      "id": "mvcc",
+      "heading": "MVCC: how readers stop blocking writers",
+      "body": "<p><strong>Multi-version concurrency control (MVCC)</strong> keeps several versions of a row so a reader can see an older one while a writer creates a newer one. In Postgres, every row version (a <em>tuple</em>) carries two hidden fields:</p>\n<ul>\n<li><code>xmin</code>: the ID of the transaction that created this version.</li>\n<li><code>xmax</code>: the ID of the transaction that deleted or replaced it (empty if still current).</li>\n</ul>\n<p>An <code>UPDATE</code> does not overwrite: it sets <code>xmax</code> on the old version and inserts a new version with a fresh <code>xmin</code>. A <strong>snapshot</strong> is essentially \"the set of transactions that had committed when I looked\". A version is visible to you if its creator committed before your snapshot and its deleter had not. So a long report and a stream of updates never wait on each other; they simply see different versions.</p>\n<p><strong>Read Committed vs Repeatable Read is just snapshot timing.</strong> Read Committed takes a new snapshot for each statement, so the second <code>SELECT</code> sees T2's committed change (a non-repeatable read). Repeatable Read takes one snapshot for the whole transaction, so both <code>SELECT</code>s agree.</p>\n<p>Writers still need locks against <em>other writers</em>. When T2 tries to update a row T1 has updated but not yet committed, T2 waits. When T1 commits: at Read Committed, T2 re-reads the new version and applies its change to that (which is why <code>SET likes = likes + 5</code> is safe); at Repeatable Read, T2 is aborted with a serialization error, because the version its snapshot saw is gone.</p>\n<p><strong>The cost: old versions and vacuum.</strong> Dead versions stay in the table until no running transaction could still see them; then <code>VACUUM</code> reclaims the space. One transaction left open for an hour pins every version created in that hour. <strong>Worked example:</strong> a table taking 5,000 updates per second, with a one-hour idle-in-transaction session, accumulates 5,000 × 3,600 = 18 million dead versions that cannot be cleaned up. The table and its indexes bloat, scans slow down, and when the session finally ends vacuum has a huge backlog. Postgres also has to \"freeze\" old rows before its 32-bit transaction counter wraps around; at extreme write rates this is a real operational limit (one of the reasons Notion sharded). InnoDB stores old versions in a separate undo log instead, with the same underlying cost: a long transaction makes the undo history grow.</p>"
+    },
+    {
+      "id": "locking",
+      "heading": "Locks, two-phase locking and deadlocks",
+      "body": "<p>Before MVCC, and still underneath it for writes, databases used locks. <strong>Two-phase locking (2PL)</strong> means a transaction acquires locks as it goes (shared for reads, exclusive for writes) and releases none until it commits. Holding every lock to the end is what makes the result serializable, and it is also why readers and writers block each other under pure 2PL.</p>\n<p>To prevent phantoms, a locking database must lock not just existing rows but the <em>gap</em> where a new matching row could be inserted. InnoDB does this with <strong>next-key locks</strong> (a row lock plus the gap before it) on index ranges. If there is no index on the column you filter by, it has to lock far more of the table.</p>\n<p>You use locks directly all the time, even under MVCC:</p>\n<ul>\n<li><code>SELECT ... FOR UPDATE</code>: read the row and lock it as if you were about to write it. Anyone else trying to lock or update it waits until you commit.</li>\n<li><code>SELECT ... FOR SHARE</code>: block writers but allow other readers.</li>\n<li><code>NOWAIT</code> and <code>SKIP LOCKED</code>: fail immediately, or skip rows others have locked. <code>SKIP LOCKED</code> is how many job queues built on Postgres hand out work without contention.</li>\n</ul>\n<p><strong>Deadlocks.</strong> T1 locks row A then wants B; T2 locks B then wants A. Neither can proceed. The database detects the cycle and aborts one of them (Postgres SQLSTATE 40P01). The standard fix is to always lock rows in a consistent order (for example, sorted by id), and to retry on deadlock.</p>\n<p><strong>Worked example: the hot-row ceiling.</strong> A flash sale decrements one <code>stock</code> row. Each request does <code>SELECT ... FOR UPDATE</code>, returns to the app to check the result, then issues the <code>UPDATE</code> and <code>COMMIT</code>: the lock is held for about two app round trips plus execution, say 1.5 ms. Only one transaction can hold it at a time, so that row can serve at most 1 / 0.0015 ≈ 666 purchases per second, no matter how many servers you add. Doing the check and decrement in one statement (<code>UPDATE stock SET n = n - 1 WHERE id = 9 AND n &gt; 0</code>) holds the lock for a fraction of a millisecond and raises the ceiling several times. Beyond that, you split the counter into several rows (buckets) or move it out of the database.</p>"
+    },
+    {
+      "id": "ssi",
+      "heading": "Serializable snapshot isolation: optimistic, with retries",
+      "body": "<p>Snapshot isolation catches write-write conflicts. Write skew is a different pattern: T1 <em>reads</em> something T2 <em>writes</em>, and T2 reads something T1 writes. Each is a <strong>read-write anti-dependency</strong> (\"rw-conflict\"): one transaction read a version that the other then replaced.</p>\n<p><strong>Serializable Snapshot Isolation (SSI)</strong>, used by Postgres since 9.1 (and by CockroachDB in a related form), runs everything on snapshots like SI, but also records what each transaction read using lightweight <strong>SIREAD locks</strong>. These \"locks\" never block anyone; they are bookkeeping. When the database sees a <strong>dangerous structure</strong>, two consecutive rw-conflicts T1 → T2 → T3 where the middle \"pivot\" transaction has both an incoming and an outgoing conflict (T1 and T3 can be the same transaction, as in the doctors example), it aborts one transaction with SQLSTATE 40001.</p>\n<p>Two consequences matter in practice:</p>\n<ul>\n<li><strong>False positives.</strong> SSI does not search for full cycles in the dependency graph; it aborts on the dangerous structure, which is a necessary but not sufficient sign of a real anomaly. Some aborted transactions would have been fine. Coarser tracking (when it runs out of memory it summarizes row-level read locks into page or table locks) raises the rate.</li>\n<li><strong>Retries are mandatory.</strong> Your code must catch 40001 and rerun the <em>whole</em> transaction, including the reads, with a bounded number of attempts and some backoff. A framework-level retry wrapper is the usual answer.</li>\n</ul>\n<p>In Ports and Grittner's 2012 measurements, SSI performed within a few percent of plain snapshot isolation on many benchmarks and far better than strict two-phase locking for read-heavy workloads. Declaring read-only transactions as <code>READ ONLY</code> lets Postgres skip some tracking, and keeping transactions short keeps the abort rate low.</p>\n<p>The diagram shows write skew under Repeatable Read (both commit, invariant broken) and the same pair under Serializable (Bob's commit fails, he retries, sees one doctor left, and stays on call).</p>",
+      "diagram": "write-skew"
+    },
+    {
+      "id": "practical-fixes",
+      "heading": "Fixing races without making everything Serializable",
+      "body": "<p>Serializable is the simplest <em>correct</em> answer, but many teams run Read Committed and protect specific invariants. Pick the narrowest tool that covers the race:</p>\n<ol>\n<li><strong>Atomic update.</strong> Put the read and the write in one statement so the database does the math under its row lock: <code>UPDATE posts SET likes = likes + 1 WHERE id = 42</code>, or <code>UPDATE stock SET n = n - 1 WHERE id = 9 AND n &gt; 0</code> and check the affected-row count. Fixes lost updates on a single row. Cheapest option.</li>\n<li><strong>Pessimistic lock.</strong> <code>SELECT ... FOR UPDATE</code> the rows your decision depends on, then write. For write skew, lock <em>all</em> rows in the condition (every on-call doctor in that shift). Simple, but holds locks for the transaction's duration.</li>\n<li><strong>Optimistic version check.</strong> Store a <code>version</code> column. Read it, then <code>UPDATE ... SET ..., version = version + 1 WHERE id = ? AND version = 7</code>. If zero rows changed, someone else won: reload and retry. No locks held while the user edits a form for 30 seconds, which is why web apps and ORMs use it.</li>\n<li><strong>Constraint.</strong> Let the database reject the bad state: <code>UNIQUE (room_id, slot)</code> makes double booking impossible; Postgres exclusion constraints can reject overlapping time ranges; <code>CHECK (balance &gt;= 0)</code> blocks overdrafts. Strongest and cheapest when the invariant can be expressed this way.</li>\n<li><strong>Materialize the conflict.</strong> When the condition is about rows that may not exist yet (phantoms), create a row that represents it, such as one row per room per day, and lock that row. Two bookings for the same room and day now contend on one row.</li>\n<li><strong>Serializable + retry</strong> for the rest: complex multi-row invariants where getting the locks right by hand is error-prone.</li>\n</ol>\n<div class=\"callout tip\"><strong>Idempotency keys are the same idea</strong><p>A payment API that must not charge twice on a client retry stores each request's idempotency key in a table with a <code>UNIQUE</code> constraint, inside the same transaction as the charge. The second attempt hits the constraint instead of creating a second charge. A constraint turned a race into an error you can handle.</p></div>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "lost-update",
+      "type": "sequence",
+      "title": "Lost update on a counter",
+      "caption": "Both transactions read 100 before either writes, so the second write erases the first. Moving the arithmetic into the UPDATE makes the database apply both increments in turn under its row lock."
+    },
+    {
+      "id": "write-skew",
+      "type": "sequence",
+      "title": "Write skew, and SSI catching it",
+      "caption": "Under Repeatable Read the two UPDATEs touch different rows, so both commit and nobody is on call. Under Serializable, Postgres sees the read-write dependencies, aborts Bob with 40001, and his retry sees the new count."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Jepsen tests Postgres 12.3",
+      "scenario": "In 2020 Jepsen ran randomized concurrent transactions against Postgres and checked the histories for anomalies.",
+      "how": "<p>Serializable mode showed G2-item anomalies (a dependency cycle that should be impossible) because of a bug in conflict detection, fixed in the August 2020 minor releases. Repeatable Read allowed G2-item as well, which is expected because it is snapshot isolation, and is permitted only because of the ambiguous ANSI wording. The lesson: isolation is implemented by code, code has bugs, and the only real proof is a test that checks the anomaly you care about.</p>"
+    },
+    {
+      "name": "Jepsen tests Amazon RDS for PostgreSQL 17.4",
+      "scenario": "Managed databases add replication and failover machinery around the engine.",
+      "how": "<p>Jepsen found that RDS Multi-AZ <em>clusters</em> exhibited Long Fork anomalies, violating the snapshot isolation that a single Postgres node provides, likely because the primary and readable secondaries ordered transactions differently. The trade-off the service makes (readable standbys) changes the isolation you actually get. Read the vendor's caveats for the exact deployment mode you run.</p>"
+    },
+    {
+      "name": "Payments and booking systems",
+      "scenario": "A payment service must not charge twice; a booking system must not sell one seat twice.",
+      "how": "<p>These systems rarely rely on an isolation label alone. They encode the invariant as a <code>UNIQUE</code> constraint (one row per idempotency key, one row per seat per show), or lock a specific row with <code>SELECT ... FOR UPDATE</code>, and keep the transaction short. A duplicate request then fails with a constraint error the API turns into \"already processed\", rather than silently succeeding twice.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Which anomalies each level allows (✓ = can happen, ✗ = prevented)",
+    "headers": [
+      "Level (engine)",
+      "Dirty read",
+      "Non-repeatable read",
+      "Phantom",
+      "Lost update",
+      "Write skew"
+    ],
+    "rows": [
+      [
+        "Read Uncommitted (ANSI; Postgres runs it as Read Committed)",
+        "✓",
+        "✓",
+        "✓",
+        "✓",
+        "✓"
+      ],
+      [
+        "Read Committed (Postgres default; MySQL)",
+        "✗",
+        "✓",
+        "✓",
+        "✓",
+        "✓"
+      ],
+      [
+        "Repeatable Read, MySQL InnoDB (default)",
+        "✗",
+        "✗ for plain SELECTs",
+        "✗ for plain SELECTs; locking reads use next-key locks",
+        "✓ (not detected)",
+        "✓"
+      ],
+      [
+        "Repeatable Read, Postgres (Snapshot Isolation)",
+        "✗",
+        "✗",
+        "✗",
+        "✗ (second writer aborts, 40001)",
+        "✓"
+      ],
+      [
+        "Serializable, Postgres (SSI)",
+        "✗",
+        "✗",
+        "✗",
+        "✗",
+        "✗ (aborts with 40001; retry)"
+      ],
+      [
+        "Serializable, MySQL InnoDB (locking)",
+        "✗",
+        "✗",
+        "✗",
+        "✗",
+        "✗ (via locks; expect waits and deadlocks)"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Default isolation",
+      "value": "Postgres: Read Committed; MySQL InnoDB: Repeatable Read",
+      "note": "same code, different races"
+    },
+    {
+      "label": "Hot-row ceiling",
+      "value": "≈ 1 / lock-hold time",
+      "note": "lock held 0.5 ms → ≈ 2,000 tx/s on that row"
+    },
+    {
+      "label": "Postgres transaction ID space",
+      "value": "32-bit (≈ 4 billion)",
+      "note": "vacuum must freeze old rows well before wraparound (≈ 2 billion horizon)"
+    },
+    {
+      "label": "Serialization failure code",
+      "value": "SQLSTATE 40001",
+      "note": "deadlock is 40P01; retry the whole transaction for both"
+    },
+    {
+      "label": "SSI overhead vs SI",
+      "value": "often within a few percent",
+      "note": "Ports & Grittner, VLDB 2012; abort rate depends on contention"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Checking a condition with SELECT and then writing, at Read Committed, and assuming the transaction makes it safe.",
+      "fix": "Use an atomic UPDATE with the condition in the WHERE clause, SELECT ... FOR UPDATE, a constraint, or Serializable. The transaction alone only gives atomicity."
+    },
+    {
+      "mistake": "Turning on Serializable without a retry loop.",
+      "fix": "Wrap the whole transaction in a retry (3–5 attempts, jittered backoff) on 40001 and 40P01, re-running the reads too. Make the transaction's side effects (emails, API calls) happen after commit."
+    },
+    {
+      "mistake": "Porting code from Postgres to MySQL (or the reverse) and keeping 'Repeatable Read' as if it meant the same thing.",
+      "fix": "MySQL RR does not detect lost updates; Postgres RR does. Re-test every read-modify-write path with forced interleavings after a migration."
+    },
+    {
+      "mistake": "Leaving transactions open while waiting on the network or a user (idle in transaction).",
+      "fix": "Keep transactions short and do external calls outside them. Set idle_in_transaction_session_timeout and alert on the oldest transaction age; long transactions hold locks and block vacuum."
+    },
+    {
+      "mistake": "Locking rows in different orders in different code paths.",
+      "fix": "Always lock in a consistent order (e.g. ascending id) to avoid deadlocks, and still handle 40P01 with a retry."
+    }
+  ],
+  "interview": "<p>Isolation shows up whenever a design has a check-then-act step: inventory, wallets, bookings, coupons, rate limits stored in a table. A strong answer names the anomaly (\"two requests both see one seat left: that's write skew if seats are rows, lost update if it's a counter\"), picks the narrowest fix (a conditional UPDATE, a unique constraint, or a row lock), and says what it costs (\"this row is now hot; at 1 ms lock hold it caps at about 1,000 bookings per second per show, which is fine\"). Mentioning that Serializable needs retries, and that isolation names differ between Postgres and MySQL, sets you apart.</p>",
+  "quiz": [
+    {
+      "q": "Two requests run UPDATE accounts SET balance = balance - 30 WHERE id = 1 at the same time, at Read Committed, starting from 100. What is the final balance, and why is this not a lost update?",
+      "a": "<p>40. The first UPDATE locks the row and writes 70. The second waits on that row lock; when the first commits, Read Committed re-reads the latest committed version (70) and applies its own change, writing 40. A lost update needs the read to happen in application code, so the write is based on a stale value. Here the read and write are one statement, evaluated under the row lock.</p>"
+    },
+    {
+      "q": "Explain write skew with the doctors example, and say why Snapshot Isolation does not stop it but SSI does.",
+      "a": "<p>Alice and Bob each run <code>SELECT count(*) ... WHERE on_call</code>, both see 2, and each updates <em>their own</em> row to off call. Under Snapshot Isolation, each transaction reads from its own snapshot, and SI only detects two transactions writing the <em>same</em> row, so both commit and nobody is on call. SSI also tracks reads: Alice read Bob's row, which Bob then changed, and vice versa. That pair of read-write anti-dependencies forms a dangerous structure, so Postgres aborts one transaction with 40001. On retry, the count is 1 and the code refuses.</p>"
+    },
+    {
+      "q": "Your service runs on MySQL InnoDB at the default Repeatable Read. Code does SELECT stock, computes stock - 1 in Python, then UPDATE ... SET stock = ?. Is it safe? What would change on Postgres Repeatable Read?",
+      "a": "<p>Not safe. InnoDB's plain SELECT reads a snapshot, but the UPDATE writes to the latest row with no check that the value you read is still current, so two concurrent buyers can both write 9 from a starting 10: a lost update. InnoDB RR does not detect this. On Postgres Repeatable Read, the second transaction to update that row would fail with \"could not serialize access due to concurrent update\" (40001), so the lost update is prevented, though you still need a retry. On either engine, the simplest fix is <code>UPDATE ... SET stock = stock - 1 WHERE id = ? AND stock &gt; 0</code>.</p>"
+    },
+    {
+      "q": "A reporting job keeps a Postgres transaction open for 2 hours while the orders table takes 3,000 updates per second. What happens, and why?",
+      "a": "<p>MVCC keeps every old row version that the report's snapshot might still need, so vacuum cannot remove any version that became dead during those 2 hours: about 3,000 × 7,200 ≈ 21.6 million dead versions. The table and its indexes bloat, queries read more pages, and vacuum faces a large backlog afterwards. Fixes: run the report on a replica or with a shorter transaction, export in chunks, and alert on the oldest transaction age.</p>"
+    },
+    {
+      "q": "Why can SSI abort a transaction that would not actually have caused an anomaly, and what must the application do about it?",
+      "a": "<p>SSI does not build the full dependency graph and look for cycles, which would be expensive. It aborts when it sees a dangerous structure: two consecutive read-write anti-dependencies around a pivot transaction. Every non-serializable history contains such a structure, but not every such structure completes a cycle, so some aborts are false positives. Coarsening of read tracking under memory pressure adds more. The application must treat 40001 as normal: retry the whole transaction, with a bounded number of attempts and backoff, and keep transactions short to reduce conflicts.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Reproduce every anomaly in two terminals, then fix each one",
+    "lang": "SQL (psql) plus Python with psycopg, Postgres in Docker",
+    "goal": "<p>You will force each anomaly from this chapter to happen on a real Postgres, watch which isolation level stops it, and then write a small concurrent program that proves your fix holds under load. This turns the table above from something to memorize into something you have seen.</p>",
+    "steps": [
+      "Start Postgres bound to localhost: <code>docker run -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=dev postgres:16</code>. Create <code>doctors(name text primary key, on_call bool)</code> with Alice and Bob on call, and <code>counters(id int primary key, n int)</code> with one row at 100.",
+      "Open two psql sessions side by side. Non-repeatable read: in session 1 <code>BEGIN; SELECT n FROM counters;</code>, in session 2 update n and commit, in session 1 select again. Repeat with <code>BEGIN ISOLATION LEVEL REPEATABLE READ</code> in session 1 and note the difference.",
+      "Lost update: in both sessions <code>BEGIN; SELECT n FROM counters;</code> then each runs <code>UPDATE counters SET n = &lt;value read + 10&gt;;</code> and commits. Do it at Read Committed (one update vanishes) and at Repeatable Read (the second update errors with 40001).",
+      "Write skew: in both sessions <code>BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM doctors WHERE on_call;</code> then session 1 sets Alice off and session 2 sets Bob off; commit both. Reset and repeat with <code>ISOLATION LEVEL SERIALIZABLE</code>.",
+      "Write a Python script that starts 50 threads, each doing 100 'like' increments as read-in-Python-then-write at Read Committed. Print the final count versus the expected 5,100.",
+      "Fix the script three ways and rerun each: (a) <code>SET n = n + 1</code>; (b) a <code>version</code> column with <code>WHERE version = ?</code> and retry on zero rows updated; (c) Serializable with a retry loop on <code>psycopg.errors.SerializationFailure</code>. Record throughput and the number of retries for each.",
+      "Optional: run Kleppmann's Hermitage tests against Postgres and MySQL and compare the results with this chapter's table."
+    ],
+    "checks": [
+      "At Read Committed the naive script ends well below 5,100; all three fixed versions end at exactly 5,100.",
+      "Under Serializable, the write-skew experiment leaves at least one doctor on call, and the losing session reports SQLSTATE 40001.",
+      "You can state, for each fix, its throughput and retry count, and explain why the atomic UPDATE is fastest."
+    ]
+  },
+  "keyTakeaways": [
+    "Anomalies come from read-decide-write sequences that interleave; learn dirty read, non-repeatable read, phantom, lost update and write skew as two-transaction timelines.",
+    "MVCC gives each transaction a snapshot so readers never block writers; Read Committed takes a snapshot per statement, Repeatable Read one per transaction.",
+    "Isolation labels differ by engine: Postgres Repeatable Read catches lost updates, MySQL's does not, and neither stops write skew.",
+    "Serializable (SSI in Postgres) prevents all of them but aborts some transactions, including false positives, so you must retry on 40001.",
+    "Often the best fix is narrower: an atomic UPDATE, a unique or check constraint, a version column, or locking exactly the rows the invariant depends on."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "\"Transactions: myths, surprises and opportunities\" by Martin Kleppmann",
+        "channel": "Strange Loop Conference",
+        "url": "https://www.youtube.com/watch?v=5ZjhNTM8XU8",
+        "note": "The best single talk on why isolation levels are confusing and what they really guarantee."
+      },
+      {
+        "title": "Understanding Phantom Reads Problem with hands on examples",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=n_t0IO0mq5Q",
+        "note": "Reproduces phantoms step by step in a real database."
+      },
+      {
+        "title": "Serializable vs Repeatable Read Isolation Level - When to use one over the other in Database Systems",
+        "channel": "Hussein Nasser",
+        "url": "https://www.youtube.com/watch?v=KoULlXKK1H8",
+        "note": "A practical comparison with live demos."
+      },
+      {
+        "title": "Everything you need to know about Read Uncommitted Isolation Level",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=AiPGbVjl3JY",
+        "note": "Starts at the weakest level and explains why it exists."
+      }
+    ],
+    "read": [
+      {
+        "title": "Transaction Isolation",
+        "source": "PostgreSQL documentation",
+        "url": "https://www.postgresql.org/docs/current/transaction-iso.html",
+        "note": "Exactly what each level does in Postgres, including SSI and retry advice."
+      },
+      {
+        "title": "Hermitage: testing transaction isolation levels",
+        "source": "Martin Kleppmann, GitHub",
+        "url": "https://github.com/ept/hermitage",
+        "note": "Two-session scripts for every anomaly and a results table per database."
+      },
+      {
+        "title": "A Critique of ANSI SQL Isolation Levels",
+        "source": "Berenson et al., 1995 (arXiv)",
+        "url": "https://arxiv.org/abs/cs/0701157",
+        "note": "The paper that defined lost update, write skew and snapshot isolation precisely."
+      },
+      {
+        "title": "Serializable Snapshot Isolation in PostgreSQL",
+        "source": "Ports & Grittner, VLDB 2012 (arXiv)",
+        "url": "https://arxiv.org/abs/1208.4179",
+        "note": "How SSI works in Postgres, its dangerous-structure rule and its measured cost."
+      }
+    ]
+  }
+}

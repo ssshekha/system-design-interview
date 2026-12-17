@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": { "title": "One polite fetch, from heap pop to new links", "output": "polite-fetch.html", "quality_profile": "showcase" },
+  "participants": [
+    { "id": "heap", "type": "security", "label": "Frontier heap", "sublabel": "t_next per host",
+      "explanation": "Holds each host's earliest allowed fetch time. The worker cannot fetch from example.com until its t_next has passed." },
+    { "id": "worker", "type": "backend", "label": "Fetch worker", "sublabel": "async task",
+      "explanation": "One of thousands of concurrent fetch tasks on a crawler node. It owns one host's back queue while it works." },
+    { "id": "dns", "type": "database", "label": "DNS cache", "sublabel": "host to IP",
+      "explanation": "A local caching resolver. Without it, DNS becomes the hidden bottleneck (70 percent of thread time in Mercator before the fix)." },
+    { "id": "robots", "type": "database", "label": "Robots cache", "sublabel": "rules per host",
+      "explanation": "Parsed robots.txt rules, cached for up to 24 hours. The most specific (longest) matching Allow or Disallow rule wins." },
+    { "id": "site", "type": "external", "label": "example.com", "sublabel": "someone else's server",
+      "explanation": "The host we must not overload. Its 429 and 503 responses are back-pressure signals we must obey." },
+    { "id": "parser", "type": "backend", "label": "Parser", "sublabel": "links + dedup",
+      "explanation": "Extracts and normalizes links, tests them against URL-seen, and hands unseen ones back to the frontier." }
+  ],
+  "segments": [
+    { "from": 150, "to": 330, "label": "Before the request: may we, and where?" },
+    { "from": 340, "to": 560, "label": "Fetch, adapt the delay, discover links" }
+  ],
+  "messages": [
+    { "id": "pop", "from": "heap", "to": "worker", "y": 168, "label": "pop host (wait until t_next)", "variant": "emphasis" },
+    { "id": "res", "from": "worker", "to": "dns", "y": 206, "label": "resolve example.com" },
+    { "id": "ip", "from": "dns", "to": "worker", "y": 234, "label": "IP (cached)", "variant": "return" },
+    { "id": "rb", "from": "worker", "to": "robots", "y": 266, "label": "allowed /blog/42?", "note": "miss: GET /robots.txt first" },
+    { "id": "yes", "from": "robots", "to": "worker", "y": 314, "label": "Allow", "variant": "return" },
+    { "id": "get", "from": "worker", "to": "site", "y": 356, "label": "GET /blog/42 (If-None-Match)", "variant": "emphasis" },
+    { "id": "r200", "from": "site", "to": "worker", "y": 390, "label": "200 HTML, 400 ms", "variant": "return", "note": "304 = unchanged; 429/503 = slow down" },
+    { "id": "next", "from": "worker", "to": "heap", "y": 446, "label": "t_next = now + 10 x 0.4 s", "variant": "dashed", "note": "doubles on 429/503" },
+    { "id": "body", "from": "worker", "to": "parser", "y": 496, "label": "page body", "variant": "emphasis" },
+    { "id": "links", "from": "parser", "to": "heap", "y": 540, "label": "unseen links enqueued", "variant": "return" }
+  ],
+  "activations": [
+    { "participant": "worker", "from": 168, "to": 496, "type": "backend" },
+    { "participant": "site", "from": 356, "to": 390, "type": "external" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Politeness is adaptive", "items": ["Delay scales with how slow the host is", "No universal 1 request per second rule"] },
+    { "dot": "rose", "title": "Back-pressure", "items": ["429/503: back off exponentially", "Crawl-delay is non-standard; Google ignores it"] }
+  ]
+}

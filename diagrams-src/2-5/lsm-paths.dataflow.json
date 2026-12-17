@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "LSM tree: the write path and the read path",
+    "output": "lsm-paths.html",
+    "quality_profile": "showcase"
+  },
+  "stages": [
+    { "label": "Request" },
+    { "label": "Memory + log" },
+    { "label": "Recent files" },
+    { "label": "Background" },
+    { "label": "Older levels" }
+  ],
+  "nodes": [
+    { "id": "put", "type": "frontend", "label": "Write", "sublabel": "put(k, v) or delete", "stage": 0, "row": 0,
+      "explanation": "A write (or a delete, which is written as a special tombstone value) never searches the disk for the old row. It only appends and inserts in memory, which is why LSM writes are cheap." },
+    { "id": "get", "type": "frontend", "label": "Read", "sublabel": "get(k)", "stage": 0, "row": 2,
+      "explanation": "A read must find the newest version of the key, so it searches from newest data to oldest and stops at the first hit (or tombstone)." },
+    { "id": "wal", "type": "database", "label": "Commit log", "sublabel": "append-only, durable", "stage": 1, "row": 0,
+      "explanation": "Sequential append so the write survives a crash. After a restart the memtable is rebuilt by replaying this log. Once a memtable is flushed, its log segment can be deleted." },
+    { "id": "mem", "type": "backend", "label": "Memtable", "sublabel": "sorted, in RAM", "stage": 1, "row": 1,
+      "explanation": "A sorted in-memory structure (skip list or balanced tree), typically tens of MB. It answers the newest reads directly." },
+    { "id": "l0", "type": "database", "label": "SSTables L0", "sublabel": "immutable, sorted", "stage": 2, "row": 1,
+      "explanation": "A full memtable is written out as one sorted, immutable file (a Sorted String Table). Files are never edited in place, so many files may hold different versions of the same key." },
+    { "id": "bloom", "type": "security", "label": "Bloom filters", "sublabel": "one per file, ~1% FP", "stage": 2, "row": 2,
+      "explanation": "A compact bit array per file that answers 'definitely not here' or 'maybe here'. About 10 bits per key gives roughly a 1% false-positive rate, so most files are skipped without touching disk." },
+    { "id": "compact", "type": "backend", "label": "Compaction", "sublabel": "merge, drop old", "stage": 3, "row": 1,
+      "explanation": "Background merge-sort of several files into fewer, larger ones. It keeps only the newest version of each key and eventually purges tombstones. It costs extra disk I/O (write amplification) and can cause latency spikes if it falls behind." },
+    { "id": "levels", "type": "database", "label": "L1 ... Ln", "sublabel": "larger, fewer overlaps", "stage": 4, "row": 1,
+      "explanation": "In leveled compaction each level is about 10x larger than the one above and its files do not overlap, so a read checks at most one file per level." }
+  ],
+  "flows": [
+    { "id": "f-log", "from": "put", "to": "wal", "label": "1. append", "variant": "emphasis" },
+    { "id": "f-mem", "from": "put", "to": "mem", "label": "2. insert", "variant": "emphasis" },
+    { "id": "f-flush", "from": "mem", "to": "l0", "label": "flush when full", "variant": "dashed" },
+    { "id": "f-merge", "from": "l0", "to": "compact", "label": "merge files", "variant": "dashed" },
+    { "id": "f-lvl", "from": "compact", "to": "levels", "label": "sorted runs", "variant": "dashed" },
+    { "id": "f-r1", "from": "get", "to": "mem", "label": "check newest" },
+    { "id": "f-r2", "from": "get", "to": "bloom", "label": "on miss" },
+    { "id": "f-r3", "from": "bloom", "to": "l0", "label": "only if maybe" },
+    { "id": "f-r4", "from": "bloom", "to": "levels", "label": "then older" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Write path", "items": ["Log append + memory insert: no random disk I/O", "Flush and compaction happen later, in bulk"] },
+    { "dot": "amber", "title": "Read path", "items": ["Newest to oldest; first hit wins", "Bloom filters skip most files"] }
+  ]
+}

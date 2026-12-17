@@ -1,0 +1,409 @@
+{
+ "id": "mod-6",
+ "badge": "Stage 6 · Scale Primitives",
+ "title": "Essentials — Essentials at Scale",
+ "sub": "Core question: What specialized data structures, protocols, and storage primitives unlock planet-scale efficiency?",
+ "chainQ": "What primitives save memory, cut remapping, and move petabytes?",
+ "storyCaption": "Stage 6: Bloom filters reject absences in bits; consistent hashing limits reshuffling to K/N; presigned S3 & columnar OLAP scale beyond RAM and row stores.",
+ "diagram": {
+  "title": "Consistent Hash Ring + Scale Primitives",
+  "viewBox": "0 0 680 230",
+  "nodes": [
+   {
+    "id": "ring",
+    "x": 118,
+    "y": 18,
+    "w": 194,
+    "h": 194,
+    "type": "circle",
+    "label": "0 → 2³² − 1",
+    "sub": "Hash Ring",
+    "color": "accent",
+    "desc": "Circular integer space. Adding or removing a node only remaps ~K/N keys."
+   },
+   {
+    "id": "va",
+    "x": 185,
+    "y": 4,
+    "w": 60,
+    "h": 30,
+    "label": "Node A",
+    "sub": "",
+    "color": "teal",
+    "desc": "Physical Node A mapped to multiple vnodes for balanced arcs."
+   },
+   {
+    "id": "vb",
+    "x": 278,
+    "y": 98,
+    "w": 60,
+    "h": 30,
+    "label": "Node B",
+    "sub": "",
+    "color": "amber",
+    "desc": "Handles keys hashing clockwise between Node A and Node B."
+   },
+   {
+    "id": "vc",
+    "x": 185,
+    "y": 194,
+    "w": 60,
+    "h": 30,
+    "label": "Node C",
+    "sub": "",
+    "color": "violet",
+    "desc": "Stores primary partition plus R−1 replicated copies walking clockwise."
+   },
+   {
+    "id": "key",
+    "x": 90,
+    "y": 98,
+    "w": 64,
+    "h": 30,
+    "label": "Key X",
+    "sub": "",
+    "color": "rose",
+    "desc": "Walk clockwise from hash(Key X) to find owner node (Node A)."
+   },
+   {
+    "id": "bloom",
+    "x": 404,
+    "y": 38,
+    "w": 122,
+    "h": 58,
+    "label": "Bloom Filter",
+    "sub": "9.6 bits/item (1%)",
+    "color": "amber",
+    "desc": "Zero false negatives. Instantly rejects definitely-absent keys before disk I/O."
+   },
+   {
+    "id": "s3u",
+    "x": 404,
+    "y": 130,
+    "w": 122,
+    "h": 58,
+    "label": "Presigned S3",
+    "sub": "Direct PUT",
+    "color": "teal",
+    "desc": "Clients upload large blobs straight to S3, bypassing app server RAM/CPU."
+   },
+   {
+    "id": "olap",
+    "x": 556,
+    "y": 84,
+    "w": 106,
+    "h": 58,
+    "label": "OLAP / Stream",
+    "sub": "Parquet · Flink",
+    "color": "violet",
+    "desc": "Columnar lakehouse + HLL/CMS sketches for petabyte analytics."
+   }
+  ],
+  "edges": [
+   [
+    "bloom",
+    "olap"
+   ],
+   [
+    "s3u",
+    "olap"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "Hash Key onto Ring",
+    "text": "hash(Key X) lands on the ring and walks clockwise to the first active vnode.",
+    "highlight": [
+     "ring",
+     "key",
+     "va"
+    ]
+   },
+   {
+    "title": "Minimal Remapping",
+    "text": "Adding a 4th node moves only ~K/N keys instead of near-100% under modulo N.",
+    "highlight": [
+     "ring",
+     "va",
+     "vb",
+     "vc"
+    ]
+   },
+   {
+    "title": "Probabilistic Gate",
+    "text": "Bloom filters short-circuit absent keys in RAM before touching SSTables or DB.",
+    "highlight": [
+     "bloom"
+    ]
+   },
+   {
+    "title": "Blob & OLAP Offload",
+    "text": "Heavy files flow via presigned S3 URLs; analytics land in columnar storage.",
+    "highlight": [
+     "s3u",
+     "olap"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "6.1",
+   "title": "Bloom Filters",
+   "deleteFirst": "Try deleting the Bloom filter: if your key set fits comfortably in a plain HashSet in RAM (e.g., &lt;10M keys), a HashSet is exact and simpler. Add a Bloom filter only when RAM is too tight for exact keys and false-positive disk lookups are cheap to verify.",
+   "assumptions": "<strong>Dropped:</strong> \"Bloom filters support deletion and never make mistakes\" (standard filters cannot delete bits without causing false negatives, and always allow tunable false positives). <strong>Kept:</strong> Zero false negatives is a hard mathematical guarantee.",
+   "groundTruths": "With m bits, n items, and k = (m/n)·ln 2 independent hashes, false-positive rate is p ≈ (1 − e<sup>−kn/m</sup>)<sup>k</sup>, requiring only ~10 bits/item for 1% FPR—orders of magnitude smaller than storing full keys.",
+   "validate": "Bit-array sizing traces directly to target FPR p and expected item count n. <strong>What breaks it:</strong> Inserting far more items than n saturates the bit array with 1s, turning FPR toward 100% and making the filter useless.",
+   "problem": "Exact hash sets checking whether 100M+ IDs/URLs have been seen consume gigabytes of RAM (IDs + pointers), forcing slow disk lookups on SSTables or caches.",
+   "solution": "<strong>Probabilistic bit array:</strong> Hash each element with <em>k</em> fast non-crypto hashes into an <em>m</em>-bit array. Guarantees <strong>zero false negatives</strong> with tunable false positives: ~9.6 bits/item for 1% FP, ~14.4 bits/item for 0.1% (<code>m = −n ln p / (ln 2)²</code>). Use Counting Bloom or Cuckoo filters when deletions are needed.",
+   "principle": "<strong>Trade tiny bounded inaccuracy for 10×–25× memory savings:</strong> Perfect as a fast gatekeeper in front of an exact source of truth.",
+   "labLang": "Python / Go / Rust",
+   "lab": "Implement a <strong>Bloom Filter</strong> from scratch using a byte array bitset + double hashing (<code>h1(x) + i·h2(x)</code>). Add a Counting Bloom variant supporting deletions.",
+   "labChecks": [
+    "Insert 100,000 items sized for <code>p = 0.01</code> and assert <strong>0 false negatives</strong>.",
+    "Query 100,000 unseen items and verify empirical false positive rate lands near ~1%.",
+    "Print memory used vs a native Python/Go set/map holding the same keys."
+   ],
+   "watch": [
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Bloom Filters deep dive",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    },
+    {
+     "title": "Algorithms You Should Know Before System Design Interviews",
+     "channel": "ByteByteGo",
+     "note": "Probabilistic structures overview",
+     "url": "https://www.youtube.com/watch?v=xbgzl2maQUU"
+    }
+   ],
+   "read": [
+    {
+     "title": "Bloom Filters Deep Dive",
+     "note": "Arpit Bhayani",
+     "url": "https://arpitbhayani.me/blogs/bloom-filters/"
+    },
+    {
+     "title": "Bloom Filters: Theory, Trade-offs & Implementation",
+     "note": "InfoQ",
+     "url": "https://www.infoq.com/articles/bloom-filters-practice-go-recommender/"
+    }
+   ]
+  },
+  {
+   "id": "6.2",
+   "title": "Consistent Hashing",
+   "deleteFirst": "Try deleting consistent hashing: if your cluster size is static and never resizes (or you have a central metadata directory mapping ranges to nodes), simple <code>hash(key) % N</code> or explicit shard tables are simpler. Add consistent hashing when nodes join/leave dynamically and minimal key movement is critical.",
+   "assumptions": "<strong>Dropped:</strong> \"Placing 1 point per server on the hash ring gives uniform load\" (variance is huge with few nodes). <strong>Kept:</strong> Virtual nodes (vnodes, 100–200 per server) smooth variance and support heterogeneous hardware weights.",
+   "groundTruths": "Modulo hashing remaps ≈ (N−1)/N keys on resize; consistent hashing remaps only ≈ 1/N keys; jump/rendezvous hashing achieves O(1) memory with minimal disruption.",
+   "validate": "Vnode count traces to bounding standard deviation of keys per node (&lt;5%). <strong>What breaks it:</strong> A single hot key still hits only one ring position—consistent hashing balances key count, not skewed traffic.",
+   "problem": "Using <code>hash(key) % N</code> remaps nearly <strong>100% of keys</strong> whenever a single cache or DB node joins or dies—causing catastrophic cache stampedes and massive reshuffling.",
+   "solution": "<strong>Hash ring + Virtual Nodes:</strong> Map both keys and nodes onto a circular space (0 → 2<sup>32</sup> − 1). Walk clockwise to locate owner; adding/removing a node moves only <strong>~K/N</strong> keys. Give each physical node 100–256 virtual nodes to smooth skew. Replicate to the next R distinct physical servers.",
+   "principle": "<strong>Localize topology changes:</strong> Elastic distributed systems require algorithms whose disruption is proportional to the change, not the total dataset.",
+   "labLang": "Python / Go Hash Ring",
+   "lab": "Build a <strong>Consistent Hash Ring library</strong> with configurable <code>vnodes_per_node</code>, binary search (<code>bisect</code>/<code>sort.Search</code>) lookup, add/remove node, and replication factor R returning distinct physical nodes.",
+   "labChecks": [
+    "Distribute 100,000 keys across 4 nodes; compare std-dev of load with 1 vnode vs 150 vnodes.",
+    "Add Node 5 and assert only ~20% of keys move (vs ~80% under <code>hash % N</code>).",
+    "Request R=3 replicas for a key and confirm all 3 belong to distinct physical servers."
+   ],
+   "watch": [
+    {
+     "title": "Database Sharding: Consistent Hashing & Virtual Nodes",
+     "channel": "Apex_Imperium",
+     "note": "Hash ring & vnodes visual guide",
+     "url": "https://www.youtube.com/watch?v=KV6PHbcrLUA"
+    },
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Consistent Hashing walkthrough",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    }
+   ],
+   "read": [
+    {
+     "title": "Scaling Stateful Processing with Kafka & Consistent Hashing",
+     "note": "Medium",
+     "url": "https://medium.com/@dinesharney/scaling-stateful-processing-with-kafka-and-consistent-hashing-in-legacy-systems-52721f95d5cc"
+    }
+   ]
+  },
+  {
+   "id": "6.3",
+   "title": "Client-server and Communication Protocols",
+   "deleteFirst": "Try deleting gRPC/GraphQL/WebSockets: for most external APIs, plain HTTP/2 + REST/JSON is universally debuggable, CDN-cacheable, and boringly reliable. Adopt gRPC for high-throughput internal service-to-service calls, or SSE/WebSockets only when server-initiated push is genuinely required.",
+   "assumptions": "<strong>Dropped:</strong> \"HTTP/2 completely eliminates head-of-line blocking\" (it fixes HTTP-level HoL, but TCP packet loss still stalls all multiplexed streams). <strong>Kept:</strong> Protocol choice must match directionality, payload efficiency, and network loss profile.",
+   "groundTruths": "TCP requires 3-way handshake + TLS handshake; QUIC/HTTP/3 runs over UDP with independent stream recovery and 0-RTT/1-RTT setup; binary Protobuf eliminates JSON parse/serialize CPU overhead.",
+   "validate": "Protocol selection traces to latency/bandwidth/directionality constraints (e.g., SSE for unidirectional feeds, gRPC for typed low-latency internal RPCs). <strong>What breaks it:</strong> Unbounded GraphQL nested queries let clients trigger exponential N+1 backend DoS.",
+   "problem": "Using verbose HTTP/1.1 JSON polling for every workload causes TCP Head-of-Line blocking, bloated payloads, wasted handshakes, and slow O(N) OFFSET pagination.",
+   "solution": "<strong>Right protocol per direction & latency:</strong> TCP vs UDP vs QUIC/HTTP/3. Pick REST (public CRUD), gRPC/Protobuf (fast internal RPC), GraphQL (mobile aggregation), SSE (unidirectional push), WebSockets (full-duplex), or WebRTC (P2P media). Always pair POST mutations with <code>Idempotency-Key</code> and use cursor pagination.",
+   "principle": "<strong>Match wire semantics to traffic direction:</strong> Don&apos;t force bidirectional WebSockets when SSE works, and don&apos;t poll when push is required.",
+   "table": {
+    "headers": [
+     "Protocol",
+     "Transport",
+     "Direction",
+     "Payload",
+     "Best Fit"
+    ],
+    "rows": [
+     [
+      "REST / HTTP/1.1–2",
+      "TCP",
+      "Req/Resp (mux on H2)",
+      "JSON / Text",
+      "Public APIs, CRUD"
+     ],
+     [
+      "gRPC",
+      "HTTP/2 or QUIC",
+      "Unary / Bi-di Stream",
+      "Protobuf (binary)",
+      "Internal microservice RPCs"
+     ],
+     [
+      "GraphQL",
+      "HTTP",
+      "Req/Resp",
+      "JSON",
+      "Mobile BFF aggregations"
+     ],
+     [
+      "SSE",
+      "HTTP/2",
+      "Server → Client",
+      "UTF-8 stream",
+      "Tickers, LLM token streaming"
+     ],
+     [
+      "WebSockets",
+      "TCP (upgraded)",
+      "Full-duplex bi-di",
+      "Text / Binary",
+      "Chat, collaborative docs"
+     ],
+     [
+      "WebRTC",
+      "UDP / SCTP",
+      "P2P bi-di",
+      "Audio/Video/Data",
+      "Video conferencing"
+     ]
+    ]
+   },
+   "labLang": "Python / Node / Go",
+   "lab": "Implement a single service exposing (1) cursor-paginated REST endpoint with <code>Idempotency-Key</code> dedup, (2) a live SSE streaming endpoint, and (3) a bidirectional WebSocket echo/broadcast room.",
+   "labChecks": [
+    "Send duplicate POST requests with the same <code>Idempotency-Key</code>; verify the second returns cached response with no duplicate DB row.",
+    "Compare SQL query work of <code>OFFSET 50000</code> vs cursor <code>WHERE id &gt; last_id LIMIT 20</code>.",
+    "Stream 10 incremental chunks cleanly over SSE."
+   ],
+   "watch": [
+    {
+     "title": "System Design Concepts Course",
+     "channel": "freeCodeCamp",
+     "note": "Networking, Protocols & API Design",
+     "url": "https://www.youtube.com/watch?v=F2FmTdLtb_4"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "WebSockets vs Long Polling",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "6.4",
+   "title": "Blob Storage and S3",
+   "deleteFirst": "Try deleting S3/object storage: if you only store tiny (&lt;10 KB) structured metadata rows, keep them in your database. Move to object storage the moment blobs (images, videos, PDFs, backups) bloat DB backups, RAM buffer pools, and replication bandwidth.",
+   "assumptions": "<strong>Dropped:</strong> \"Proxy all file uploads through your API servers\" (burns app RAM/bandwidth for zero value). <strong>Kept:</strong> Presigned URLs let clients upload/download directly to object storage while your API only authorizes and tracks metadata.",
+   "groundTruths": "Object stores separate small mutable metadata from immutable byte chunks; erasure coding (e.g., Reed-Solomon k+m) achieves 11-nines durability at ~1.3–1.5× storage overhead vs 3× for naive replication.",
+   "validate": "Multipart uploads trace to resumability over flaky networks; content-hash keys trace to immutable CDN caching. <strong>What breaks it:</strong> High-QPS hot prefixes without partitioning or CDN fronting hit per-prefix request limits.",
+   "problem": "Storing images/videos in SQL bloats tables, evicts index pages from Buffer Pool, slows backups, and streaming multi-GB uploads through app servers starves CPU, RAM, and NIC bandwidth.",
+   "solution": "<strong>Object storage + Presigned Multipart URLs:</strong> Flat bucket/key namespace, immutable objects, 11-nines durability via erasure coding, strong read-after-write consistency. App server signs a short-lived URL; clients PUT 5 MB–5 GB chunks directly to S3, then S3 events trigger async workers via SQS.",
+   "principle": "<strong>Control plane through your API; data plane straight to object storage:</strong> Never proxy raw gigabytes through stateless compute.",
+   "labLang": "Python / Node (local mock S3 or MinIO)",
+   "lab": "Build a <strong>Presigned Multipart Upload Simulator</strong>: issue HMAC-signed upload URLs with expiry timestamps, accept out-of-order chunk PUTs, verify checksums, and assemble the final object + trigger an async post-upload event.",
+   "labChecks": [
+    "Reject an upload attempt with a tampered signature or expired timestamp (HTTP 403).",
+    "Upload a file split into 5 chunks out of order; verify assembled output SHA-256 matches original.",
+    "Confirm retrying a failed chunk replaces only that chunk without restarting the whole upload."
+   ],
+   "watch": [
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Presigned Upload URLs",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "Object Storage fundamentals",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "Amazon S3 Architecture Blog",
+     "note": "AWS",
+     "url": "https://aws.amazon.com/blogs/architecture/category/storage/amazon-simple-storage-services-s3/"
+    },
+    {
+     "title": "Orchestrating Multi-Agent Architectures with S3 Files",
+     "note": "AWS Storage Blog",
+     "url": "https://aws.amazon.com/blogs/storage/orchestrating-multi-agent-ai-architectures-with-amazon-s3-files/"
+    }
+   ]
+  },
+  {
+   "id": "6.5",
+   "title": "Introduction to Big Data",
+   "deleteFirst": "Try deleting Spark/Hadoop/Flink clusters: if your analytical dataset is under a few hundred GB, DuckDB, ClickHouse, or a single Postgres read replica will run queries 10× faster with zero cluster ops. Add distributed big-data pipelines only when data volume exceeds single-machine disk/RAM.",
+   "assumptions": "<strong>Dropped:</strong> \"Real-time streaming is always better than batch\" (streaming watermarks, late events, and state recovery are far harder than hourly batch). <strong>Kept:</strong> Columnar formats (Parquet) + partitioning drastically cut scanned bytes.",
+   "groundTruths": "Disk/network scan bandwidth is the bottleneck in analytics; columnar storage reads only referenced columns and compresses 5–10× better than row formats; network shuffle is the most expensive stage in distributed compute.",
+   "validate": "Partition pruning + columnar Parquet trace to minimizing I/O; event-time watermarks trace to handling out-of-order late arrivals. <strong>What breaks it:</strong> Skewed join keys cause straggler tasks (99% done, 1 task stuck for hours).",
+   "problem": "Row-oriented OLTP databases choke on full-table aggregations (<code>SUM</code>/<code>COUNT DISTINCT</code> over billions of rows), while exact distinct sets overflow memory at stream velocity.",
+   "solution": "<strong>Columnar OLAP + Stream/Batch + Sketches:</strong> Store analytics column-by-column (Parquet/ClickHouse/Snowflake) for compression and selective scans. Use Spark (bounded batch) or Flink (unbounded event-time windows; Kappa vs Lambda). Estimate billions of uniques in ~1.5 KB RAM via <strong>HyperLogLog</strong> and heavy hitters via <strong>Count-Min Sketch</strong>.",
+   "principle": "<strong>Separate transactional rows from analytical columns:</strong> Never run heavy analytical scans against your live checkout primary.",
+   "labLang": "Python / Go",
+   "lab": "Implement a <strong>HyperLogLog (HLL) cardinality estimator</strong> from scratch (using leading-zero bit counts across <code>m=1024</code> registers) and compare memory + accuracy against an exact <code>set()</code>.",
+   "labChecks": [
+    "Feed 500,000 events containing 200,000 unique IDs.",
+    "Verify HLL estimate falls within ~3–5% of the exact count using only a few KB of memory.",
+    "Benchmark a columnar array-of-columns SUM vs row-of-dicts SUM on 1M synthetic records."
+   ],
+   "watch": [
+    {
+     "title": "Database Crash Course in 8 Hours",
+     "channel": "Mohit Chhabra",
+     "note": "OLTP vs OLAP deep dive",
+     "url": "https://www.youtube.com/watch?v=zk_zggxQsxQ"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "HyperLogLog explained",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  }
+ ]
+}

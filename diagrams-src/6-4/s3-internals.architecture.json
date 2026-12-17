@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Inside an S3-like store: metadata plane, data plane and repair",
+    "output": "s3-internals.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "client", "type": "external", "label": "Client", "sublabel": "PUT / GET by key",
+      "explanation": "Speaks plain HTTP: PUT bucket/key, GET bucket/key (optionally a byte range), DELETE. It never knows which disks hold its object." },
+    { "id": "fe", "type": "security", "label": "Front end", "sublabel": "auth, signature check",
+      "explanation": "A large stateless fleet. It checks the request signature (including presigned URLs) and bucket policy, then coordinates the write or read across the index and storage nodes." },
+    { "id": "index", "type": "database", "label": "Metadata index", "sublabel": "key to shard locations",
+      "explanation": "A sharded, replicated index mapping (bucket, key, version) to size, checksum and the locations of each shard. It is small relative to the data and must be strongly consistent: S3 has offered strong read-after-write consistency since December 2020." },
+    { "id": "place", "type": "backend", "label": "Placement + encode", "sublabel": "split into k + m shards",
+      "explanation": "Splits the object into k data shards, computes m parity shards (for example RS(10,4): 14 shards, 1.4x overhead), and chooses drives in different zones and racks, preferring cool drives so load stays even." },
+    { "id": "aza", "type": "database", "label": "Storage nodes AZ-a", "sublabel": "about 1/3 of the shards",
+      "explanation": "Thousands of hard drives in one Availability Zone. Each holds a few shards of many different objects, so a hot object is spread over many spindles." },
+    { "id": "azb", "type": "database", "label": "Storage nodes AZ-b", "sublabel": "about 1/3 of the shards",
+      "explanation": "A separate data centre with independent power and networking. Losing it must not lose data, which constrains how many shards any one zone may hold." },
+    { "id": "azc", "type": "database", "label": "Storage nodes AZ-c", "sublabel": "about 1/3 of the shards",
+      "explanation": "The third zone. Any k of the k + m shards, from any zones, reconstruct the object." },
+    { "id": "scrub", "type": "backend", "label": "Scrubber + repair", "sublabel": "find rot, rebuild shards",
+      "explanation": "Continuously reads shards and verifies checksums to catch silent corruption, and rebuilds missing shards from the surviving ones onto new drives. Fast repair is what keeps the chance of losing more than m shards at once vanishingly small." }
+  ],
+  "connections": [
+    { "id": "c-fe", "from": "client", "to": "fe", "label": "HTTPS request", "variant": "emphasis" },
+    { "id": "fe-index", "from": "fe", "to": "index", "label": "lookup / commit" },
+    { "id": "fe-place", "from": "fe", "to": "place", "label": "object bytes", "variant": "emphasis" },
+    { "id": "p-a", "from": "place", "to": "aza", "label": "shards" },
+    { "id": "p-b", "from": "place", "to": "azb", "label": "shards" },
+    { "id": "p-c", "from": "place", "to": "azc", "label": "shards" },
+    { "id": "s-b", "from": "scrub", "to": "azb", "label": "scrub all zones", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Two planes", "items": ["Index: small, consistent, key to locations", "Data: huge, many drives, shards only"] },
+    { "dot": "amber", "title": "Durability", "items": ["Shards spread across zones", "Scrub and repair before a second failure"] }
+  ]
+}

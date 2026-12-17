@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Inline abuse masking: normalize, match once, mask the original",
+    "output": "mask-pipeline.html",
+    "quality_profile": "showcase"
+  },
+  "stages": [
+    {
+      "label": "Input"
+    },
+    {
+      "label": "Normalize"
+    },
+    {
+      "label": "Match"
+    },
+    {
+      "label": "Decide"
+    },
+    {
+      "label": "Act"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "msg",
+      "type": "frontend",
+      "label": "Raw message",
+      "sublabel": "about 200 chars",
+      "stage": 0,
+      "row": 1,
+      "explanation": "The text exactly as the user typed it, for example 'Ｆ.u.u.u.ck'. We never change what we match against without remembering where each character came from."
+    },
+    {
+      "id": "dict",
+      "type": "database",
+      "label": "Rule store",
+      "sublabel": "terms, tiers, version",
+      "stage": 0,
+      "row": 3,
+      "explanation": "Per-community and per-locale term lists with severity tiers and actions (mask, block, hold for review). Every change bumps a version number."
+    },
+    {
+      "id": "norm",
+      "type": "backend",
+      "label": "Unicode clean",
+      "sublabel": "NFKC, drop zero-width",
+      "stage": 1,
+      "row": 1,
+      "explanation": "NFKC folds compatibility forms: fullwidth letters, ligatures, math bold letters. It does NOT remove zero-width spaces or joiners; strip Default_Ignorable code points as a separate step."
+    },
+    {
+      "id": "fold",
+      "type": "backend",
+      "label": "Fold variants",
+      "sublabel": "skeleton, case, leet",
+      "stage": 1,
+      "row": 2,
+      "explanation": "UTS #39 confusable skeleton maps look-alikes such as Cyrillic 'а' to Latin 'a' (NFKC does not). Then case-fold, map leetspeak (@ to a, 0 to o), collapse runs (fuuuck to fuck) and optionally drop separators. An offset map records, for each normalized character, which original characters produced it."
+    },
+    {
+      "id": "build",
+      "type": "backend",
+      "label": "Automaton build",
+      "sublabel": "off the hot path",
+      "stage": 1,
+      "row": 4,
+      "explanation": "A background worker compiles the terms into an Aho-Corasick automaton. Build cost grows with the total pattern length m, so it never runs per message."
+    },
+    {
+      "id": "ac",
+      "type": "security",
+      "label": "Aho-Corasick",
+      "sublabel": "one pass, O(n + z)",
+      "stage": 2,
+      "row": 2,
+      "explanation": "One left-to-right pass over n characters finds all z matches of all terms at once, following failure links instead of restarting. 200 characters cost about 200 transitions whether the dictionary has 1,000 or 100,000 terms."
+    },
+    {
+      "id": "rules",
+      "type": "backend",
+      "label": "Context rules",
+      "sublabel": "boundaries, allowlist",
+      "stage": 3,
+      "row": 2,
+      "explanation": "Drops false positives: short terms must sit on word boundaries, and benign superstrings (Scunthorpe, classic, assassin) are on an allowlist. What survives becomes spans to mask, mapped back to original offsets."
+    },
+    {
+      "id": "ml",
+      "type": "messagebus",
+      "label": "Async ML score",
+      "sublabel": "context, 10 to 300 ms",
+      "stage": 3,
+      "row": 0,
+      "explanation": "A toxicity classifier sees every message off the hot path. It catches what a word list cannot (threats without slurs, new slang) and can retroactively hide a message or escalate it."
+    },
+    {
+      "id": "out",
+      "type": "frontend",
+      "label": "Mask + deliver",
+      "sublabel": "f*** in original",
+      "stage": 4,
+      "row": 2,
+      "explanation": "Stars replace the original characters of each span, so the reader sees 'Ｆ.*.*.*.**' rather than a rewritten message. Total inline budget: about 1 ms."
+    },
+    {
+      "id": "queue",
+      "type": "database",
+      "label": "Review queue",
+      "sublabel": "moderators, appeals",
+      "stage": 4,
+      "row": 0,
+      "explanation": "Human decisions on flagged messages and user reports feed back into the rule store and the model's training data."
+    }
+  ],
+  "flows": [
+    {
+      "id": "f1",
+      "from": "msg",
+      "to": "norm",
+      "label": "raw text",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f2",
+      "from": "norm",
+      "to": "fold",
+      "label": "clean text",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f3",
+      "from": "fold",
+      "to": "ac",
+      "label": "text + offsets",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f4",
+      "from": "ac",
+      "to": "rules",
+      "label": "candidate spans",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f5",
+      "from": "rules",
+      "to": "out",
+      "label": "spans to mask",
+      "variant": "emphasis"
+    },
+    {
+      "id": "f6",
+      "from": "dict",
+      "to": "build",
+      "label": "new version",
+      "variant": "dashed"
+    },
+    {
+      "id": "f7",
+      "from": "build",
+      "to": "ac",
+      "label": "atomic swap",
+      "variant": "dashed"
+    },
+    {
+      "id": "f8",
+      "from": "msg",
+      "to": "ml",
+      "label": "copy, async",
+      "variant": "dashed"
+    },
+    {
+      "id": "f9",
+      "from": "ml",
+      "to": "queue",
+      "label": "high score",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Inline (about 1 ms)",
+      "items": [
+        "Normalize, one automaton pass, rules",
+        "Deterministic and explainable"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Off the hot path",
+      "items": [
+        "Automaton rebuilds, then a pointer swap",
+        "ML scoring and human review"
+      ]
+    }
+  ]
+}

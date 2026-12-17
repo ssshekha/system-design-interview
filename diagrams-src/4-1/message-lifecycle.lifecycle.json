@@ -1,0 +1,36 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "A queue message's life: lease, ack, retry, dead-letter",
+    "output": "message-lifecycle.html",
+    "quality_profile": "showcase"
+  },
+  "mainPath": ["sent", "visible", "inflight", "acked"],
+  "states": [
+    { "id": "sent", "type": "start", "label": "Sent", "sublabel": "stored on 3+ disks", "step": "01",
+      "explanation": "The producer's send call returns only after the broker has stored the message durably (SQS keeps copies in several Availability Zones). From here the producer can forget about it." },
+    { "id": "visible", "type": "waiting", "label": "Visible", "sublabel": "waiting for a worker", "step": "02",
+      "explanation": "Any worker that polls can receive it. The time a message spends here is what the 'age of oldest message' metric measures." },
+    { "id": "inflight", "type": "active", "label": "In flight", "sublabel": "leased, hidden 30 s", "tag": "visibility timeout", "step": "03",
+      "explanation": "One worker has received it. The queue hides it from everyone else for the visibility timeout (SQS default 30 s, max 12 h). It is a lease, not a deletion: nothing is gone yet." },
+    { "id": "acked", "type": "success", "label": "Deleted (acked)", "sublabel": "work done", "step": "04",
+      "explanation": "The worker finished the side effect and then called DeleteMessage (the ack). Only now is the message gone for good." },
+    { "id": "retry", "type": "decision", "label": "Receive count > max?", "sublabel": "maxReceiveCount = 5", "tag": "redrive policy",
+      "explanation": "Each time the lease expires or the worker nacks, the receive count goes up. Below the limit the message becomes visible again (ideally after a backoff delay). Above it, the broker moves it aside." },
+    { "id": "dlq", "type": "failure", "label": "Dead-lettered", "sublabel": "DLQ, alarm, owner", "tag": "poison pill",
+      "explanation": "A message that failed every attempt lands in the dead-letter queue so it stops blocking or burning workers. Someone must be alerted, read it, fix the bug and redrive it." },
+    { "id": "expired", "type": "neutral", "label": "Expired", "sublabel": "retention ran out", "tag": "silent loss",
+      "explanation": "If nobody processes a message before the retention period ends (SQS default 4 days, max 14) it is deleted without any error. A long backlog can quietly lose work this way." }
+  ],
+  "transitions": [
+    { "id": "t1", "from": "sent", "to": "visible", "label": "enqueue" },
+    { "id": "t2", "from": "visible", "to": "inflight", "label": "receive (lease)" },
+    { "id": "t3", "from": "inflight", "to": "acked", "label": "delete = ack", "variant": "emphasis" },
+    { "id": "t4", "from": "inflight", "to": "retry", "label": "crash / timeout / nack", "variant": "dashed" },
+    { "id": "t5", "from": "retry", "to": "visible", "label": "no: retry later" },
+    { "id": "t6", "from": "retry", "to": "dlq", "label": "yes: move aside", "variant": "security" },
+    { "id": "t7", "from": "dlq", "to": "visible", "label": "redrive after fix" },
+    { "id": "t8", "from": "visible", "to": "expired", "label": "retention ends", "variant": "dashed" }
+  ]
+}

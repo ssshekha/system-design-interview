@@ -1,0 +1,476 @@
+{
+ "id": "mod-2",
+ "badge": "Stage 2 · Storage & Consistency",
+ "title": "Databases — All Things Databases",
+ "sub": "Core question: How do databases survive crashes, isolate concurrent writers, scale reads, and distribute writes when one disk/node fills up?",
+ "chainQ": "How do we store data durably, safely, and beyond one disk?",
+ "storyCaption": "Stage 2: Sequential WAL makes single-node writes durable; MVCC prevents read/write blocking; replicas scale reads; sharding and NoSQL scale writes.",
+ "diagram": {
+  "title": "Primary-Replica Replication & Sharding Topology",
+  "viewBox": "0 0 680 260",
+  "nodes": [
+   {
+    "id": "router",
+    "x": 24,
+    "y": 102,
+    "w": 112,
+    "h": 56,
+    "label": "Shard Router",
+    "sub": "PgBouncer / Proxy",
+    "color": "accent",
+    "desc": "Multiplexes thousands of app connections and routes reads/writes by shard key or LSN freshness."
+   },
+   {
+    "id": "primary1",
+    "x": 196,
+    "y": 36,
+    "w": 120,
+    "h": 58,
+    "label": "Shard A Primary",
+    "sub": "Leader · Writes",
+    "color": "teal",
+    "desc": "Appends mutations sequentially to Write-Ahead Log (WAL) before acknowledging commit."
+   },
+   {
+    "id": "rep1",
+    "x": 378,
+    "y": 36,
+    "w": 120,
+    "h": 58,
+    "label": "Replica A1",
+    "sub": "Async / Semi-Sync",
+    "color": "amber",
+    "desc": "Streams WAL to serve read-heavy SELECT traffic. Watch replication lag for read-your-writes."
+   },
+   {
+    "id": "primary2",
+    "x": 196,
+    "y": 162,
+    "w": 120,
+    "h": 58,
+    "label": "Shard B Primary",
+    "sub": "Leader · Writes",
+    "color": "teal",
+    "desc": "Independent failure and write domain. Uses composite keys or hash ring for even balance."
+   },
+   {
+    "id": "rep2",
+    "x": 378,
+    "y": 162,
+    "w": 120,
+    "h": 58,
+    "label": "Replica B1",
+    "sub": "Read Scaling",
+    "color": "amber",
+    "desc": "Offloads analytics and read spikes. Can be promoted on leader failover."
+   },
+   {
+    "id": "nosql",
+    "x": 540,
+    "y": 100,
+    "w": 116,
+    "h": 60,
+    "label": "LSM / NoSQL",
+    "sub": "Cassandra / DDB",
+    "color": "violet",
+    "desc": "Write-optimized MemTable + immutable SSTables for massive ingest or flexible documents."
+   }
+  ],
+  "edges": [
+   [
+    "router",
+    "primary1"
+   ],
+   [
+    "router",
+    "rep1"
+   ],
+   [
+    "router",
+    "primary2"
+   ],
+   [
+    "router",
+    "rep2"
+   ],
+   [
+    "primary1",
+    "rep1"
+   ],
+   [
+    "primary2",
+    "rep2"
+   ],
+   [
+    "router",
+    "nosql"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "Connection Multiplexing",
+    "text": "Proxy pools thousands of client connections into ~50–100 warm DB backends.",
+    "highlight": [
+     "router"
+    ]
+   },
+   {
+    "title": "Leader Write + WAL",
+    "text": "Mutations hit the shard primary, writing sequentially to WAL for ACID durability.",
+    "highlight": [
+     "router",
+     "primary1",
+     "primary2"
+    ]
+   },
+   {
+    "title": "Read Replica Fan-Out",
+    "text": "Replicas replay WAL to serve SELECTs; track LSN to guarantee read-your-writes.",
+    "highlight": [
+     "primary1",
+     "rep1",
+     "primary2",
+     "rep2"
+    ]
+   },
+   {
+    "title": "Polyglot Offload",
+    "text": "Ultra-high-write logs, sessions, or inverted search route to specialized NoSQL stores.",
+    "highlight": [
+     "router",
+     "nosql"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "2.1",
+   "title": "Relational databases",
+   "deleteFirst": "Try deleting relational schemas and secondary indexes: if your data is an opaque blob only fetched by primary key, a key-value store or S3 is simpler. Keep an RDBMS when multi-row invariants, ad-hoc queries, or ACID transactions are non-negotiable.",
+   "assumptions": "<strong>Dropped:</strong> \"SQL databases don't scale\" (Legacy/Analogy Trap—modern Postgres handles tens of thousands of TPS on one NVMe box). <strong>Kept:</strong> Random disk seeks destroy throughput without sorted index structures.",
+   "groundTruths": "Disk I/O operates in fixed pages (4–16 KB); sequential WAL appends are orders of magnitude faster than random page writes; B+Trees bound lookup depth to O(log<sub>B</sub> N) (~3–4 hops for billions of rows).",
+   "validate": "WAL traces to durability without random-write stalls; B+Trees trace to page-aligned range scans. <strong>What breaks it:</strong> Unbounded secondary indexes amplify every write and cause page splits/bloat.",
+   "problem": "Plain files on disk suffer from slow O(N) full scans, random-write amplification, corruption if power drops mid-update, and no ad-hoc query flexibility.",
+   "solution": "<strong>Pages + WAL + B+ Trees:</strong> Fixed-size pages (8 KB Postgres, 16 KB InnoDB) live in a Buffer Pool. Mutations append sequentially to a <strong>Write-Ahead Log (WAL)</strong> with <code>fsync</code> before lazy checkpointing. <strong>B+ Trees</strong> stay 3–4 levels deep for O(log N) lookups; composite indexes obey the <em>Leftmost-Prefix Rule</em>, and covering indexes (<code>INCLUDE</code>) skip the heap. Sortable keys (BIGINT, UUIDv7/ULID) prevent UUIDv4 page splits.",
+   "principle": "<strong>Sequential writes for durability; sorted trees for reads:</strong> Never index blindly—every index speeds SELECTs while multiplying write I/O and page splits.",
+   "labLang": "Python / Go + SQLite/Postgres",
+   "lab": "Build a tiny crash-safe WAL key-value store: append length-prefixed CRC32-checksummed records to <code>wal.log</code>, maintain an in-memory offset index, and replay on restart.",
+   "labChecks": [
+    "Truncate the last 5 bytes of <code>wal.log</code> to simulate a mid-write crash; confirm recovery drops only the corrupt tail record.",
+    "Add a second part in Postgres/SQLite: benchmark a 1M-row table query with <code>EXPLAIN ANALYZE</code> comparing (created_at, tenant_id, status) vs (tenant_id, status, created_at) INCLUDE (amount).",
+    "Measure insert latency/page fragmentation with random UUIDv4 vs monotonic UUIDv7 keys."
+   ],
+   "watch": [
+    {
+     "title": "Database Internals For System Design",
+     "channel": "System Design Lab",
+     "note": "Storage pages, WAL, B-trees & indexes",
+     "url": "https://www.youtube.com/watch?v=uy2yom0AlhA"
+    },
+    {
+     "title": "DB Indexing in System Design Interviews",
+     "channel": "Hello Interview",
+     "note": "Composite, covering, geospatial & inverted",
+     "url": "https://www.youtube.com/watch?v=BHCSL_ZifI0"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "2.2",
+   "title": "Database Isolation Levels",
+   "deleteFirst": "Try deleting strict isolation (Serializable): if concurrent writes never contend on the same invariant (e.g., append-only click logs), Read Committed is sufficient and far faster. Escalate isolation only when write skew or lost updates violate business correctness.",
+   "assumptions": "<strong>Dropped:</strong> \"The database default isolation level prevents double-spending and race conditions.\" <strong>Kept:</strong> Concurrency anomalies arise whenever two transactions read overlapping state and commit independently.",
+   "groundTruths": "Without coordination, interleaved reads and writes can observe non-serializable histories; MVCC snapshots prevent readers from blocking writers but cannot stop disjoint-row write skew without predicate locking (SSI) or row locks.",
+   "validate": "Every chosen isolation level traces to a specific anomaly (lost update → <code>SELECT FOR UPDATE</code>; write skew → SSI or unique constraint). <strong>What breaks it:</strong> Long-running transactions under MVCC pin old row versions and bloat tables.",
+   "problem": "Pessimistic table locks make readers block writers and kill concurrency—yet removing locks causes dirty reads, lost updates, phantom rows, and subtle <strong>write skew</strong> invariant violations.",
+   "solution": "<strong>MVCC + tiered isolation:</strong> Store row versions tagged with <code>xmin/xmax</code> so readers never block writers. Pick the isolation level matching your invariant. Know engine realities: PostgreSQL implements Repeatable Read as <em>Snapshot Isolation</em> (prevents phantoms, allows write skew) and Serializable via <em>SSI</em> (lightweight SIREAD locks detecting rw-antidependency cycles).",
+   "principle": "<strong>Isolation labels lie across engines—test your invariant:</strong> Lock explicitly or use Serializable + retry whenever two transactions read overlapping conditions and write disjoint rows.",
+   "table": {
+    "headers": [
+     "Isolation Level",
+     "Dirty Read",
+     "Non-Repeatable",
+     "Phantom",
+     "Write Skew",
+     "Mechanism"
+    ],
+    "rows": [
+     [
+      "Read Uncommitted",
+      "<span class=\"tag-bad\">Permitted</span>",
+      "<span class=\"tag-bad\">Permitted</span>",
+      "<span class=\"tag-bad\">Permitted</span>",
+      "<span class=\"tag-bad\">Permitted</span>",
+      "Direct dirty read (Postgres maps to RC)"
+     ],
+     [
+      "Read Committed",
+      "<span class=\"tag-ok\">Prevented</span>",
+      "<span class=\"tag-bad\">Permitted</span>",
+      "<span class=\"tag-bad\">Permitted</span>",
+      "<span class=\"tag-bad\">Permitted</span>",
+      "New MVCC snapshot per statement"
+     ],
+     [
+      "Repeatable Read",
+      "<span class=\"tag-ok\">Prevented</span>",
+      "<span class=\"tag-ok\">Prevented</span>",
+      "<span class=\"tag-ok\">Prevented (PG)</span>",
+      "<span class=\"tag-bad\">Permitted</span>",
+      "Single MVCC snapshot at txn start"
+     ],
+     [
+      "Serializable",
+      "<span class=\"tag-ok\">Prevented</span>",
+      "<span class=\"tag-ok\">Prevented</span>",
+      "<span class=\"tag-ok\">Prevented</span>",
+      "<span class=\"tag-ok\">Prevented</span>",
+      "Strict 2PL or SSI (SIREAD locks)"
+     ]
+    ]
+   },
+   "labLang": "SQL + Python/Go (2 concurrent threads)",
+   "lab": "Reproduce the <strong>on-call doctors write-skew bug</strong> against a real Postgres (or simulated MVCC engine): invariant requires ≥1 doctor on call while two threads concurrently clock out.",
+   "labChecks": [
+    "Demonstrate both threads succeeding under <code>REPEATABLE READ</code>, leaving 0 doctors on call.",
+    "Fix it three separate ways: (a) <code>SELECT ... FOR UPDATE</code>, (b) a materialized lock row, and (c) <code>SERIALIZABLE</code> with automatic retry on SQLSTATE <code>40001</code>.",
+    "Confirm zero invariant violations across 200 concurrent race iterations."
+   ],
+   "watch": [
+    {
+     "title": "Database Internals For System Design",
+     "channel": "System Design Lab",
+     "note": "MVCC, Repeatable Read, Write Skew & SSI",
+     "url": "https://www.youtube.com/watch?v=uy2yom0AlhA"
+    },
+    {
+     "title": "Database Crash Course in 8 Hours",
+     "channel": "Mohit Chhabra",
+     "note": "ANSI Isolation Levels breakdown",
+     "url": "https://www.youtube.com/watch?v=zk_zggxQsxQ"
+    }
+   ],
+   "read": [
+    {
+     "title": "PostgreSQL 12.3 Isolation Analysis",
+     "note": "Jepsen.io",
+     "url": "https://jepsen.io/analyses/postgresql-12.3"
+    },
+    {
+     "title": "Amazon RDS for PostgreSQL 17.4 Analysis",
+     "note": "Jepsen.io",
+     "url": "https://jepsen.io/analyses/amazon-rds-for-postgresql-17.4"
+    },
+    {
+     "title": "Database Isolation Anomalies, Explained",
+     "note": "Cloud Girl (Substack)",
+     "url": "https://priyankavergadia.substack.com/p/database-isolation-anomalies-explained"
+    }
+   ]
+  },
+  {
+   "id": "2.3",
+   "title": "Scaling Databases",
+   "deleteFirst": "Try deleting read replicas and connection poolers: first fix missing indexes, N+1 queries, and upgrade the single node vertically. Add replicas only when read CPU/IOPS genuinely saturates a well-indexed primary.",
+   "assumptions": "<strong>Dropped:</strong> \"Adding read replicas scales writes too\" (every replica still replays 100% of writes). <strong>Kept:</strong> Asynchronous WAL shipping introduces non-zero replication lag.",
+   "groundTruths": "A single primary serializes all writes; async replication trades read freshness for write latency; OS processes/threads per connection exhaust RAM far before CPU saturates.",
+   "validate": "Connection pooling traces to process overhead; read-your-writes routing traces to async lag. <strong>What breaks it:</strong> Replication lag spikes during bulk migrations cause stale reads and broken user flows.",
+   "problem": "Scaling up one DB instance hits non-linear hardware cost limits, exhausts RAM via process-per-connection overhead, and saturates read IOPS while still leaving a single failure point.",
+   "solution": "<strong>Read-write splitting + pooling:</strong> Route writes to Primary and stream WAL to Read Replicas (<em>async</em> for speed, <em>sync</em> for RPO=0, <em>semi-sync</em> for balance). Fix stale reads (read-your-writes) with sticky primary pinning or monotonic LSN routing. Multiplex thousands of app connections through PgBouncer / RDS Proxy.",
+   "principle": "<strong>Replication scales reads, not writes:</strong> Every replica adds replication lag—design client routing assuming replicas are behind until proven caught up via LSN.",
+   "labLang": "Python / Go Proxy Simulator",
+   "lab": "Build a read-write DB router middleware sitting over 1 primary + 2 lagging replicas (inject configurable lag on replica reads).",
+   "labChecks": [
+    "Reproduce the \"disappearing comment\" bug immediately after a write.",
+    "Implement (a) time-window pinning to primary after write and (b) LSN-watermark routing so only replicas with <code>replica_lsn &gt;= write_lsn</code> serve the user.",
+    "Add a semaphore-bounded connection pool and prove 500 concurrent requests share ≤20 DB connections cleanly."
+   ],
+   "watch": [
+    {
+     "title": "Database Internals For System Design",
+     "channel": "System Design Lab",
+     "note": "Read scaling, WAL replication, async vs sync",
+     "url": "https://www.youtube.com/watch?v=uy2yom0AlhA"
+    },
+    {
+     "title": "Database Crash Course in 8 Hours",
+     "channel": "Mohit Chhabra",
+     "note": "Scaling SQL & Read Replicas",
+     "url": "https://www.youtube.com/watch?v=zk_zggxQsxQ"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "2.4",
+   "title": "Sharding and Partitioning",
+   "deleteFirst": "Try deleting sharding entirely: can vertical scaling, read replicas, archival, and single-node table partitioning carry you for the next 2–3 years? If yes, <strong>delete sharding</strong>—it destroys cross-shard joins and ACID transactions. Add it only when write throughput or dataset size exceeds one machine.",
+   "assumptions": "<strong>Dropped:</strong> \"Hash by <code>user_id</code> always prevents hot shards\" (celebrity accounts still melt one shard). <strong>Kept:</strong> Every shard key optimizes one access pattern at the expense of scatter-gather on all others.",
+   "groundTruths": "A single node has hard caps on write IOPS, RAM working set, and NVMe capacity; cross-shard coordination requires 2PC/sagas with network RTT overhead.",
+   "validate": "Shard key selection traces directly to the dominant high-QPS query predicate and cardinality distribution. <strong>What breaks it:</strong> Monotonic range keys (timestamps) concentrate 100% of writes onto the newest shard.",
+   "problem": "Read replicas eventually stop helping because <strong>every write still hits one Primary</strong>. Single-node tables hit vacuum bloat, disk limits, and write-lock contention.",
+   "solution": "<strong>Partitioning vs Sharding:</strong> Use single-node declarative partitioning for pruning/archival first; shard across independent nodes when write/disk scale demands it. Pick shard keys carefully (high cardinality, co-located queries). Mitigate celebrity hot shards with <strong>key salting</strong> (<code>key_{0..9}</code>). Replace blocking 2PC across shards with Sagas.",
+   "principle": "<strong>Shard only after exhausting indexing, caching, and partitioning:</strong> A bad shard key trades a scaling problem for scatter-gather tail latency and cross-shard distributed transactions.",
+   "labLang": "Python / Go Shard Engine",
+   "lab": "Implement a multi-shard router managing 4 logical shards backed by 4 separate SQLite DBs/files. Support range routing, hash routing, and hot-key salting.",
+   "labChecks": [
+    "Simulate a celebrity key generating 80% of traffic and verify shard skew without salting.",
+    "Enable key salting across N=4 buckets for that key; verify write distribution evens out and scatter-gather read merges accurately.",
+    "Compare key movement when scaling from 4 → 5 shards using <code>hash(key) % N</code> vs a logical-to-physical directory map."
+   ],
+   "watch": [
+    {
+     "title": "Database Sharding: Shard Key, Consistent Hashing, Hot Shards",
+     "channel": "Apex_Imperium",
+     "note": "Instagram 64-bit IDs & Vitess case studies",
+     "url": "https://www.youtube.com/watch?v=KV6PHbcrLUA"
+    },
+    {
+     "title": "Database Internals For System Design",
+     "channel": "System Design Lab",
+     "note": "Partitioning & Sharding trade-offs",
+     "url": "https://www.youtube.com/watch?v=uy2yom0AlhA"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "2.5",
+   "title": "Non-relational Databases",
+   "deleteFirst": "Try deleting NoSQL from the stack: can PostgreSQL (with JSONB, GIN indexes, and partitioning) satisfy your workload cleanly? Delete extra databases to avoid operational sprawl; add NoSQL only when write-heavy LSM throughput, flexible wide-column partitions, or multi-hop graph traversals break relational physics.",
+   "assumptions": "<strong>Dropped:</strong> \"NoSQL is automatically faster and schema-free\" (schema still exists—it just moves into application code). <strong>Kept:</strong> Different storage engines (LSM-Tree vs B+Tree) optimize fundamentally different read/write ratios.",
+   "groundTruths": "LSM-Trees convert random writes into sequential append + sorted SSTable flushes (fast writes, read/space amplification during compaction); CAP forces a choice between consistency and availability during a network partition.",
+   "validate": "Every NoSQL choice traces to an engine-level advantage (e.g., Cassandra LSM for massive write ingestion). <strong>What breaks it:</strong> Running ad-hoc joins or unbounded scans on a key-value/wide-column store causes full-cluster timeouts.",
+   "problem": "B-Tree relational engines incur random disk I/O and write amplification under extreme write bursts, struggle with multi-hop graph traversals, and lack native full-text inverted indexes or schemaless documents.",
+   "solution": "<strong>Specialized storage engines:</strong> Key-Value (Redis, DynamoDB), Document (MongoDB), <strong>LSM-Tree Wide-Column</strong> (Cassandra, ScyllaDB: MemTable → Commit Log → immutable SSTables + Compaction), Graph (Neo4j index-free adjacency), and Search Inverted Indexes (Elasticsearch). Tune quorums with <strong>W + R &gt; N</strong> for strong overlap.",
+   "principle": "<strong>Data structures dictate workload fit:</strong> LSM-trees turn random writes into sequential flushes; inverted indexes turn scans into posting-list intersections.",
+   "labLang": "Python / Go LSM Prototype",
+   "lab": "Build a working mini <strong>LSM-Tree storage engine</strong>: sorted in-memory MemTable, flush to immutable JSON/binary SSTable segments on threshold, tombstones for deletes, and a compaction merger.",
+   "labChecks": [
+    "Write 50k updates/overwrites across 5k keys and confirm MemTable flushes create multiple SSTables.",
+    "Implement reads checking MemTable → newest SSTable → oldest SSTable, respecting tombstone deletes.",
+    "Run background compaction to merge SSTables, drop superseded keys/tombstones, and verify disk size shrinks."
+   ],
+   "watch": [
+    {
+     "title": "Database Crash Course in 8 Hours",
+     "channel": "Mohit Chhabra",
+     "note": "NoSQL families, LSM-Trees & OLTP vs OLAP",
+     "url": "https://www.youtube.com/watch?v=zk_zggxQsxQ"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "2.6",
+   "title": "Picking the right database",
+   "deleteFirst": "Try deleting polyglot persistence (multiple database technologies): every extra datastore adds a new failure mode, backup pipeline, and dual-write consistency bug. Start with one primary store and add a second engine only when a measured query pattern is physically incompatible.",
+   "assumptions": "<strong>Dropped:</strong> \"Pick the trendiest database per microservice\" (Complexity + Analogy Trap). <strong>Kept:</strong> Access patterns, consistency requirements, and write/read ratios dictate the storage engine.",
+   "groundTruths": "No single storage engine simultaneously maximizes random write throughput, complex relational joins, full-text inverted search, and sub-millisecond in-memory counters; dual-writing two stores without CDC/Outbox guarantees drift.",
+   "validate": "Each datastore in the architecture has a single source-of-truth boundary synced via Outbox/CDC. <strong>What breaks it:</strong> Application-level dual writes without idempotent replay leave search/cache permanently out of sync after partial crashes.",
+   "problem": "Teams either force one RDBMS to handle inverted search, time-series telemetry, and sub-ms sessions—or prematurely deploy 5 exotic databases and drown in operational drift.",
+   "solution": "<strong>Polyglot persistence driven by access patterns:</strong> Start with managed PostgreSQL until explicit read/write/latency/schema bottlenecks force specialization. Consider NewSQL (CockroachDB, Spanner) when you need horizontal writes <em>plus</em> multi-region ACID.",
+   "principle": "<strong>Optimize for the query you run most, not the hype cycle:</strong> Every extra datastore adds a sync pipeline, backup path, and failure mode.",
+   "table": {
+    "headers": [
+     "Workload / Access Pattern",
+     "Category",
+     "Example Engines",
+     "Key Trade-off"
+    ],
+    "rows": [
+     [
+      "Complex relational / strong ACID",
+      "RDBMS",
+      "PostgreSQL, MySQL",
+      "Manual horizontal write sharding; rigid schema"
+     ],
+     [
+      "Horizontal ACID / multi-region",
+      "NewSQL",
+      "CockroachDB, Spanner",
+      "Cross-region consensus write latency & cost"
+     ],
+     [
+      "High write throughput / time-series",
+      "Wide-Column (LSM)",
+      "Cassandra, ScyllaDB",
+      "No joins; query strictly bound to PK"
+     ],
+     [
+      "Semi-structured / rapid schema change",
+      "Document",
+      "MongoDB, DocumentDB",
+      "Unconstrained bloat risk; costly multi-doc txns"
+     ],
+     [
+      "Sub-ms key lookups / caching",
+      "In-Memory KV",
+      "Redis, KeyDB",
+      "High RAM cost per GB"
+     ],
+     [
+      "Full-text / faceted filtering",
+      "Inverted Index",
+      "Elasticsearch, OpenSearch",
+      "High memory/CPU; eventual consistency"
+     ],
+     [
+      "Deep relationship traversal",
+      "Graph",
+      "Neo4j, Neptune",
+      "Hard to shard; supernode slowdowns"
+     ]
+    ]
+   },
+   "labLang": "Architecture Spec + Schema Code",
+   "lab": "Design and codify the <strong>polyglot schemas</strong> for a ride-sharing app (trip ledger in SQL, live GPS geohash in KV/Redis, user docs, OLAP analytics table) and write a single scoring script that selects a DB from workload inputs.",
+   "labChecks": [
+    "Define exact primary key / partition key / sort key for every store.",
+    "Justify the consistency model (strong vs eventual) for each entity.",
+    "Document the dual-write sync mechanism between transactional ledger and analytics."
+   ],
+   "watch": [
+    {
+     "title": "Database Crash Course in 8 Hours",
+     "channel": "Mohit Chhabra",
+     "note": "Polyglot Persistence & DB Cheat Sheet",
+     "url": "https://www.youtube.com/watch?v=zk_zggxQsxQ"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,315 @@
+{
+ "id": "mod-3",
+ "badge": "Stage 3 · Latency & Read Scaling",
+ "title": "Caching — All Things Caching",
+ "sub": "Core question: Why are disk-backed databases too slow for repeated hot reads, and how do we keep caches fast without serving permanently stale data?",
+ "chainQ": "How do we cut read latency by 20× without corrupting freshness?",
+ "storyCaption": "Stage 3: Place caches across client, edge, L1, and L2 tiers—and guard the DB against stampedes, penetration, and invalidation races.",
+ "diagram": {
+  "title": "7-Layer End-to-End Caching Hierarchy",
+  "viewBox": "0 0 680 220",
+  "nodes": [
+   {
+    "id": "c1",
+    "x": 14,
+    "y": 78,
+    "w": 78,
+    "h": 64,
+    "label": "Browser",
+    "sub": "ETag / 304",
+    "color": "accent",
+    "desc": "Cache-Control & ETag headers keep static assets at 0 ms network latency."
+   },
+   {
+    "id": "c2",
+    "x": 108,
+    "y": 78,
+    "w": 74,
+    "h": 64,
+    "label": "DNS",
+    "sub": "TTL Map",
+    "color": "accent",
+    "desc": "OS and recursive resolver cache IP lookups per record TTL."
+   },
+   {
+    "id": "c3",
+    "x": 198,
+    "y": 78,
+    "w": 78,
+    "h": 64,
+    "label": "CDN Edge",
+    "sub": "Pull / Push",
+    "color": "teal",
+    "desc": "Edge PoPs terminate TLS and cache media & dynamic responses near users."
+   },
+   {
+    "id": "c4",
+    "x": 292,
+    "y": 78,
+    "w": 84,
+    "h": 64,
+    "label": "API GW",
+    "sub": "Nginx/Envoy",
+    "color": "teal",
+    "desc": "Caches idempotent GET responses before requests hit app fleets."
+   },
+   {
+    "id": "c5",
+    "x": 392,
+    "y": 78,
+    "w": 80,
+    "h": 64,
+    "label": "L1 Local",
+    "sub": "Caffeine",
+    "color": "amber",
+    "desc": "In-process RAM (~µs). Kills network RTT for hyper-hot keys."
+   },
+   {
+    "id": "c6",
+    "x": 488,
+    "y": 78,
+    "w": 82,
+    "h": 64,
+    "label": "L2 Redis",
+    "sub": "Cluster",
+    "color": "amber",
+    "desc": "Shared distributed cache (0.5–1.5 ms) across 16,384 CRC16 hash slots."
+   },
+   {
+    "id": "c7",
+    "x": 586,
+    "y": 78,
+    "w": 80,
+    "h": 64,
+    "label": "DB Pool",
+    "sub": "OS Page",
+    "color": "violet",
+    "desc": "Database Buffer Pool + OS page cache hold hot B-Tree index pages in RAM."
+   }
+  ],
+  "edges": [
+   [
+    "c1",
+    "c2"
+   ],
+   [
+    "c2",
+    "c3"
+   ],
+   [
+    "c3",
+    "c4"
+   ],
+   [
+    "c4",
+    "c5"
+   ],
+   [
+    "c5",
+    "c6"
+   ],
+   [
+    "c6",
+    "c7"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "Client & DNS Layer",
+    "text": "Avoids opening connections entirely using immutable Cache-Control and DNS TTLs.",
+    "highlight": [
+     "c1",
+     "c2"
+    ]
+   },
+   {
+    "title": "Edge & Gateway Layer",
+    "text": "CDN and reverse proxies absorb global spikes before compute servers see traffic.",
+    "highlight": [
+     "c3",
+     "c4"
+    ]
+   },
+   {
+    "title": "App L1 + Shared L2",
+    "text": "L1 local absorbs hot keys; L2 Redis prevents cross-instance drift.",
+    "highlight": [
+     "c5",
+     "c6"
+    ]
+   },
+   {
+    "title": "Storage Memory Layer",
+    "text": "DB Buffer Pool and OS page cache accelerate disk reads on L2 misses.",
+    "highlight": [
+     "c7"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "3.1",
+   "title": "Understanding Caching",
+   "deleteFirst": "Try deleting the cache: if your database already answers p99 reads in &lt;10 ms at peak QPS, a cache only adds staleness bugs, invalidation complexity, and another fleet to operate. Add caching only when hot reads saturate DB CPU/IOPS or latency budgets.",
+   "assumptions": "<strong>Dropped:</strong> \"Caching makes every read faster\" (cold or unskewed Zipf-flat traffic suffers extra network hops on misses). <strong>Kept:</strong> Real workloads follow heavy skew (Zipf/80-20), making small RAM footprints disproportionately effective.",
+   "groundTruths": "RAM (~100 ns) is ~1,000× faster than NVMe SSD (~100 µs); RAM is finite and volatile, so every cache requires an eviction policy (LRU/LFU/TinyLFU) and an explicit staleness bound (TTL).",
+   "validate": "Cache sizing traces to the working-set memory of the top 20% hot keys. <strong>What breaks it:</strong> Cache penetration (queries for non-existent keys) or low hit rates turn the cache into pure latency overhead.",
+   "problem": "Under Zipfian traffic (80% of reads hitting 20% of keys), hitting the database repeatedly burns IOPS and stalls p99. Worse, naive caches collapse during <strong>stampedes</strong> (hot key expires), <strong>penetration</strong> (fake IDs miss DB every time), and <strong>avalanches</strong> (mass simultaneous expiry).",
+   "solution": "<strong>Bounded memory + smart eviction + miss defenses:</strong> Effective latency = <code>HitRatio × L<sub>cache</sub> + (1 − HitRatio) × L<sub>db</sub></code>. Use LRU, LFU, or <strong>W-TinyLFU</strong>. Defend misses with <em>singleflight</em> request coalescing (stampede), short-TTL negative caching or Bloom filters (penetration), and TTL random jitter (avalanche).",
+   "principle": "<strong>A cache is a performance optimization, never a correctness crutch:</strong> Always design for the cold-cache or mass-eviction case without knocking over the database.",
+   "labLang": "Python / Go / Java",
+   "lab": "Implement an <strong>O(1) thread-safe LRU Cache</strong> from scratch (hash map + doubly linked list) with TTL expiration, random TTL jitter, and a <code>singleflight</code> lock wrapper so concurrent misses trigger only 1 DB fetch.",
+   "labChecks": [
+    "Verify <code>get</code> and <code>put</code> run in O(1) with strict eviction of the least recently used entry at capacity.",
+    "Fire 100 concurrent threads requesting the same expired key; assert the mock DB loader is invoked <strong>exactly 1 time</strong>.",
+    "Add negative caching for non-existent keys and assert repeated misses hit RAM instead of DB."
+   ],
+   "watch": [
+    {
+     "title": "Caching Pitfalls Every Developer Should Know",
+     "channel": "ByteByteGo",
+     "note": "Stampede, penetration, avalanche & mitigations",
+     "url": "https://www.youtube.com/watch?v=wh98s0XhMmQ"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "Locality, eviction & stampede math",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "Cache Consistency: Strategies to Keep Data Fresh",
+     "note": "Redis Blog",
+     "url": "https://redis.io/blog/cache-consistency-strategies/"
+    }
+   ]
+  },
+  {
+   "id": "3.2",
+   "title": "Populating and Scaling Caches",
+   "deleteFirst": "Try deleting complex write-behind or distributed lock invalidation: start with simple Cache-Aside + short TTL. Add singleflight coalescing, jittered TTLs, or write-through only when thundering herds or strict freshness bugs actually manifest.",
+   "assumptions": "<strong>Dropped:</strong> \"Delete the cache key right after updating the DB guarantees consistency\" (concurrent reader can repopulate stale value between DB write and cache delete). <strong>Kept:</strong> Two-store updates without atomic coordination always have a race window.",
+   "groundTruths": "Concurrent misses on an expired hot key multiply DB load by N simultaneous callers (thundering herd); synchronized TTLs create periodic traffic cliffs.",
+   "validate": "Singleflight/request coalescing traces to eliminating redundant DB hits; TTL jitter traces to smoothing expiry cliffs. <strong>What breaks it:</strong> A full cache cluster restart (cold start) sends 100% of read QPS straight to the DB and triggers a meltdown.",
+   "problem": "Dual-writing to DB and cache in the wrong order creates <strong>permanent stale reads</strong>: deleting a cache key before updating the DB lets a racing reader re-populate the old value indefinitely. One Redis node also caps out on RAM and hot-key network I/O.",
+   "solution": "<strong>Update-Then-Delete + pattern selection:</strong> Update DB first, then delete cache key (or drive invalidation from DB WAL/CDC via Debezium + Kafka). Scale horizontally across Redis Cluster&apos;s 16,384 CRC16 hash slots.",
+   "principle": "<strong>Pick the caching pattern by write volume and staleness tolerance:</strong> Cache-Aside for general reads, Write-Through for read-your-writes, Write-Behind only when temporary loss is acceptable.",
+   "table": {
+    "headers": [
+     "Pattern",
+     "Write Path",
+     "Read Path",
+     "Consistency",
+     "Best Fit",
+     "Main Risk"
+    ],
+    "rows": [
+     [
+      "Cache-Aside",
+      "Write DB, delete key",
+      "Miss → DB → fill",
+      "Eventual",
+      "Read-heavy web apps",
+      "Race / first-miss latency"
+     ],
+     [
+      "Read-Through",
+      "Write DB",
+      "Cache loads DB",
+      "Eventual",
+      "Thin app code",
+      "Cache coupled to schema"
+     ],
+     [
+      "Write-Through",
+      "Cache → sync DB",
+      "Read cache",
+      "Strong",
+      "Balances / orders",
+      "2× sync write latency"
+     ],
+     [
+      "Write-Behind",
+      "Cache → async DB",
+      "Read cache",
+      "Eventual",
+      "Counters / telemetry",
+      "Data loss on crash"
+     ],
+     [
+      "Refresh-Ahead",
+      "Standard DB write",
+      "Auto-reload pre-TTL",
+      "Eventual",
+      "Predictable hot keys",
+      "Wasted reloads"
+     ]
+    ]
+   },
+   "labLang": "Python / Go + Mock DB & Cache",
+   "lab": "Build a concurrency test harness simulating <strong>Cache-Aside, Write-Through, and Write-Behind</strong> under simultaneous writers and readers.",
+   "labChecks": [
+    "Reproduce the Delete-Then-Update race condition deterministically using barriers/events.",
+    "Switch to Update-Then-Delete + versioned compare-and-set (or CDC event replay) and assert stale values never persist.",
+    "Implement a 16,384-slot CRC16 shard mapper distributing keys across 3 cache nodes and print key balance."
+   ],
+   "watch": [
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "Cache-Aside vs Write-Through vs Write-Back",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "Cache Consistency: Strategies to Keep Data Fresh",
+     "note": "Redis Blog",
+     "url": "https://redis.io/blog/cache-consistency-strategies/"
+    }
+   ]
+  },
+  {
+   "id": "3.3",
+   "title": "Caching at different levels of architecture",
+   "deleteFirst": "Try deleting multi-layer caching (L1 in-process + L2 Redis + CDN): each extra layer multiplies invalidation lag and debugging difficulty. Add an L1 in-process cache only when Redis network RTT or hot-key bandwidth becomes the bottleneck.",
+   "assumptions": "<strong>Dropped:</strong> \"CDN only caches static images/JS\" (edge caches can absorb massive read-heavy API GETs via <code>s-maxage</code> and <code>stale-while-revalidate</code>). <strong>Kept:</strong> Closer caches have lower latency but harder global invalidation.",
+   "groundTruths": "Speed of light limits cross-continent RTT (~100–150 ms); pushing immutable or versioned assets to edge PoPs eliminates origin RTT entirely.",
+   "validate": "Each layer (browser → CDN → L1 local → L2 Redis) traces to a specific latency or hot-key bandwidth ceiling. <strong>What breaks it:</strong> Caching personalized or auth-gated responses at a shared CDN leaks private user data.",
+   "problem": "A single centralized Redis cluster still pays network RTT on every request and pushes global users across continents for static or semi-static payloads.",
+   "solution": "<strong>Layered caching stack:</strong> Browser (<code>Cache-Control: immutable</code>, <code>ETag</code>/304) → DNS TTL → Pull/Push CDN Edge → API Gateway/Reverse Proxy → In-Process L1 (Caffeine/Go map) → Shared L2 (Redis) → DB Buffer Pool & OS Page Cache.",
+   "principle": "<strong>Cache as close to the consumer as your invalidation budget allows:</strong> Pushing TTLs outward cuts latency and bandwidth linearly, at the cost of harder coordinated purges.",
+   "labLang": "HTTP Server (FastAPI / Express / Go)",
+   "lab": "Implement an HTTP origin server supporting <code>ETag</code> / <code>If-None-Match</code> (304 Not Modified), <code>Cache-Control</code> headers, an in-process L1 map, and a simulated L2 Redis layer with an explicit purge endpoint.",
+   "labChecks": [
+    "Confirm a second GET with matching <code>If-None-Match</code> returns HTTP 304 with 0-byte body.",
+    "Add an <code>X-Cache-Layer</code> response header showing HIT-L1, HIT-L2, or MISS-ORIGIN.",
+    "Trigger <code>POST /purge/:id</code> and verify both L1 and L2 invalidate cleanly."
+   ],
+   "watch": [
+    {
+     "title": "System Design Concepts Course",
+     "channel": "freeCodeCamp",
+     "note": "Caching and CDNs",
+     "url": "https://www.youtube.com/watch?v=F2FmTdLtb_4"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "CDN Pull vs Push mechanics",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  }
+ ]
+}

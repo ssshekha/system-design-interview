@@ -1,0 +1,325 @@
+{
+  "id": "8.3",
+  "stage": 8,
+  "slug": "designing-realtime-abuse-masker",
+  "title": "Designing Realtime Abuse Masker",
+  "summary": "Mask abusive words in chat inline in about a millisecond: Unicode normalization, confusables, Aho-Corasick, false-positive control, hot reload and async ML.",
+  "readingMinutes": 22,
+  "level": "case-study",
+  "prerequisites": [
+    "4.3",
+    "8.2"
+  ],
+  "learningGoals": [
+    "Separate lexical masking (inline, deterministic) from semantic moderation (async, probabilistic) and justify the split with latency numbers",
+    "Build a normalization pipeline that defeats common obfuscation, and explain what NFKC does and does not fold",
+    "Explain how Aho-Corasick finds all dictionary terms in one pass, and calculate its cost against a naive scan",
+    "Control false positives with word boundaries, allowlists and per-community policy",
+    "Design dictionary updates that never block the hot path, using an atomic automaton swap"
+  ],
+  "hook": "<p>A game's chat carries 1 billion messages a day, many from children. Policy says slurs and severe profanity must be starred out <em>before</em> other players see them, and chat must feel instant: the whole send-to-display path has a budget of about 150 ms, shared with networking and fan-out. That leaves the filter roughly a millisecond per message.</p><p>The dictionary has 10,000 terms in a dozen languages. The users are creative: <code>f u c k</code>, <code>fuuuuck</code>, <code>ｆｕｃｋ</code> in fullwidth letters, <code>shіt</code> with a Cyrillic і, a zero-width space hidden inside the word. And the filter must not star out the town of Scunthorpe, the word “classic” or a player named “Cockburn.” This chapter builds that filter from a one-line loop up to the design large platforms use.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>Analogy: an airport security scanner</strong><p>Every bag goes through the X-ray belt, and the belt must keep moving. The scanner does a fast, rule-based check for known shapes (lexical matching). A suspicious bag is pulled aside for a slower human inspection (semantic review) while the line keeps moving. Before scanning, bags are laid flat and unpacked from awkward wrappers so the scanner sees their real shape (normalization).</p></div><p>The filter works the same way. First, normalize the text so all the disguises of one word look the same. Second, scan it once against the whole dictionary using an automaton that was compiled ahead of time. Third, apply rules that remove false alarms. Anything subtler (a threat with no bad words, new slang) is left to a slower machine-learning model that runs alongside, not in the line.</p><p>The motto from this stage applies: <strong>do the expensive work (compiling the dictionary, ML) off the hot path, and keep the hot path a lookup.</strong></p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Delete the custom masker. If your product is a small internal forum, a third-party moderation API called asynchronously, plus a report button and a human moderator, may be enough; nothing needs to be masked inline. If you only care about a handful of words in one language, a tokenizer and a hash set of banned words is a few lines and runs in microseconds.</p><p>The full design comes back when masking must happen before delivery (child safety, live chat, brand-safe comments), the dictionary has thousands of terms and phrases in many languages, users actively obfuscate, and each community wants its own rules.</p>",
+    "essence": "<p>Detect a large, changing set of forbidden patterns inside adversarially disguised text, inline, at a predictable sub-millisecond cost, without masking innocent words.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Unicode NFKC normalization defeats look-alike letters\": NFKC folds fullwidth and stylized forms, but it does not map Cyrillic or Greek look-alikes to Latin and does not remove zero-width characters.",
+        "\"Aho-Corasick cost is independent of dictionary size\": its search time is, but its build time and memory grow with total pattern length.",
+        "\"Substring matching is safer than word matching\": it masks Scunthorpe, classic and assassin, and users lose trust in the filter."
+      ],
+      "kept": [
+        "Chat has an end-to-end budget of roughly 100 to 200 ms, so the inline filter gets about a millisecond.",
+        "Attackers adapt within days, so the dictionary must update without restarts.",
+        "Context-dependent abuse cannot be caught by any word list; that needs a model or a human."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "A typical chat message is under 500 characters (assume n ≈ 200)",
+        "why": "Per-message work linear in n is tiny; work linear in n × dictionary size is not."
+      },
+      {
+        "fact": "Naive scan with K = 10,000 terms and n = 200: about 2 million character comparisons; Aho-Corasick: about 200 state transitions",
+        "why": "A 10,000× difference decides whether one core can filter tens of thousands of messages per second."
+      },
+      {
+        "fact": "Unicode has over 150,000 characters and thousands of confusable mappings (UTS #39)",
+        "why": "Hand-written character maps will always miss some; use the published confusables data."
+      },
+      {
+        "fact": "Text classifiers cost about 10 to 300 ms per call; Roblox cut a BERT model from about 330 ms to under 20 ms median on CPUs",
+        "why": "ML can only sit inline after heavy optimization; by default it runs async."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0 — loop over the blocklist with replace()",
+        "text": "<p><code>for word in blocklist: text = text.replace(word, '***')</code>.</p>",
+        "breaks": "Cost is O(n × K): 10,000 terms means 10,000 scans per message. It masks “Scunthorpe” and “classic”, and it is bypassed by <code>f u c k</code> or a Cyrillic letter."
+      },
+      {
+        "title": "v1 — tokenize + hash-set lookup",
+        "text": "<p>Split on whitespace and punctuation, lowercase, and look each token up in a hash set. O(number of tokens), and whole-word matching fixes most Scunthorpe cases.</p>",
+        "breaks": "Any obfuscation (separators, repeated letters, homoglyphs) and every multi-word phrase slips through."
+      },
+      {
+        "title": "v2 — normalize, then Aho-Corasick, then rules",
+        "text": "<p>Normalize Unicode, strip invisible characters, fold look-alikes, case and leetspeak while keeping an offset map; scan once with an Aho-Corasick automaton over all terms and phrases; apply boundary rules and an allowlist; star the original characters.</p>",
+        "breaks": "Context is invisible (“I'll kill this bug” vs a threat), new slang is missed until someone adds it, and changing the dictionary still needs a redeploy."
+      },
+      {
+        "title": "v3 — versioned rules, atomic swap, async ML, feedback loop",
+        "text": "<p>Per-community rule sets compile in the background into a new automaton that replaces the old one with a single pointer swap. Every message is also scored asynchronously by a classifier that can hide it retroactively or send it to human review, and moderator decisions feed back into rules and training data.</p>",
+        "breaks": "The limits are now quality, not speed: precision and recall per language, and how fast the feedback loop closes when attackers invent new spellings."
+      }
+    ],
+    "validate": "<p>Build a labeled test corpus: benign text, abusive text, adversarial variants of each term (separators, repeats, homoglyphs, zero-width characters) and a Scunthorpe set of innocent words containing bad substrings. Track recall on the abusive and adversarial sets and the false-positive rate on the benign and Scunthorpe sets, per language. Benchmark p99 latency with 10,000- and 100,000-term dictionaries and long messages. Test hot reload under load: no request should see a half-built automaton. It breaks if normalization is skipped for one input path (usernames, edits), if the offset map is wrong for multi-character folds, or if the async model's backlog grows unbounded.</p>"
+  },
+  "sections": [
+    {
+      "id": "two-halves",
+      "heading": "Two problems: lexical masking and semantic moderation",
+      "body": "<p>“Filter abusive messages” is really two problems with very different shapes.</p><ul><li><strong>Lexical masking</strong> finds known terms in the text and replaces them with stars. It is fast, deterministic and explainable: you can always say which rule matched. It is the hot path.</li><li><strong>Semantic moderation</strong> judges meaning: harassment without slurs, threats, spam, grooming. It needs machine learning or humans, is probabilistic, and costs tens to hundreds of milliseconds per message. It is usually asynchronous: the message is delivered (masked) and may be hidden or escalated a moment later.</li></ul><p>Now the capacity math. One billion messages a day is 1,000,000,000 ÷ 86,400 ≈ <strong>11,600 messages per second</strong>, perhaps 35,000 at peak. If the lexical filter takes 50 µs per message on one core, one core handles 20,000 messages per second; a handful of cores covers the peak. If you put a 30 ms model call inline instead, you need over 1,000 concurrent model calls at peak and you have spent a fifth of the chat latency budget. So: design the hot path around the lexical filter and escalate to the semantic layer.</p><p>Policy is configured per community: severity tiers (mild profanity, slurs, sexual content), actions per tier (mask, block the message, hold for review, time out the user), and per-locale dictionaries. A children's game and an adult gaming forum need different defaults.</p>",
+      "diagram": "mask-pipeline"
+    },
+    {
+      "id": "normalization",
+      "heading": "Normalization: make every disguise look the same",
+      "body": "<p>Before matching, transform the text so that the many spellings of one word collapse to one. The order matters:</p><ol><li><strong>Unicode NFKC.</strong> Normalization Form KC replaces “compatibility” characters with their plain equivalents: fullwidth <code>ｆｕｃｋ</code> becomes <code>fuck</code>, the ligature <code>ﬁ</code> becomes <code>fi</code>, mathematical bold <code>𝐟</code> becomes <code>f</code>.</li><li><strong>Remove invisible characters.</strong> Strip Unicode Default_Ignorable code points such as the zero-width space and zero-width joiner. NFKC does <em>not</em> remove these, so <code>f</code>+zero-width space+<code>uck</code> survives step 1.</li><li><strong>Fold confusables.</strong> Unicode Technical Standard #39 publishes a confusables table and a “skeleton” function that maps look-alike characters to a common form: Cyrillic <code>а</code> to Latin <code>a</code>, Greek <code>ο</code> to Latin <code>o</code>. NFKC does not do this either; Cyrillic <code>а</code> is a different letter, not a compatibility variant.</li><li><strong>Case-fold</strong> (a Unicode-aware lowercase).</li><li><strong>Leetspeak map:</strong> <code>@→a</code>, <code>1→i</code>, <code>0→o</code>, <code>$→s</code>, <code>3→e</code>.</li><li><strong>Collapse runs:</strong> <code>fuuuuuck</code> → <code>fuck</code> (collapse 3 or more repeats to one; keep doubles because many real words have them).</li><li><strong>Optionally drop separators</strong> to catch <code>f.u.c.k</code> and <code>f u c k</code>. This raises false positives (“of u c k…” across words), so apply it only for high-severity terms or as a second pass.</li></ol><p>Every step can change the length of the text. Keep an <strong>offset map</strong>: for each character of the normalized string, the range of original characters it came from. When the matcher finds a term at normalized positions 3 to 6, the map tells you which original characters to replace with stars, so the reader sees their own characters with the offending ones starred (many products keep the first letter, as in <code>Ｆ.*.*.*.**</code>), not a rewritten message.</p><div class=\"callout warn\"><strong>Normalize every input path</strong><p>Usernames, display names, message edits and image captions all need the same pipeline. Attackers look for the one field you forgot.</p></div>"
+    },
+    {
+      "id": "aho-corasick",
+      "heading": "Matching thousands of terms in one pass: Aho-Corasick",
+      "body": "<p>Now find every dictionary term in the normalized text. Compare the options with n = 200 characters and K = 10,000 terms:</p><ul><li><strong>One regex or substring search per term:</strong> about n × K = 2,000,000 character comparisons per message. At 35,000 messages per second that is 70 billion comparisons per second. Not viable.</li><li><strong>A trie (prefix tree) of all terms</strong>, walked from each starting position: much better, but after a mismatch it restarts from the next character, re-reading text it has already seen.</li><li><strong>Aho-Corasick</strong> (1975): a trie plus <em>failure links</em>. Each node's failure link points to the longest proper suffix of its string that is also a prefix in the trie. On a mismatch, the automaton follows the failure link instead of restarting, so it reads each character of the text exactly once. Each node also carries an output list of the terms that end there.</li></ul><div class=\"callout note\"><strong>Worked example</strong><p>Terms {he, she, his, hers}, text <code>ushers</code>. Reading u (no match, stay at root), s, h, e: the automaton is at node “she” and outputs <em>she</em>; that node's output list also contains <em>he</em> (via its failure link to “he”). Reading r, s: it moves from “he” to “her” to “hers” and outputs <em>hers</em>. Three matches in six steps.</p></div><p><strong>Costs, stated carefully.</strong> Let n be text length, m the total length of all patterns and z the number of matches. Building the automaton takes O(m) time (times the alphabet size if you build a dense transition table). Searching takes O(n + z). So search time does not depend on how many terms you have, but memory and build time do. A dense table over 256 byte values with 4-byte state IDs costs 1 KB per state; 100,000 terms of 8 characters can produce up to 800,000 states, which is up to 800 MB. Real implementations use sparse or compressed transitions (and lose a bit of speed) to stay in tens of megabytes and in CPU cache. Production libraries such as BurntSushi's aho-corasick crate let you choose between these representations.</p><p>For regular expressions rather than literal terms, Intel's Hyperscan matches thousands of patterns simultaneously using SIMD instructions; it is used in intrusion detection systems and web application firewalls, which have the same problem shape at network speed.</p>"
+    },
+    {
+      "id": "false-positives",
+      "heading": "False positives: boundaries, allowlists and the Scunthorpe problem",
+      "body": "<p>The <strong>Scunthorpe problem</strong> is named after an English town whose residents were blocked by filters that found a profanity inside its name. Substring matching flags “classic,” “assassin,” “cockpit” and many surnames. Over-masking is not harmless: users stop trusting the filter, and they learn to get around it.</p><p>Defenses, in order:</p><ul><li><strong>Word-boundary rules for short terms.</strong> A 3- or 4-letter term only matches when it is a whole token (boundary characters on both sides in the original text). Longer, unambiguous slurs can match anywhere.</li><li><strong>Wildcard rules per term</strong>, as Discord's AutoMod exposes them: <code>cat</code> matches only the whole word, <code>cat*</code> matches words starting with it, <code>*cat</code> words ending with it, <code>*cat*</code> anywhere.</li><li><strong>An allowlist of benign superstrings.</strong> Compile allowed words (Scunthorpe, classic, assassin) into the same automaton with a “safe” label; when a safe match fully covers a bad match, drop the bad one.</li><li><strong>Severity-aware separator removal.</strong> Only collapse <code>f.u.c.k</code>-style separators for high-severity terms, where a rare false positive is worth it.</li></ul><p>Measure both sides. <em>Precision</em> is the fraction of masked words that should have been masked; <em>recall</em> is the fraction of abusive words that were masked. “Number of words blocked” alone rewards over-blocking.</p>"
+    },
+    {
+      "id": "hot-reload-and-ml",
+      "heading": "Updating rules without stopping, and where ML fits",
+      "body": "<p>Dictionaries change daily: moderators add new spellings, communities edit their own lists. Rebuilding a large automaton can take hundreds of milliseconds to seconds, so it must never happen on the request path.</p><ol><li>Rules live in a versioned store. A change bumps the version and publishes an event (config push or pub/sub).</li><li>Each filter process builds the new automaton <strong>on a background thread</strong> from the new version.</li><li>When the build finishes, the process swaps a single pointer from the old automaton to the new one. In-flight messages finish with the old one; new messages use the new one. This read-copy-update style swap needs no locks on the hot path.</li><li>The old automaton is freed once no request holds it. If the build fails validation (for example, the test corpus's false-positive rate jumps), keep serving the old version and alert.</li></ol><p>Per-community rules multiply automata. Common practice is one shared automaton for the global list plus small per-community automata (or a per-community bitmask on shared terms), so ten thousand communities do not each hold a full copy.</p><p><strong>The ML layer.</strong> A copy of every message goes to a classifier asynchronously. Character-level models, such as the ones behind Google Jigsaw's Perspective API, are chosen partly because they are more robust to creative spelling. High scores trigger retroactive hiding, a hold for review or an alert to moderators. Putting a model inline is possible but expensive: Roblox serves a BERT-based classifier for over a billion requests a day on CPUs, after distillation, quantization and caching took the median from about 330 ms to under 20 ms. User reports and moderator decisions close the loop by adding terms and labeled training examples.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "mask-pipeline",
+      "type": "dataflow",
+      "title": "Inline masking pipeline with async ML",
+      "caption": "The hot path normalizes, scans once with a precompiled automaton and masks original characters. Rule updates and ML scoring run beside it, never inside it."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Discord AutoMod",
+      "scenario": "Millions of community servers each want their own word rules, enforced before a message appears.",
+      "how": "<p>Server admins can create custom keyword filters (up to 1,000 keywords each, with up to 3 custom filters) with wildcard matching, plus a built-in commonly flagged words list covering insults, slurs, sexual content and severe profanity. Actions are configurable: block the message, alert a log channel, or time out the member. It is the lexical fast path exposed as a product, with the trade-off that rules are literal and need human upkeep.</p>"
+    },
+    {
+      "name": "Roblox text classification",
+      "scenario": "A platform with a young audience needed contextual text moderation at over a billion requests per day without GPU costs exploding.",
+      "how": "<p>Roblox serves a BERT-based classifier on CPUs at over 25,000 inferences per second. Distilling to a smaller model, dynamic input shapes, 8-bit quantization and caching (about a 40% hit rate) cut median latency from about 330 ms to under 20 ms. It shows what it takes to put ML near the hot path: heavy optimization, and still more cost than a lexical scan.</p>"
+    },
+    {
+      "name": "Perspective API",
+      "scenario": "Publishers want a toxicity score for comments in many languages, robust to misspellings.",
+      "how": "<p>Google Jigsaw's Perspective API uses multilingual, character-level transformer models that score toxicity and related attributes. Working on characters rather than words makes it harder to evade with creative spelling. It is the semantic, usually asynchronous layer: publishers use scores to hold comments for review rather than to mask words inline.</p>"
+    },
+    {
+      "name": "Hyperscan in network security",
+      "scenario": "Intrusion detection and web application firewalls must match thousands of attack signatures against traffic at line rate.",
+      "how": "<p>Intel's Hyperscan compiles thousands of regular expressions into combined automata and uses SIMD instructions to scan data quickly. It is the same problem as abuse masking (many patterns, one pass, predictable cost) solved for network packets, with the trade-off of a long compile step and large compiled databases.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Matching strategies (n = text length, K = number of terms, m = total pattern length, z = matches)",
+    "headers": [
+      "Approach",
+      "Search cost",
+      "Handles phrases / substrings",
+      "Hurts when"
+    ],
+    "rows": [
+      [
+        "Loop of replace() or regexes",
+        "O(n × K)",
+        "Yes",
+        "Thousands of terms; slow and over-matches"
+      ],
+      [
+        "Tokenize + hash set",
+        "O(n)",
+        "Whole words only",
+        "Obfuscation and multi-word phrases"
+      ],
+      [
+        "Trie walked from each position",
+        "O(n × longest term)",
+        "Yes",
+        "Re-reads text after every mismatch"
+      ],
+      [
+        "Aho-Corasick",
+        "O(n + z) after O(m) build",
+        "Yes, all at once",
+        "Huge dictionaries: memory and cache misses"
+      ],
+      [
+        "Hyperscan regex sets",
+        "Near-linear, SIMD-accelerated",
+        "Full regular expressions",
+        "Long compile times; x86-specific"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Aho-Corasick search",
+      "value": "O(n + z) after O(m) build",
+      "note": "Aho and Corasick, 1975"
+    },
+    {
+      "label": "Naive vs automaton, 10 k terms × 200 chars",
+      "value": "≈ 2 M ops vs ≈ 200 transitions",
+      "note": "arithmetic"
+    },
+    {
+      "label": "1 B messages per day",
+      "value": "≈ 11,600 per second",
+      "note": "plan for about 3× at peak"
+    },
+    {
+      "label": "Discord keyword filters",
+      "value": "3 custom filters × 1,000 keywords",
+      "note": "per server, with wildcards"
+    },
+    {
+      "label": "Roblox BERT serving",
+      "value": "25 k+ inferences/s, < 20 ms median",
+      "note": "down from about 330 ms"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Assuming NFKC handles homoglyphs and zero-width characters",
+      "fix": "Add a UTS #39 confusables skeleton step and strip Default_Ignorable code points explicitly."
+    },
+    {
+      "mistake": "Masking the normalized text and showing it to users",
+      "fix": "Keep an offset map and star the original characters, so the message keeps its script and spacing."
+    },
+    {
+      "mistake": "Pure substring matching for short terms",
+      "fix": "Require word boundaries for short terms, add an allowlist, and measure false positives on a Scunthorpe test set."
+    },
+    {
+      "mistake": "Rebuilding the automaton on the request thread when rules change",
+      "fix": "Build in the background and swap one pointer atomically; keep the old version on build failure."
+    },
+    {
+      "mistake": "Calling an ML model synchronously for every message",
+      "fix": "Run it async with retroactive action, or only inline for high-risk surfaces after heavy optimization."
+    }
+  ],
+  "interview": "<p>Start by splitting lexical masking (inline, about 1 ms) from semantic moderation (async ML plus humans), with the latency budget as the reason. Then walk the normalization steps and say precisely that NFKC does not fold homoglyphs or remove zero-width characters. Explain Aho-Corasick's one-pass search and its memory cost, the Scunthorpe problem and its fixes, and the background-build plus pointer-swap update. Strong candidates also talk about measuring precision and recall, not blocked counts.</p>",
+  "quiz": [
+    {
+      "q": "A user types <code>shіt</code> (with Cyrillic і, U+0456) and another types <code>ｆｕｃｋ</code> (fullwidth). Which normalization steps catch each, and why does NFKC alone not catch both?",
+      "a": "<p>The fullwidth version is caught by NFKC, because fullwidth letters are Unicode compatibility variants of ASCII letters and NFKC maps them back. The Cyrillic one is not a compatibility variant: і is a distinct letter of another script, so NFKC leaves it alone. It needs the UTS #39 confusables skeleton step, which maps it to Latin i. Loose look-alikes that the standard table does not cover (such as ц for u) need a curated per-language map on top.</p>"
+    },
+    {
+      "q": "With 50,000 terms and messages of 200 characters, roughly how much work does a naive per-term scan do compared with Aho-Corasick, and what does Aho-Corasick pay instead?",
+      "a": "<p>Naive: about 200 × 50,000 = 10 million character comparisons per message. Aho-Corasick: about 200 state transitions plus the number of matches, independent of the term count. It pays at build time and in memory: building is O(m) in the total pattern length (about 400,000 characters if terms average 8), and the automaton may have hundreds of thousands of states, which with dense transition tables can reach hundreds of megabytes, so implementations use compressed transitions.</p>"
+    },
+    {
+      "q": "Why must the masker keep an offset map, and give an example where normalized and original positions differ.",
+      "a": "<p>Because the matcher runs on normalized text but users must see their original message with only the offending characters starred. Normalization changes lengths: removing a zero-width space deletes a character, collapsing <code>fuuuuck</code> to <code>fuck</code> deletes three, and NFKC can expand one character into two (the ligature ﬁ becomes fi). A match at normalized positions 0 to 3 of <code>fuck</code> must map back to positions 0 to 6 of <code>fuuuuck</code>, so the whole original word is masked.</p>"
+    },
+    {
+      "q": "Moderators add 500 new terms. Describe how the change reaches the filters without a restart or a latency spike.",
+      "a": "<p>The terms are written to a versioned rule store, which bumps the version and notifies filter processes. Each process compiles a new automaton on a background thread, validates it (for example, against a test corpus for false positives), and then swaps a single pointer so new messages use the new automaton while in-flight messages finish on the old one. The old automaton is freed when unused. No lock is taken on the hot path, and if the build fails the old version keeps serving.</p>"
+    },
+    {
+      "q": "A message reads “I'm going to find where you live.” It contains no dictionary terms. How does the system handle it, and why not just add those words to the list?",
+      "a": "<p>The lexical filter passes it, because nothing in it is a forbidden word. The asynchronous classifier scores it for threats or harassment; a high score triggers retroactive hiding, a hold for review or a moderator alert. Adding “find,” “where” or “live” to the list would mask countless innocent messages. Context-dependent abuse is exactly what the semantic layer exists for.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a normalizing Aho-Corasick masker",
+    "lang": "Python / Go / Rust",
+    "goal": "<p>Implement Aho-Corasick from scratch, put a normalization pipeline with an offset map in front of it, and measure speed and false positives against a naive filter.</p>",
+    "steps": [
+      "Implement the trie and failure links (breadth-first construction) and the search loop. Verify that {he, she, his, hers} on <code>ushers</code> reports she, he and hers at the right positions.",
+      "Write the normalizer: NFKC (<code>unicodedata.normalize</code> in Python), strip Default_Ignorable characters, apply a small confusables map (start with the UTS #39 entries for Cyrillic and Greek letters), case-fold, leet map, and collapse runs of 3 or more. Return the normalized string and an offset map.",
+      "Mask: for each match, map its normalized span back to original indices and replace those characters with <code>*</code>.",
+      "Add boundary rules for terms of 4 letters or fewer and an allowlist compiled into the same automaton with a safe label.",
+      "Build test sets: 200 abusive variants (separators, repeats, homoglyphs, zero-width), 200 benign sentences and a Scunthorpe list (Scunthorpe, classic, assassin, cockpit, Penistone). Report recall and false-positive rate.",
+      "Benchmark against a naive replace() loop with 1,000, 10,000 and 100,000 synthetic terms on 200-character messages; plot time per message.",
+      "Add hot reload: rebuild the automaton on a background thread when a rules file changes and swap a reference; run the benchmark during reloads."
+    ],
+    "checks": [
+      "All adversarial variants of test terms are masked, with stars in the original characters.",
+      "Zero false positives on the Scunthorpe list.",
+      "Automaton search time stays roughly flat as terms grow from 1,000 to 100,000, while the naive loop grows linearly.",
+      "No message fails or stalls during a reload."
+    ]
+  },
+  "keyTakeaways": [
+    "Split the problem: deterministic lexical masking inline in about a millisecond, semantic ML moderation asynchronously.",
+    "Normalize first, in order: NFKC, strip invisible characters, UTS #39 confusables, case, leet, runs. NFKC alone does not fold look-alikes.",
+    "Aho-Corasick finds all terms in one pass, O(n + z); its cost moves to build time and memory.",
+    "False positives are a real failure: use boundaries, wildcards, allowlists and measure precision as well as recall.",
+    "Compile new rules in the background and swap atomically; never rebuild on the hot path."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "Advanced Data Structures: Aho-Corasick Automaton",
+        "channel": "Niema Moshiri",
+        "url": "https://www.youtube.com/watch?v=O7_w001f58c",
+        "note": "Rigorous, clear construction of the automaton."
+      },
+      {
+        "title": "Ctrl+F on steroids - Aho-Corasick Algorithm (pt. 1)",
+        "channel": "ComputerBread",
+        "url": "https://www.youtube.com/watch?v=XWujo7KQL54",
+        "note": "Visual intuition for failure links."
+      },
+      {
+        "title": "The Mötley Crüe Guide to Unicode Normalization",
+        "channel": "Dylan Beattie",
+        "url": "https://www.youtube.com/watch?v=yoyhwPCq5Fg",
+        "note": "Normalization forms, explained entertainingly."
+      }
+    ],
+    "read": [
+      {
+        "title": "Aho-Corasick algorithm",
+        "source": "cp-algorithms",
+        "url": "https://cp-algorithms.com/string/aho_corasick.html",
+        "note": "Construction, suffix links and complexity."
+      },
+      {
+        "title": "UTS #39: Unicode Security Mechanisms",
+        "source": "Unicode Consortium",
+        "url": "https://www.unicode.org/reports/tr39/",
+        "note": "Confusables and the skeleton function."
+      },
+      {
+        "title": "BurntSushi/aho-corasick",
+        "source": "GitHub",
+        "url": "https://github.com/BurntSushi/aho-corasick",
+        "note": "Production implementation with notes on NFA vs DFA memory trade-offs."
+      },
+      {
+        "title": "How We Scaled Bert To Serve 1+ Billion Daily Requests on CPUs",
+        "source": "Roblox",
+        "url": "https://about.roblox.com/newsroom/2020/05/scaled-bert-serve-1-billion-daily-requests-cpus/",
+        "note": "What it takes to put ML near the hot path."
+      }
+    ]
+  }
+}

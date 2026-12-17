@@ -1,0 +1,349 @@
+{
+  "id": "6.1",
+  "stage": 6,
+  "slug": "bloom-filters",
+  "title": "Bloom Filters",
+  "summary": "Answer \"have I seen this key?\" in about 10 bits per key: definitely no, or probably yes, so most misses never touch disk.",
+  "readingMinutes": 20,
+  "level": "core",
+  "prerequisites": [
+    "3.1",
+    "2.5"
+  ],
+  "learningGoals": [
+    "Explain why a Bloom filter can say \"definitely not\" but only \"probably yes\".",
+    "Calculate the bits per key and number of hash functions for a target false-positive rate.",
+    "Place a Bloom filter as a gate in front of an exact source of truth, such as an SSTable or a database.",
+    "Recognise when a Bloom filter is the wrong tool: deletions, overfill, or a filter far larger than the CPU cache.",
+    "Choose between Bloom, counting Bloom, Cuckoo and Ribbon filters."
+  ],
+  "hook": "<p>You run a key-value store holding 1 billion keys spread over 20 immutable files on SSD. A read for a key that exists usually finds it in one or two files. A read for a key that does <em>not</em> exist has to check all 20, and each check is a random SSD read of about 100 µs. That is 2 ms of disk work to say \"not found\".</p><p>Now suppose 80% of your traffic is exactly that: a sign-up form asking \"is this username taken?\", a crawler asking \"have I fetched this URL?\", a feed asking \"has this user already seen this post?\". At 50,000 lookups per second, 40,000 of them are wasting 20 disk reads each. That is 800,000 random reads per second spent proving a negative.</p><p>You could keep every key in a hash set in RAM. For 1 billion 64-byte keys that is 64 GB before pointer overhead, which does not fit on most machines. A Bloom filter answers the same question for those 1 billion keys in about 1.2 GB, and gets it right 99% of the time, with errors only in the harmless direction.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>The guest-list stamp</strong><p>Imagine a party where, instead of a written guest list, the bouncer stamps three dots on a big wall chart for each guest, at positions chosen by the guest's name. Later someone asks \"was Priya here?\". The bouncer works out Priya's three positions. If any of them has no dot, Priya was definitely never stamped in. If all three have dots, she was <em>probably</em> here, but those dots might have come from three other guests.</p></div><p>That is the whole idea. A Bloom filter is a row of bits, all starting at 0, plus a few hash functions. Adding a key sets a few bits to 1. Asking about a key checks those bits. Because inserting only ever turns bits <em>on</em>, a 0 is proof that a key was never added. A row of 1s is only a strong hint.</p><p>So the filter never replaces your database. It sits in front of it like a cheap receptionist who can say \"no, not here\" instantly, and sends everyone else on to the slow, exact check.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting the filter first. If your key set fits in an ordinary hash set in RAM (say 10 million 16-byte IDs, roughly 500 MB with overhead), use the hash set: it is exact, supports deletion and is simple. If almost every lookup is for a key that exists, a filter saves nothing, because you pay for the real read anyway.</p><p>The filter earns its place only when three things are true at once: many lookups are for absent keys, the exact check is expensive (a disk read, a network call, another region), and the exact set of keys is too big to hold in memory. Remove the filter from an LSM-tree database (a store that writes data into many immutable sorted files called SSTables) and point reads for missing keys go from one RAM check to one disk read per file.</p>",
+    "essence": "<p>The expensive operation is wasted whenever the answer is \"not found\". We want a tiny, in-memory summary of a set that can prove absence cheaply, and we are willing to accept an occasional wrong \"maybe\" in exchange for using about 10 bits per key instead of storing the key.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"A membership check must be exact\": it only needs to be exact in one direction, because a wrong \"maybe\" is caught by the real lookup behind it.",
+        "\"Memory must grow with key size\": a Bloom filter costs the same bits per key whether the key is an 8-byte ID or a 2 KB URL.",
+        "\"You need k independent hash functions\": two hashes combined as h1 + i·h2 give the same false-positive rate (Kirsch and Mitzenmacher).",
+        "\"You can delete by clearing bits\": a bit may be shared by several keys, so clearing it can create a false negative."
+      ],
+      "kept": [
+        "No false negatives: if a key was inserted and no bit was ever cleared, every query for it says \"maybe\". The design depends on this.",
+        "The expected number of keys n must be known up front. A filter cannot be resized, and overfilling it drives the false-positive rate toward 100%.",
+        "Some exact source of truth must still exist behind the filter."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "A random RAM access that misses the CPU cache costs about 100 ns; an NVMe SSD random read about 100 µs; a spinning-disk seek about 10 ms; a cross-region round trip about 100 ms.",
+        "why": "Probing 7 bits costs under 1 µs even with cache misses, which is 100 to 10,000 times cheaper than the read it can skip."
+      },
+      {
+        "fact": "The optimal filter needs m = −n·ln p / (ln 2)² bits, about 1.44·log₂(1/p) bits per key: 9.6 bits for p = 1%, 14.4 bits for p = 0.1%.",
+        "why": "Memory depends only on the number of keys and the error rate you accept, never on the size of the keys."
+      },
+      {
+        "fact": "The best number of hash functions is k = (m/n)·ln 2, which is 7 for 1% and 10 for 0.1%.",
+        "why": "Too few hashes and absent keys rarely hit a 0; too many and the array fills with 1s. At the optimum about half the bits are 1."
+      },
+      {
+        "fact": "Each lookup touches k bits at random positions in the array.",
+        "why": "Once the filter is bigger than the CPU cache, each probe is a cache miss. A Bloom filter minimises memory size, not memory accesses."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: just look on disk",
+        "text": "<p>Every lookup reads each data file until it finds the key or runs out of files. Correct and simple.</p>",
+        "breaks": "Misses are the most expensive lookups: 20 files × 100 µs = 2 ms per absent key. At 40,000 misses per second the SSDs saturate."
+      },
+      {
+        "title": "v1: an exact hash set in RAM",
+        "text": "<p>Keep every key in an in-memory hash set and only go to disk when the set says the key exists. Misses now cost one RAM lookup.</p>",
+        "breaks": "Memory grows with n × key size. 1 billion 64-byte URLs need at least 64 GB plus pointers and load-factor slack, so the set does not fit on one machine."
+      },
+      {
+        "title": "v2: one Bloom filter at 1% false positives",
+        "text": "<p>Replace the set with a 9.6-bits-per-key filter. For 1 billion keys that is about 9.6 billion bits, or 1.2 GB, with k = 7. 99% of absent-key lookups now stop in RAM; 1% still go to disk and find nothing.</p>",
+        "breaks": "The filter cannot delete keys, and it is sized for a fixed n. Keep inserting into a mutable store and the error rate climbs: at 2n keys it is about 16%."
+      },
+      {
+        "title": "v3: one filter per immutable file",
+        "text": "<p>Build a fresh filter each time a data file is written (Cassandra, RocksDB, HBase and Bigtable all do this). Files never change, so the filter never needs deletes, and n is known exactly at build time. When compaction merges files, it builds a new filter for the new file and throws the old ones away.</p>",
+        "breaks": "With many files and billions of keys, the filters together reach gigabytes. Each probe is now a cache miss, and k misses per file per lookup start to show up in CPU profiles."
+      },
+      {
+        "title": "v4: cache-aware and deletable variants",
+        "text": "<p>Use a <em>blocked</em> Bloom filter, which puts all k bits for a key inside one 64-byte cache line, so a lookup costs one cache miss instead of seven. Where space matters most, RocksDB offers a Ribbon filter that is about 30% smaller for more CPU. Where keys must be deleted, use a Cuckoo filter, which stores small fingerprints and supports removal.</p>",
+        "breaks": "Each variant trades something: blocked filters need slightly more bits for the same error rate, Ribbon filters cost several times more CPU to build, and Cuckoo filters can fail to insert when they get too full."
+      }
+    ],
+    "validate": "<p>Prove it with numbers, not hope. Insert n keys and query all of them: the false-negative count must be exactly 0. Query a million keys you never inserted and measure the false-positive rate: it should be close to the p you designed for. In production, export two counters per filter: lookups that the filter rejected, and lookups that passed the filter but were not found on disk. The second divided by all absent-key lookups is your live false-positive rate.</p><p>What breaks it: inserting more than n keys (the rate climbs steeply), a bad hash function that clusters positions, clearing bits to \"delete\", and a filter so large that cache misses cost more than a plain hash table would.</p>"
+  },
+  "sections": [
+    {
+      "id": "how-it-works",
+      "heading": "How it works: bits, hashes and one-way certainty",
+      "diagram": "insert-query",
+      "body": "<p>A Bloom filter has two parts: an array of <strong>m bits</strong>, all starting at 0, and <strong>k hash functions</strong>, each mapping a key to a position between 0 and m − 1.</p><ul><li><strong>Insert(key)</strong>: compute the k positions and set each of those bits to 1.</li><li><strong>Query(key)</strong>: compute the same k positions. If <em>any</em> bit is 0, answer \"definitely not present\". If <em>all</em> are 1, answer \"maybe present\".</li></ul><p>Why is a 0 a proof? Because the only operation that ever changes a bit is insert, and insert only sets bits to 1. If the key had been inserted, all of its k bits would have been set. So one 0 among them rules it out. That is why a standard Bloom filter has <strong>no false negatives</strong>.</p><p>Why is a row of 1s only a hint? Because bits are shared. In the diagram below, <code>cat</code> sets bits 1, 5 and 12, and <code>dog</code> sets bits 3, 5 and 9. Now we ask about <code>fox</code>, which hashes to 3, 9 and 12. All three bits are 1, set by other keys, so the filter says \"maybe\". That wrong \"maybe\" is a <strong>false positive</strong>. Then we ask about <code>owl</code> at 2, 5 and 9. Bit 2 is still 0, so owl was never added.</p><p>Notice what the filter does <em>not</em> store: the keys. That is where the memory saving comes from, and it is also why you cannot list what is in a filter or get a key back out of it.</p><div class=\"callout note\"><strong>You only need two hash functions</strong><p>Computing k independent hashes sounds expensive. In practice you compute two, h1 and h2, and derive the rest as g<sub>i</sub>(x) = (h1(x) + i·h2(x)) mod m for i = 0 … k − 1. Kirsch and Mitzenmacher proved this double hashing gives the same false-positive rate asymptotically. Use a fast non-cryptographic hash such as MurmurHash3 or xxHash; cryptographic hashes like SHA-256 are much slower and buy nothing here.</p></div>"
+    },
+    {
+      "id": "sizing-math",
+      "heading": "Sizing a filter: the two formulas and a worked example",
+      "body": "<p>You pick two numbers: <strong>n</strong>, how many keys you expect to insert, and <strong>p</strong>, the false-positive rate you can tolerate. The math then gives you everything else.</p><p><strong>Bits needed:</strong> m = −n · ln p / (ln 2)²<br><strong>Hash functions:</strong> k = (m / n) · ln 2<br><strong>Resulting error rate:</strong> p ≈ (1 − e<sup>−kn/m</sup>)<sup>k</sup></p><p>Where do these come from? After inserting n keys with k hashes each, the chance a particular bit is still 0 is about e<sup>−kn/m</sup>. A false positive needs all k probed bits to be 1, so p ≈ (1 − e<sup>−kn/m</sup>)<sup>k</sup>. Minimising that over k gives k = (m/n)·ln 2, which is the point where exactly half the bits are 1. Substituting back gives the formula for m.</p><p><strong>Worked example: 1 billion keys at 1%.</strong></p><ol><li>ln(0.01) = −4.605, and (ln 2)² = 0.4805.</li><li>Bits per key: m/n = 4.605 / 0.4805 = <strong>9.585 bits</strong>.</li><li>Total: 9.585 × 10⁹ bits ÷ 8 = 1.2 × 10⁹ bytes ≈ <strong>1.2 GB</strong>.</li><li>Hashes: k = 9.585 × 0.693 = 6.64, round to <strong>k = 7</strong>.</li><li>Check: (1 − e<sup>−7/9.585</sup>)<sup>7</sup> = (1 − 0.482)<sup>7</sup> = 0.518<sup>7</sup> ≈ 0.0100. One percent, as designed.</li></ol><p>Compare that with an exact hash set of 64-byte URLs: at least 64 GB. The filter is over 50 times smaller, and the saving grows with key size.</p><p><strong>The 4.8-bit rule.</strong> Each 10× drop in p costs about 1.44 × log₂(10) ≈ 4.8 extra bits per key. So 10% needs 4.8 bits, 1% needs 9.6, 0.1% needs 14.4 and 0.01% needs 19.2. Going from 1% to 0.1% costs 50% more memory to cut wasted disk reads by 10×.</p><div class=\"callout warn\"><strong>Overfill is the classic failure</strong><p>The formulas assume exactly n keys. Insert 2n into a filter sized for n at 1%, and kn/m doubles: (1 − e<sup>−1.46</sup>)<sup>7</sup> ≈ 16%. At 3n it is about 44%. The filter still never lies about absence, but it stops saving anything. Size for your expected maximum with headroom, rebuild when you cross it, or use a scalable Bloom filter (Redis offers one) that adds a new, tighter filter each time the current one fills.</p></div>"
+    },
+    {
+      "id": "read-path",
+      "heading": "The filter as a gate on the read path",
+      "diagram": "bloom-gate",
+      "body": "<p>The most important design rule: a Bloom filter is a <strong>gate in front of</strong> an exact source of truth, never the source of truth itself. Its job is to decide when looking is pointless, not to decide that something exists.</p><p>The textbook placement is inside an LSM-tree database such as Cassandra, RocksDB or HBase. Writes go to memory and are flushed to immutable sorted files called SSTables. A read for one key may have to look in many SSTables. Each SSTable gets its own filter, built once when the file is written. Before touching a file, the read checks its filter; if the filter says no, the file is skipped.</p><p><strong>Worked example: what the gate saves.</strong> A key lives in exactly one of 10 SSTables, and each disk check costs 100 µs.</p><ul><li>Without filters, a read for an <em>absent</em> key checks all 10 files: 1 ms.</li><li>With 1% filters, each file's filter rejects the key 99% of the time. Expected disk checks = 10 × 0.01 = 0.1, so about 10 µs on average, plus 10 filter checks of under 1 µs each.</li><li>A read for a key that <em>exists</em> pays the one real read plus about 0.09 wasted reads on the other nine files.</li></ul><p>The same gate shape appears elsewhere. A cache can keep a filter of every valid ID so that requests for IDs that never existed (typos, scrapers, attackers probing random IDs) are answered \"not found\" without reaching the database. A distributed join can send a filter of one side's keys to the other side so it only ships rows that might match.</p><p>Because immutable files never delete keys, per-file filters neatly avoid the deletion problem. When compaction merges files and drops deleted keys, it simply builds a new filter for the output file.</p>"
+    },
+    {
+      "id": "hidden-costs",
+      "heading": "Hidden costs: cache misses, no deletes, no resizing",
+      "body": "<p>Bloom filters are famous for saving memory, which makes it easy to forget what they cost.</p><p><strong>Memory accesses, not just memory size.</strong> A lookup reads k bits at random positions. If the filter fits in the CPU cache, those reads take nanoseconds. A 1.2 GB filter does not fit, so each of the 7 probes is a cache miss of about 100 ns. Cloudflare hit this when deduplicating 40 million log lines: a 128 MiB filter with 8 hashes took about 12 seconds, and a plain hash table of 64-bit hashes did the same job in about 2 seconds. Their lesson: a Bloom filter minimises bytes, not memory round trips. The fix is a <strong>blocked Bloom filter</strong>, which first hashes the key to one 64-byte cache line and then sets all k bits inside that line, so each lookup costs a single miss. RocksDB's default filters work this way.</p><p><strong>No deletion.</strong> You cannot clear a key's bits because another key might share them. Clearing bit 5 to remove <code>dog</code> would make <code>cat</code> look absent: a false negative, which breaks the one guarantee the filter has. Options:</p><ul><li><strong>Counting Bloom filter</strong>: replace each bit with a small counter (often 4 bits). Insert increments, delete decrements. About 4× the memory.</li><li><strong>Cuckoo filter</strong>: stores a short fingerprint of each key in a hash table with two candidate buckets. Supports deletion and is smaller than a Bloom filter at error rates below about 3%.</li><li><strong>Rebuild</strong>: often the simplest answer. Periodically build a new filter from the source of truth.</li></ul><p><strong>No resizing, but cheap merging.</strong> You cannot grow a filter, because you no longer know which keys set which bits. But two filters with the same m and the same hash functions can be OR-ed together to get the filter of the union, which is handy for merging shards.</p>"
+    },
+    {
+      "id": "variants",
+      "heading": "Choosing a filter: Bloom and its relatives",
+      "body": "<p>Since 1970 many \"approximate membership\" structures have appeared. They all answer the same question with one-sided error; they differ in space, speed and whether they allow deletes.</p><ul><li><strong>Standard Bloom</strong>: simplest, mergeable by OR, about 1.44 × log₂(1/p) bits per key. Insert-only.</li><li><strong>Blocked Bloom</strong>: one cache line per key. Slightly more bits for the same p, much faster when the filter is large.</li><li><strong>Counting Bloom</strong>: deletable, about 4× bigger. Counters can overflow if many keys share a slot.</li><li><strong>Cuckoo filter</strong>: deletable and compact at low p. Inserts can fail when the table is about 95% full, so you must handle that.</li><li><strong>Ribbon and XOR filters</strong>: built in one pass from a known, fixed key set. About 30% smaller than Bloom, which suits immutable files. RocksDB's Ribbon filter reaches about 1% with roughly 7 bits per key, at several times the build CPU.</li><li><strong>Scalable Bloom</strong>: a chain of Bloom filters, each larger and tighter than the last, for when n is unknown. Lookups check every filter in the chain.</li></ul><p>A good default: per-file blocked Bloom filters for immutable data; a Cuckoo filter when you must delete; a plain hash set when the keys fit in memory anyway.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "insert-query",
+      "type": "dataflow",
+      "title": "Insert cat and dog, then query fox and owl",
+      "caption": "Bits are shared between keys. Fox finds all three of its bits set by other keys and gets a false \"maybe\"; owl finds a 0 and is rejected with certainty."
+    },
+    {
+      "id": "bloom-gate",
+      "type": "workflow",
+      "title": "A Bloom filter gate on the read path",
+      "caption": "The filter only ever short-circuits to \"not found\". Every \"maybe\" still goes to disk, which is the source of truth; about 1% of absent keys pay for a wasted read."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Cassandra, RocksDB, HBase and Bigtable SSTables",
+      "scenario": "A point read in an LSM-tree store may have to look in many immutable data files, and most of those files do not contain the key.",
+      "how": "<p>Each SSTable gets its own filter, built when the file is written and checked before any disk read. Cassandra's <code>bloom_filter_fp_chance</code> defaults to 0.01 (0.1 for leveled compaction, where fewer files overlap) and the filters live off the Java heap. Cassandra's docs note that a 0.01 filter needs about 3× the memory of a 0.1 filter. RocksDB defaults to roughly 10 bits per key and offers Ribbon filters that save about 30% space for more CPU. The trade-off accepted: RAM per key in exchange for skipping almost every pointless disk read.</p>"
+    },
+    {
+      "name": "Akamai's one-hit wonders",
+      "scenario": "About three quarters of the objects requested from Akamai's CDN caches were requested only once, so writing them to disk cache wasted disk writes and evicted useful objects.",
+      "how": "<p>Akamai caches an object on disk only on its <em>second</em> request. A Bloom filter remembers which URLs have been seen once. A false positive just means an object occasionally gets cached on its first request, which is harmless. The filter is far smaller than a list of every URL ever requested.</p>"
+    },
+    {
+      "name": "Google Chrome Safe Browsing (historically)",
+      "scenario": "The browser must warn about malicious URLs without sending every URL you visit to a server, and without downloading a huge list.",
+      "how": "<p>Early versions of Chrome kept a local Bloom filter of malicious URL prefixes. A negative answer, which is almost every page, meant no network call. A positive answer triggered a check against Google's servers to rule out a false positive. Chrome later moved to other compact structures, but the gate pattern is the same.</p>"
+    },
+    {
+      "name": "Cloudflare: when a filter loses",
+      "scenario": "Cloudflare engineers tried a Bloom filter to deduplicate about 40 million log lines and found it slower than expected.",
+      "how": "<p>A 128 MiB filter with 8 hashes took about 12 seconds; a linear-probing hash table of 64-bit hashes took about 2 seconds. The filter did not fit in cache, so every probe was a memory miss. The lesson: measure. If the exact structure fits in RAM, it may well be faster.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Which membership structure to pick",
+    "headers": [
+      "Structure",
+      "Great for",
+      "Hurts when",
+      "Memory for 1% error"
+    ],
+    "rows": [
+      [
+        "Hash set",
+        "Exact answers, deletes, keys that fit in RAM",
+        "Keys are many or large (memory grows with key size)",
+        "Key size + 8–16 bytes overhead per key"
+      ],
+      [
+        "Bloom filter",
+        "Insert-only sets, per-file filters, mergeable by OR",
+        "You need deletes, or n is unknown",
+        "9.6 bits per key, k = 7"
+      ],
+      [
+        "Blocked Bloom",
+        "Large filters that do not fit in cache",
+        "Tiny filters (no speed gain)",
+        "Slightly over 9.6 bits per key"
+      ],
+      [
+        "Counting Bloom",
+        "Sets with deletes and simple code",
+        "Memory is tight",
+        "About 4× a Bloom filter"
+      ],
+      [
+        "Cuckoo filter",
+        "Deletes with low error rates",
+        "The table nears full (inserts fail)",
+        "Below Bloom when p is under about 3%"
+      ],
+      [
+        "Ribbon / XOR",
+        "Immutable key sets built once",
+        "Keys change after the build",
+        "About 7 bits per key"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Bits per key at 1% false positives",
+      "value": "9.6 bits, k = 7",
+      "note": "−ln(0.01) / (ln 2)² = 9.585"
+    },
+    {
+      "label": "Bits per key at 0.1%",
+      "value": "14.4 bits, k = 10",
+      "note": "each 10× lower p costs about 4.8 more bits"
+    },
+    {
+      "label": "1 billion keys at 1%",
+      "value": "≈ 1.2 GB",
+      "note": "100 million keys ≈ 120 MB"
+    },
+    {
+      "label": "Overfill at 2× the designed n",
+      "value": "1% → about 16%",
+      "note": "at 3× it reaches about 44%"
+    },
+    {
+      "label": "Cost of a probe vs what it saves",
+      "value": "≈ 100 ns vs 100 µs–10 ms",
+      "note": "RAM miss vs SSD read vs disk seek"
+    },
+    {
+      "label": "Counting Bloom filter",
+      "value": "≈ 4× memory",
+      "note": "4-bit counters instead of bits"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Treating \"maybe\" as \"yes\", for example rejecting a username because the filter says it might be taken.",
+      "fix": "A positive is only a hint. Always confirm with the exact store, or design the feature so a false positive is harmless."
+    },
+    {
+      "mistake": "Sizing for today's key count and inserting forever.",
+      "fix": "Size for the expected maximum with headroom, monitor the measured false-positive rate, and rebuild or use a scalable filter when n is exceeded."
+    },
+    {
+      "mistake": "Deleting keys by clearing their bits.",
+      "fix": "That creates false negatives. Use a counting Bloom or Cuckoo filter, or rebuild the filter from the source of truth."
+    },
+    {
+      "mistake": "Using a cryptographic hash or k separately seeded hashes for every probe.",
+      "fix": "Use one fast non-cryptographic hash such as MurmurHash3 or xxHash and derive k positions with double hashing."
+    },
+    {
+      "mistake": "Assuming a filter is always faster than a hash table.",
+      "fix": "A huge filter costs k cache misses per lookup. Use a blocked filter or, if the keys fit in RAM, benchmark a plain hash table first."
+    }
+  ],
+  "interview": "<p>Bloom filters come up whenever a design has \"have we seen this before?\" at scale: a web crawler's visited-URL set, a username-availability check, \"don't show a user the same post twice\", or the read path of a Cassandra-style store. A strong answer states the asymmetry (no false negatives, tunable false positives), sizes the filter out loud (\"100 million URLs at 1% is about 120 MB with 7 hashes\"), says what sits behind the filter to catch false positives, and names the limits: no deletes, fixed capacity, and cache misses when the filter is large.</p>",
+  "quiz": [
+    {
+      "q": "Why can a standard Bloom filter never return a false negative, and what single action would break that guarantee?",
+      "a": "<p>Insert only ever sets bits to 1, and nothing else changes bits. If a key was inserted, all k of its bits were set to 1 and stay 1, so every later query finds all 1s and answers \"maybe\". A false negative would require one of those bits to become 0 again. The only way that happens is if you clear bits, for example to \"delete\" another key that shares a bit. That is why deletion needs a counting Bloom filter, a Cuckoo filter or a rebuild.</p>"
+    },
+    {
+      "q": "You expect 50 million keys and can tolerate 0.1% false positives. How much memory does the filter need and how many hash functions should it use?",
+      "a": "<p>Bits per key = −ln(0.001) / (ln 2)² = 6.908 / 0.4805 ≈ 14.4. Total bits = 50 × 10⁶ × 14.4 = 7.2 × 10⁸ bits = 9 × 10⁷ bytes ≈ <strong>90 MB</strong>. Hash functions k = 14.4 × 0.693 ≈ 9.97, so <strong>k = 10</strong>. At 1% it would be 9.6 bits per key, or about 60 MB with k = 7.</p>"
+    },
+    {
+      "q": "A filter was sized for 10 million keys at 1%, but the service has now inserted 20 million. What happens, and what should you do?",
+      "a": "<p>The filter still has no false negatives, but its false-positive rate rises sharply. With k = 7 and 9.6 bits per <em>designed</em> key, kn/m doubles to about 1.46, so p ≈ (1 − e<sup>−1.46</sup>)<sup>7</sup> ≈ 16%. Sixteen times as many absent-key lookups now hit the disk. Fix it by rebuilding a filter sized for the new n with headroom, or by switching to a scalable Bloom filter that chains a new filter when the current one fills. Alert on the measured false-positive rate so you notice next time.</p>"
+    },
+    {
+      "q": "In an LSM-tree database, why is it natural to have one Bloom filter per SSTable rather than one filter for the whole database?",
+      "a": "<p>SSTables are immutable, so each file's key set is fixed and known exactly when the file is written. The filter can be sized perfectly for that n and never needs deletes. When compaction merges files and drops deleted or overwritten keys, it writes a new file with a new filter and discards the old ones, so deletion is handled by rebuilding. A single global filter would need to support deletes and would grow without bound. Per-file filters also let a read skip each individual file it does not need.</p>"
+    },
+    {
+      "q": "A teammate replaces a 10-million-key in-memory hash set with a 2 GB Bloom filter \"to make lookups faster\". Lookups get slower. Why?",
+      "a": "<p>Bloom filters save memory, not memory accesses. Each lookup reads k bits at random positions; in a 2 GB filter each probe is almost certainly a CPU cache miss (about 100 ns), so 7 probes cost around 700 ns. A hash-table lookup usually costs one or two cache misses. Ten million keys also fit comfortably in RAM, so the filter brings no benefit and adds false positives. Keep the hash set, or if memory really is the problem, use a blocked Bloom filter whose k bits share one cache line.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a Bloom filter and prove its error rate",
+    "lang": "Python / Go / Node",
+    "goal": "<p>Implement a Bloom filter from scratch, check that its measured false-positive rate matches the formula, watch what overfilling does, and put it in front of a slow lookup to measure the time it saves.</p>",
+    "steps": [
+      "Write <code>size(n, p)</code> that returns m = ceil(−n·ln p / (ln 2)²) and k = round((m/n)·ln 2). Print the results for n = 1,000,000 and p = 0.01 and confirm about 9.6 million bits and k = 7.",
+      "Implement the filter with a byte array of ceil(m/8) bytes. Compute two 64-bit hashes per key (for example the two halves of one 128-bit MurmurHash3 or xxHash, or two seeded calls) and derive positions as <code>(h1 + i*h2) % m</code> for i in 0…k−1.",
+      "Insert 1,000,000 random strings. Query all of them and assert that every one returns \"maybe\" (zero false negatives).",
+      "Query 1,000,000 different strings you never inserted. Count how many return \"maybe\" and compare with the predicted p = (1 − e<sup>−kn/m</sup>)<sup>k</sup>.",
+      "Overfill: keep the same filter and insert another 1,000,000 and then 2,000,000 strings. Re-measure the false-positive rate after each batch and compare with the formula (about 16% at 2n, 44% at 3n).",
+      "Put the filter in front of a \"slow store\": a dictionary lookup wrapped in a 1 ms sleep. Run 10,000 lookups where 90% of keys are absent, with and without the filter, and record the total time.",
+      "Compare memory: print the filter's byte size against the size of a native set holding the same 1,000,000 keys (for example <code>sys.getsizeof</code> plus key sizes in Python, or runtime memory stats in Go)."
+    ],
+    "checks": [
+      "Zero false negatives across all inserted keys.",
+      "The measured false-positive rate at n is within about 0.2 percentage points of 1%.",
+      "The overfill measurements roughly match the formula's predictions.",
+      "The gated run is at least 5× faster than the ungated run for the 90%-absent workload, and the filter is at least 10× smaller than the set."
+    ]
+  },
+  "keyTakeaways": [
+    "A Bloom filter answers \"definitely not\" or \"probably yes\" in about 10 bits per key, whatever the key size.",
+    "It has no false negatives because bits are only ever set; clearing bits to delete breaks that guarantee.",
+    "Size it with m = −n·ln p/(ln 2)² and k = (m/n)·ln 2: 1% costs 9.6 bits and 7 hashes per key, and each 10× lower error costs about 4.8 more bits.",
+    "Always put it in front of an exact source of truth, ideally one filter per immutable file so it never needs deletes.",
+    "Watch the hidden costs: overfill, no resizing, and k cache misses per lookup on large filters."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "Bloom Filters - From the First Principles",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=mItewjU-YG8",
+        "note": "Derives the structure from the membership problem, matching this chapter's approach."
+      },
+      {
+        "title": "Bloom Filters | Algorithms You Should Know #2 | Real-world Examples",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=V3pzxngeLqw",
+        "note": "Short visual explanation with production examples."
+      },
+      {
+        "title": "What are Bloom Filters? - Hashing",
+        "channel": "Gaurav Sen",
+        "url": "https://www.youtube.com/watch?v=bgzUdBVr5tE",
+        "note": "A whiteboard walk-through of bits, hashes and false positives."
+      }
+    ],
+    "read": [
+      {
+        "title": "Bloom Filters",
+        "source": "Arpit Bhayani",
+        "url": "https://arpitbhayani.me/blogs/bloom-filters/",
+        "note": "Readable explanation with the math and an implementation."
+      },
+      {
+        "title": "When Bloom filters don't bloom",
+        "source": "Cloudflare blog",
+        "url": "https://blog.cloudflare.com/when-bloom-filters-dont-bloom/",
+        "note": "A measured case where cache misses made a filter lose to a hash table."
+      },
+      {
+        "title": "RocksDB Bloom Filter",
+        "source": "RocksDB wiki",
+        "url": "https://github.com/facebook/rocksdb/wiki/RocksDB-Bloom-Filter",
+        "note": "How a production engine sizes per-file filters, plus cache-local and Ribbon variants."
+      },
+      {
+        "title": "Network Applications of Bloom Filters: A Survey",
+        "source": "Broder and Mitzenmacher",
+        "url": "https://www.eecs.harvard.edu/~michaelm/postscripts/im2005b.pdf",
+        "note": "The standard reference for the math and the variants."
+      }
+    ]
+  }
+}

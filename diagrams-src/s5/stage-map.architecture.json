@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Stage 5: four defences against partial failure", "output": "stage-map.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "client", "type": "external", "label": "Clients", "sublabel": "millions of requests" },
+    { "id": "lb", "type": "cloud", "label": "Load balancer", "sublabel": "5.1 route around dead nodes",
+      "explanation": "Health checks and outlier ejection turn a dead server into slightly less capacity instead of an outage. Layered L4/L7 tiers remove the balancer itself as a single point of failure." },
+    { "id": "svc", "type": "backend", "label": "Service fleet", "sublabel": "stateless, N+1",
+      "explanation": "Interchangeable servers. Because they hold no state, the load balancer can send any request to any of them." },
+    { "id": "cb", "type": "security", "label": "Timeouts + breaker", "sublabel": "5.2 contain slowness",
+      "explanation": "Timeouts, single-layer retries with jitter, circuit breakers and bulkheads stop one slow dependency from exhausting every caller's threads and cascading upward." },
+    { "id": "dep", "type": "backend", "label": "Dependency", "sublabel": "sometimes slow" },
+    { "id": "leader", "type": "database", "label": "DB leader", "sublabel": "5.4 one writer",
+      "explanation": "Exactly one node accepts writes. When it dies, a consensus-backed election picks a replacement automatically, and terms / fencing tokens stop the old one from doing damage." },
+    { "id": "coord", "type": "messagebus", "label": "Consensus store", "sublabel": "etcd / ZooKeeper, 3 or 5 nodes",
+      "explanation": "Majority quorums: any two majorities overlap, so two leaders can never both be confirmed in the same term." },
+    { "id": "replica", "type": "database", "label": "Replicas + backups", "sublabel": "5.3 never lose data",
+      "explanation": "Replicas cover hardware and zone loss (RPO near 0). Point-in-time backups cover human error. Tested restores prove the RTO." }
+  ],
+  "connections": [
+    { "id": "c1", "from": "client", "to": "lb", "label": "requests", "variant": "emphasis" },
+    { "id": "c2", "from": "lb", "to": "svc", "label": "healthy only", "variant": "emphasis" },
+    { "id": "c3", "from": "svc", "to": "cb", "label": "outbound calls" },
+    { "id": "c4", "from": "cb", "to": "dep", "label": "fail fast if open", "variant": "security" },
+    { "id": "c5", "from": "svc", "to": "leader", "label": "writes", "variant": "emphasis" },
+    { "id": "c6", "from": "leader", "to": "replica", "label": "replicate + archive", "variant": "dashed" },
+    { "id": "c7", "from": "coord", "to": "leader", "label": "lease / term", "variant": "security" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Dead node", "items": ["5.1 load balancer routes around it"] },
+    { "dot": "rose", "title": "Slow node", "items": ["5.2 breaker stops the cascade"] },
+    { "dot": "amber", "title": "Lost node", "items": ["5.3 replicas + backups keep the data"] },
+    { "dot": "violet", "title": "Lost leader", "items": ["5.4 election replaces it safely"] }
+  ]
+}

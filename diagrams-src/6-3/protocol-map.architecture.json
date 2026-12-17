@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Which protocol where: a chat app's request and push paths", "output": "protocol-map.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "app", "type": "frontend", "label": "Mobile / web client", "sublabel": "1 API conn + 1 socket",
+      "explanation": "The client keeps two kinds of connection. Ordinary actions (load history, edit profile) are short REST calls that any server can answer. Live events arrive over one long-lived WebSocket that stays open for hours." },
+    { "id": "edge", "type": "cloud", "label": "Edge load balancer", "sublabel": "TLS ends here, HTTP/2 or /3",
+      "explanation": "Terminates TLS (and QUIC for HTTP/3) close to the user so the expensive handshakes happen over a short round trip. For WebSockets it must support the HTTP Upgrade and keep idle connections open, and on deploys it drains them gradually instead of cutting millions at once." },
+    { "id": "api", "type": "backend", "label": "API servers", "sublabel": "REST + JSON, stateless",
+      "explanation": "Stateless request/response. Any replica can serve any request, so these scale horizontally behind the load balancer, and GET responses can be cached by CDNs and browsers." },
+    { "id": "gw", "type": "backend", "label": "WebSocket gateways", "sublabel": "~100K conns per box",
+      "explanation": "Stateful: each box holds open connections, so a user is pinned to one gateway until they reconnect. Capacity is about file descriptors, kernel buffers and memory per connection, not CPU per request." },
+    { "id": "svc", "type": "backend", "label": "Message service", "sublabel": "internal",
+      "explanation": "Internal service-to-service calls use gRPC: Protobuf schemas with generated clients, binary encoding that is smaller and cheaper to parse than JSON, deadlines, and many concurrent calls multiplexed over one HTTP/2 connection." },
+    { "id": "bus", "type": "messagebus", "label": "Pub/sub fan-out", "sublabel": "channel to gateways",
+      "explanation": "The gateway that holds a recipient's socket is usually not the one that received the message. A pub/sub tier (Slack uses channel servers placed on a consistent hash ring) routes each new message to every gateway with a subscriber." },
+    { "id": "db", "type": "database", "label": "Message store", "sublabel": "source of truth",
+      "explanation": "Messages are persisted before fan-out, so a client that was offline catches up with a REST call for history instead of relying on the socket." }
+  ],
+  "connections": [
+    { "id": "a1", "from": "app", "to": "edge", "label": "HTTPS + WSS", "variant": "emphasis" },
+    { "id": "a2", "from": "edge", "to": "api", "label": "REST request" },
+    { "id": "a3", "from": "edge", "to": "gw", "label": "WebSocket upgrade", "variant": "emphasis" },
+    { "id": "a4", "from": "api", "to": "svc", "label": "gRPC" },
+    { "id": "a5", "from": "svc", "to": "db", "label": "write message" },
+    { "id": "a6", "from": "svc", "to": "bus", "label": "publish", "variant": "dashed" },
+    { "id": "a7", "from": "bus", "to": "gw", "label": "push to holders", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Stateless path", "items": ["REST: cacheable, any replica", "gRPC inside: typed, compact"] },
+    { "dot": "amber", "title": "Stateful path", "items": ["Socket pins user to a gateway", "Needs fan-out, draining, fd limits"] }
+  ]
+}

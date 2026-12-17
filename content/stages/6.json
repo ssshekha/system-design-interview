@@ -1,0 +1,23 @@
+{
+  "n": 6,
+  "slug": "essentials-at-scale",
+  "badge": "Stage 6 · Essentials at Scale",
+  "title": "Essentials at Scale",
+  "question": "Which data structures, protocols and storage primitives let one design survive 100× growth without 100× the cost?",
+  "summary": "Bloom filters, consistent hashing, communication protocols, blob storage and big data: five primitives that each skip work every request would otherwise pay for.",
+  "overview": "<p>The first five stages gave you the big building blocks: databases, caches, queues and the patterns that keep them alive under failure. This stage is about the smaller primitives that sit inside those blocks and decide whether they still work at 100 times the load. They share one idea: <strong>do less work per request</strong>. A Bloom filter skips disk reads for keys that are not there. Consistent hashing skips moving data when a node joins or dies. The right protocol skips handshakes, bytes and empty polls. Presigned uploads to blob storage skip your servers entirely. Columnar big-data formats skip the rows and columns a query does not need.</p><p>Read the topics roughly in the order a request meets them. <strong>6.3</strong> is how the client talks to you at all, priced in round trips. <strong>6.2</strong> decides which node owns a key without a central lookup. <strong>6.1</strong> decides, on that node, whether looking is even worth it. <strong>6.4</strong> handles the large bytes (images, video, backups) that do not belong in a database, and <strong>6.5</strong> covers what happens to the firehose of events and logs once you want to analyse them.</p><p>After this stage you should be able to size a filter, explain why mod-N sharding melts down on scale-out, count the round trips in a connection, pick between polling, SSE and WebSockets, design an upload path that never touches your app servers, and sketch a basic batch and streaming data platform.</p>",
+  "diagram": {
+    "id": "stage-map",
+    "type": "architecture",
+    "title": "Stage 6 map: doing less work per request",
+    "caption": "Follow a request: the protocol gets it to you cheaply, consistent hashing finds the owner node, a Bloom filter skips pointless reads; big bytes go to blob storage and events feed the big-data platform."
+  },
+  "topics": [
+    "6.1",
+    "6.2",
+    "6.3",
+    "6.4",
+    "6.5"
+  ],
+  "bridge": "<p>You now have a full toolbox: storage, caching, async processing, resiliency and the scale primitives from this stage. What remains is putting them together under real product constraints, where the hard part is choosing which tool fits which requirement. Stage 7, <strong>Consumer-facing system designs</strong>, does exactly that for an e-commerce product listing, a Tinder-style feed, a notification system and Twitter-style trends, using the round-trip, hashing and filtering arithmetic you practised here.</p>"
+}

@@ -1,0 +1,149 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Two right swipes at once still create exactly one match",
+  "output": "mutual-match.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "a",
+   "type": "frontend",
+   "label": "Alice",
+   "sublabel": "swipes right on Bob",
+   "explanation": "Her swipe and Bob's swipe arrive within the same few milliseconds on different servers."
+  },
+  {
+   "id": "api",
+   "type": "backend",
+   "label": "Swipe API",
+   "sublabel": "many instances",
+   "explanation": "Records the swipe, then checks whether the other person already liked back. The check and the write are separate steps, which is where the race lives."
+  },
+  {
+   "id": "store",
+   "type": "database",
+   "label": "Swipe store",
+   "sublabel": "key (swiper, swipee)",
+   "explanation": "Append-only likes. Both reverse lookups can run before either write is visible, or after both are, depending on timing."
+  },
+  {
+   "id": "match",
+   "type": "database",
+   "label": "Match store",
+   "sublabel": "UNIQUE (low_id, high_id)",
+   "explanation": "The canonical pair key sorts the two IDs so both requests try to insert the same key. The database lets exactly one insert win."
+  },
+  {
+   "id": "b",
+   "type": "frontend",
+   "label": "Bob",
+   "sublabel": "swipes right on Alice",
+   "explanation": "Without the unique key Bob's request and Alice's request could each create a match (two notifications) or each miss the other (no match)."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 290,
+   "label": "Both likes land, both see the other"
+  },
+  {
+   "from": 305,
+   "to": 420,
+   "label": "Both try to create the match"
+  }
+ ],
+ "messages": [
+  {
+   "id": "m1",
+   "from": "a",
+   "to": "api",
+   "y": 170,
+   "label": "like Bob"
+  },
+  {
+   "id": "m2",
+   "from": "b",
+   "to": "api",
+   "y": 200,
+   "label": "like Alice"
+  },
+  {
+   "id": "m3",
+   "from": "api",
+   "to": "store",
+   "y": 235,
+   "label": "write like + read reverse",
+   "note": "both requests see the reverse like"
+  },
+  {
+   "id": "m4",
+   "from": "api",
+   "to": "match",
+   "y": 330,
+   "label": "INSERT (alice, bob)",
+   "variant": "emphasis",
+   "note": "first insert wins: emit MatchFound once"
+  },
+  {
+   "id": "m5",
+   "from": "api",
+   "to": "match",
+   "y": 385,
+   "label": "INSERT (alice, bob)",
+   "variant": "security",
+   "note": "duplicate key: no second event"
+  },
+  {
+   "id": "m6",
+   "from": "api",
+   "to": "a",
+   "y": 440,
+   "label": "It's a match",
+   "variant": "return"
+  },
+  {
+   "id": "m7",
+   "from": "api",
+   "to": "b",
+   "y": 470,
+   "label": "It's a match",
+   "variant": "return"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "match",
+   "from": 330,
+   "to": 410,
+   "type": "database"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Without a unique pair key",
+   "items": [
+    "Both see the like: two matches",
+    "Neither sees it: zero matches"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Fix",
+   "items": [
+    "Sort IDs into one canonical key",
+    "Unique constraint or SETNX decides"
+   ]
+  }
+ ]
+}

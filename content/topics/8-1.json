@@ -1,0 +1,353 @@
+{
+  "id": "8.1",
+  "stage": 8,
+  "slug": "designing-url-shorteners",
+  "title": "Designing URL Shorteners",
+  "summary": "Map long URLs to short, unique, durable codes: Base62 math, leased ID blocks, cache-served redirects, 301 vs 302 and the forever promise.",
+  "readingMinutes": 22,
+  "level": "case-study",
+  "prerequisites": [
+    "2.4",
+    "3.1",
+    "4.2"
+  ],
+  "learningGoals": [
+    "Estimate write QPS, read QPS, storage and code-space needs for a shortener from a few product numbers",
+    "Compare six short-code schemes (counter, hash, random, range lease, Snowflake, obfuscated counter) and name each one's failure mode",
+    "Explain why ID generation scales with write QPS while redirect latency is solved by caching",
+    "Choose a redirect status code and Cache-Control policy based on analytics and SEO needs",
+    "Design async click analytics and an expiry and abuse path that keep the redirect path a single lookup"
+  ],
+  "hook": "<p>A marketing team prints <code>sho.rt/spring</code> on two million cereal boxes. The link must work for years, from any country, in under a blink. On launch morning a TV ad mentions it and 40,000 people type it in during the same minute. Meanwhile, across the whole service, maybe 40 new links are created per second.</p><p>That asymmetry is the whole chapter. A URL shortener looks like a weekend project (one table, two endpoints), and for a small team it is. At the scale of Bitly or the old goo.gl it becomes two separate problems: generating <strong>unique short codes</strong> on a write path that is rare, and answering <strong>redirects</strong> on a read path that is about 100 times hotter and must be served close to the user. Get the ID scheme wrong and you leak your business volume or collide; get the read path wrong and a viral link melts your database.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>Analogy: a coat check</strong><p>You hand over a bulky coat (the long URL) and get a small numbered ticket (the short code). The attendant does not invent ticket numbers on the spot by asking every other attendant which numbers are free. Each attendant is handed a roll of pre-numbered tickets in the morning. If an attendant goes home sick with half a roll, those numbers are simply never used. Nobody cares, because there are billions of numbers.</p></div><p>Returning the coat is the frequent operation. A good coat check keeps the most popular coats near the counter (a cache) and only walks to the back room (the database) when it must. The two jobs share a ticket number and nothing else, so you can make each one fast in its own way.</p><p>Keep that split in mind: <strong>uniqueness is a write-path problem; speed is a read-path problem.</strong></p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting the whole distributed design. An internal shortener for one company (a few hundred links per day, a few clicks per second) is one Postgres table with an auto-increment <code>id</code>, a Base62 encoder and a 302 redirect: about 50 lines of code. That is the right answer below roughly a thousand writes per second and tens of thousands of cached reads per second.</p><p>It comes back the moment one of these is true: codes must not be guessable (sequential IDs let anyone walk <code>/a</code>, <code>/b</code>, <code>/c</code> and scrape every link); writes come from several regions that cannot share one sequence; or a viral link sends more reads than one database can serve. Each of those forces back exactly one piece: obfuscation, range allocation, or caching.</p>",
+    "essence": "<p>Map a long string to a short, unique, durable token, and resolve that token to the long string in a few milliseconds, billions of times, for as long as anyone holds the link.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Hash the URL and take 7 characters\" is safe: by the birthday bound a collision becomes likely after only about 2.2 million links, so you still need a unique constraint and a retry.",
+        "\"301 means the browser never comes back\": whether a redirect is cached, and for how long, is decided by Cache-Control headers; the status code mainly carries meaning.",
+        "\"We need Snowflake IDs because redirects are at 100k QPS\": ID generation scales with write QPS; redirect QPS is solved by caching, not by the ID scheme."
+      ],
+      "kept": [
+        "Reads outnumber writes by about 100 to 1, so the read path dominates cost and latency design.",
+        "A printed link is a promise that outlives your roadmap: codes must never be reused and the mapping must be durable.",
+        "Light takes about 100 to 150 ms for a round trip across continents, so a fast global redirect must be answered near the user."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "62<sup>7</sup> = 3,521,614,606,208 ≈ 3.5 × 10<sup>12</sup> seven-character Base62 codes",
+        "why": "At 100 million new links per month that is about 2,900 years of space; length is not the constraint."
+      },
+      {
+        "fact": "Random codes: 50% chance of at least one collision after √(2 · ln 2 · 62<sup>7</sup>) ≈ 2.2 million codes",
+        "why": "Collisions are certain at scale, so every random or hash scheme needs a unique index plus retry."
+      },
+      {
+        "fact": "A Redis GET inside a data center takes about 0.1 to 0.5 ms",
+        "why": "A cache hit is 100 times faster than a cross-continent round trip, so caching and edge placement dominate redirect latency."
+      },
+      {
+        "fact": "A Snowflake-style 64-bit ID needs 11 Base62 characters (62<sup>10</sup> &lt; 2<sup>64</sup> &lt; 62<sup>11</sup>)",
+        "why": "Coordination-free IDs cost you 4 extra characters compared with a 7-character code."
+      },
+      {
+        "fact": "About 500 bytes per row (code, URL, owner, timestamps)",
+        "why": "One billion links is about 0.5 TB: one large relational node or a modest key-value cluster."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0 — one Postgres table, BIGSERIAL id → Base62, 302",
+        "text": "<p>Insert the long URL, take the auto-increment id, encode it in Base62 and return it. A redirect is <code>SELECT long_url WHERE code = ?</code> plus a 302. It is correct and tiny.</p>",
+        "breaks": "Codes are sequential, so anyone can enumerate every link and read your daily volume from two codes a day apart. One primary caps writes at a few thousand per second, and every redirect hits the database: a single viral link at 40,000 clicks per minute competes with all other traffic."
+      },
+      {
+        "title": "v1 — cache-aside Redis + async click events",
+        "text": "<p>Put Redis in front of the table (look up the code in Redis; on a miss read the database and fill Redis with a TTL). Stop doing <code>UPDATE clicks = clicks + 1</code> per redirect, which turns a popular link into a hot row; instead emit a click event to a log and aggregate in a stream job.</p>",
+        "breaks": "The write path still depends on one database sequence. A second region cannot create links without a cross-region round trip, and codes are still enumerable."
+      },
+      {
+        "title": "v2 — leased ID blocks + bijective shuffle",
+        "text": "<p>A small range allocator (a key generation service, KGS) hands each app server a block of one million IDs; the server issues IDs from memory. Before Base62 encoding, pass the ID through a reversible shuffle (multiply by a large constant modulo 62<sup>7</sup>, or a small Feistel network) so neighbouring IDs produce unrelated-looking codes.</p>",
+        "breaks": "A crash loses the rest of a block (harmless). But users in Sydney still wait on a round trip to a Virginia origin for every first click, and nothing stops someone shortening a phishing page."
+      },
+      {
+        "title": "v3 — edge redirects, expiry, abuse scanning, KV store",
+        "text": "<p>Serve redirects from a CDN edge with a short <code>max-age</code> so popular links rarely reach the origin and you still see repeat clicks. Store links in a key-value store partitioned by a hash of the code. Scan new URLs against phishing and malware lists on write and re-scan later, return 410 Gone for expired or removed links, and reserve namespaces for custom aliases.</p>",
+        "breaks": "Now the hard problems are organizational: keeping links alive for decades, abuse operations and reconciling click counts between the event log and the dashboard."
+      }
+    ],
+    "validate": "<p>Prove it with numbers: p99 redirect latency per region (target under about 50 ms at the edge), cache hit ratio above 95%, zero duplicate codes under a concurrent load test that creates millions of links from many servers, and a daily reconciliation that the click log total matches the aggregated table within a small tolerance. It breaks if the range allocator hands out an overlapping block (test by killing it mid-lease), if a cache TTL outlives a takedown (bound TTLs and support purge), or if bots and link previewers inflate clicks (filter by user agent and dedupe by visitor).</p>"
+  },
+  "sections": [
+    {
+      "id": "requirements-and-math",
+      "heading": "Requirements and capacity math",
+      "body": "<p>Start by pinning down what the service must do. <strong>Functional:</strong> create a short code for a long URL (optionally with a custom alias and an expiry date), redirect a code to its URL, and show click counts to the link owner. <strong>Non-functional:</strong> redirects must be fast (a few milliseconds of server time) and extremely available; links must never collide or be silently reused; codes should be short and not guessable.</p><p>Now put numbers on it. Suppose 100 million new links per month and a 100:1 read-to-write ratio.</p><ul><li><strong>Write QPS:</strong> 100,000,000 ÷ 2,600,000 seconds per month ≈ <strong>40 writes/s</strong> on average. With a 5× peak factor, about 200/s. Any single database handles that.</li><li><strong>Read QPS:</strong> 40 × 100 ≈ <strong>4,000 redirects/s</strong> on average, about 20,000/s at peak, and a single viral link can add tens of thousands per second on its own.</li><li><strong>Storage:</strong> 100 M links/month × 12 × 10 years = 12 billion links × 500 bytes ≈ <strong>6 TB</strong> over ten years.</li><li><strong>Code space:</strong> 12 billion out of 3.5 trillion seven-character codes is 0.34%. Even six characters (62<sup>6</sup> ≈ 56.8 billion) would last a while.</li><li><strong>Cache:</strong> clicks follow a power law. If the hottest 1 million links get most traffic, caching them costs 1 M × 500 B ≈ <strong>500 MB</strong>, which fits in one Redis node.</li></ul><div class=\"callout note\"><strong>What the math tells you</strong><p>Writes are tiny; reads are large and spiky; storage is moderate. So the ID scheme can be simple as long as it is unique and non-enumerable, and almost all engineering effort belongs on the read path.</p></div>"
+    },
+    {
+      "id": "short-codes",
+      "heading": "Generating short codes: six schemes and how each fails",
+      "body": "<p>A short code is a number or a random string written in <strong>Base62</strong>: the 62 characters <code>0-9a-zA-Z</code>. Base62 is URL-safe without any escaping. (Base64 adds <code>+</code> and <code>/</code>, which need escaping in URLs; its URL-safe variant uses <code>-</code> and <code>_</code>, defined in RFC 4648.) Encoding is just repeated division: write the ID in base 62, one character per digit.</p><ol><li><strong>Auto-increment ID + Base62.</strong> Simple and collision-free. Fails because codes are sequential: anyone can enumerate every link, and competitors can read your growth rate.</li><li><strong>Hash of the URL, truncated.</strong> Take MD5 or SHA-256 of the long URL and keep the first 7 Base62 characters. Identical URLs dedupe naturally. Fails by the birthday bound: with 3.5 × 10<sup>12</sup> possible codes, a 50% chance of some collision arrives after only about 2.2 million links. You must keep a unique index on <code>code</code> and, on conflict, rehash with a salt. That retry is one extra indexed insert, which is cheap; the point is that you cannot skip it.</li><li><strong>Random 7 characters + unique insert + retry.</strong> Unguessable and stateless. The chance a new code collides equals the fraction of space already used: at 12 billion links that is 0.34%, so 1 insert in 300 retries once. Retries only become painful when the space is mostly full.</li><li><strong>Range allocation (KGS).</strong> A coordinator hands out blocks of IDs; servers issue from memory. No collisions, no per-write coordination. Fails only by losing unused IDs when a server dies, which is fine. Covered in the next section.</li><li><strong>Snowflake-style IDs.</strong> 64 bits made of a 41-bit millisecond timestamp, a 10-bit worker ID and a 12-bit sequence: up to 4,096 IDs per millisecond per worker, with no coordinator at all. Fails on length: a 64-bit number needs 11 Base62 characters, and the timestamp prefix makes codes partly predictable.</li><li><strong>Obfuscated counter.</strong> Take a sequential ID from scheme 1 or 4 and pass it through a reversible scramble before encoding. Multiplying by a constant <code>A</code> that shares no factor with 62<sup>7</sup> (so it is odd and not a multiple of 31), modulo 62<sup>7</sup>, is a bijection: every ID maps to a different code. Libraries such as Sqids do something similar. You get short, unique and non-enumerable codes. Treat it as obfuscation, not security: anyone who learns the constant can reverse it.</li></ol><div class=\"callout tip\"><strong>Default choice</strong><p>Range-leased IDs plus a bijective shuffle, with a unique index on <code>code</code> as the final guard. Use random codes if you have no coordinator and can tolerate rare retries.</p></div>"
+    },
+    {
+      "id": "range-allocation",
+      "heading": "Range allocation: uniqueness without coordination on the hot path",
+      "body": "<p>The classic way to make IDs unique across many servers without asking a central service on every write is to <strong>pre-allocate</strong>. A range allocator stores one number: the next unallocated ID. When an app server starts, or when its block runs out, it atomically adds one million to that number and keeps the old value as the start of its private block. In SQL this is one statement such as <code>UPDATE id_alloc SET next = next + 1000000 RETURNING next - 1000000</code>; in etcd or ZooKeeper it is a compare-and-swap.</p><p>Now count the coordination. At 200 writes per second, a block of one million lasts about 83 minutes per server. So the allocator sees one request per server every hour or so; the write path itself does a local increment and a database insert. If a server crashes, the rest of its block is never used. Even losing a full block every day would waste 365 million IDs a year out of 3.5 trillion. That is the deal: <strong>accept lost IDs to get rid of coordination.</strong></p><p>The allocator must be highly available, but because servers hold an hour of IDs in memory, it can be down for minutes without anyone noticing. Flickr ran this idea with two MySQL “ticket servers”, one producing odd IDs and one even, so either could fail.</p><p>Notice what drives this decision: <em>write</em> QPS. If you create 200 links per second, a single database sequence is honestly fine. Range allocation matters when you have multiple regions, many writers, or a sequence that has become a bottleneck. It does nothing for redirect latency.</p>",
+      "diagram": "shorten-redirect"
+    },
+    {
+      "id": "redirect-path",
+      "heading": "The redirect path: 301 vs 302 and who decides caching",
+      "body": "<p>A redirect is an HTTP response with a 3xx status and a <code>Location</code> header. RFC 9110 defines four you care about:</p><ul><li><strong>301 Moved Permanently</strong> and <strong>308 Permanent Redirect</strong>: “this resource lives over there now.” Caches may store them without explicit freshness headers (they are cacheable by default, using heuristics). Search engines pass ranking to the target.</li><li><strong>302 Found</strong> and <strong>307 Temporary Redirect</strong>: “go there for now.” Not cached unless headers say so.</li><li>307 and 308 forbid changing the method; with 301 and 302 browsers historically turned a POST into a GET. For a shortener that only gets GETs, this rarely matters.</li></ul><p>The common claim that “301 is cached forever so you lose analytics, 302 always hits you” is too simple. <strong>The status code carries meaning; the <code>Cache-Control</code> header decides how often you see the click.</strong> You can send a 301 with <code>Cache-Control: private, max-age=90</code>: browsers and search engines see a permanent redirect, but a browser asks again after 90 seconds. At the time of writing, Bitly answers its short links exactly that way. Without such a header, a browser may cache a 301 for a long, unpredictable time, and you can never take it back if the link is later found to be malicious.</p><p>The read path, in order of preference:</p><ol><li><strong>CDN edge</strong> (a server a few milliseconds from the user) answers from its cache when <code>max-age</code> allows. Use <code>public</code> instead of <code>private</code> if you want shared caches to store it; you then see fewer clicks.</li><li><strong>Redis</strong> on a miss: about 0.3 ms.</li><li><strong>The URL store</strong> on a Redis miss, then fill Redis with a TTL.</li></ol><p>Unknown codes should get a fast 404, and the cache should store that “not found” briefly too, so scrapers guessing random codes cannot push every request to the database.</p><div class=\"callout warn\"><strong>Never count clicks synchronously</strong><p>A redirect that runs <code>UPDATE urls SET clicks = clicks + 1</code> turns every popular link into a hot row with lock contention. Emit an event to a log (Kafka or similar) and let a stream job aggregate counts per code per day.</p></div>"
+    },
+    {
+      "id": "data-model",
+      "heading": "Data model, storage and partitioning",
+      "body": "<p>The hot path reads exactly one row by primary key, so the model is small. The <code>urls</code> table is keyed by <code>code</code>. Owner, creation time, expiry and status (active or blocked) sit beside the long URL. Click counts live in a separate table that only the stream job writes, so analytics never contend with redirects. The allocator's state is a few rows.</p><p>Which database? At 6 TB over ten years and a few hundred writes per second, a well-run Postgres with replicas works, especially since the read path is mostly cached. A key-value store such as DynamoDB or Cassandra is attractive because the access pattern is pure key lookup: partition by a hash of <code>code</code> and every node gets an even share. Avoid partitioning by creation time, which sends all new writes (and all fresh viral reads) to one partition.</p><p>Custom aliases (<code>sho.rt/spring</code>) live in the same table. Reserve namespaces so users cannot claim words like <code>api</code>, <code>login</code> or <code>admin</code>, and keep custom aliases out of the range that generated codes can produce (for example, require generated codes to be exactly 7 characters and custom ones to differ in length or contain a separator).</p>",
+      "diagram": "url-schema"
+    },
+    {
+      "id": "abuse-and-durability",
+      "heading": "Expiry, abuse and the forever promise",
+      "body": "<p>Shorteners are a favourite tool for phishing because they hide the destination. On write, check the URL against safe-browsing and malware lists and rate-limit link creation per account (Stage 8.2). Re-scan popular links later, because a destination can turn malicious after you shortened it. When you block a link, return a warning page or 410 Gone, and purge the CDN; this is why short <code>max-age</code> values matter.</p><p>Expired links return <strong>410 Gone</strong> (the resource is intentionally gone) rather than 404. Never reuse an expired code: someone may still have it printed on a poster, and reuse would send them somewhere you did not intend.</p><p>Click counts are noisy. Chat apps and social sites fetch links to build previews, and security scanners follow links in emails. Filter known bot user agents and count unique visitors separately.</p><p>Finally, durability is a product promise. Google stopped creating goo.gl links in 2018, later announced that links would stop working, and narrowed that to links without recent activity, which stopped resolving after 25 August 2025. Every one of those links was printed somewhere. If you run a shortener, plan how links survive a shutdown (an export, a static redirect file, or a handover) on day one.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "shorten-redirect",
+      "type": "sequence",
+      "title": "Shorten once, redirect a million times",
+      "caption": "The write path leases an ID block only when the local one runs out. The read path tries the edge, then Redis, then the store, and emits the click asynchronously."
+    },
+    {
+      "id": "url-schema",
+      "type": "erd",
+      "title": "URL shortener tables",
+      "caption": "The redirect reads one urls row by primary key. Click counts and ID blocks are written off the hot path."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Flickr ticket servers",
+      "scenario": "Flickr sharded its MySQL databases and needed globally unique primary keys without a single point of failure.",
+      "how": "<p>Two dedicated MySQL servers act as ticket servers: one uses an auto-increment step of 2 starting at 1 (odd IDs), the other starts at 2 (even IDs), and clients alternate between them. It is the cheapest centralized range allocator. The trade-off they accepted: the two sequences drift apart, so IDs are not strictly time-ordered.</p>"
+    },
+    {
+      "name": "Instagram sharded IDs",
+      "scenario": "Instagram needed time-sortable 64-bit IDs across thousands of logical Postgres shards without a separate ID service.",
+      "how": "<p>A PL/pgSQL function inside each shard builds the ID from 41 bits of milliseconds since a custom epoch, 13 bits of logical shard ID and a 10-bit per-shard sequence (1,024 IDs per millisecond per shard). Like Snowflake, it removes coordination but yields long IDs, which is fine for photos and too long for a 7-character short code.</p>"
+    },
+    {
+      "name": "Bitly short-lived redirect caching",
+      "scenario": "A shortener wants permanent-redirect semantics for search engines but still needs to see repeat clicks.",
+      "how": "<p>Observed with <code>curl -I</code> at the time of writing, Bitly answers with <code>301</code> plus <code>cache-control: private, max-age=90</code>. Browsers treat it as permanent but re-ask after 90 seconds, and shared caches do not store it. The trade-off: more origin traffic than an uncached-forever 301, in exchange for analytics and the ability to block a link quickly.</p>"
+    },
+    {
+      "name": "goo.gl shutdown",
+      "scenario": "Google retired its URL shortener after billions of links had been printed and shared.",
+      "how": "<p>Google stopped new links in 2018, then announced deactivation. After pushback it kept links that had recent activity and links generated by its own apps working, while inactive ones stopped resolving after 25 August 2025; Google said over 99% of links had no activity in the prior month. The lesson for designers: the mapping table is a long-term liability, so plan its lifetime explicitly.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Short-code schemes compared",
+    "headers": [
+      "Scheme",
+      "Great for",
+      "Hurts when",
+      "Length"
+    ],
+    "rows": [
+      [
+        "Auto-increment + Base62",
+        "Simplest single-region service",
+        "Codes are enumerable; one sequence for all writes",
+        "Grows slowly, ≤ 7 chars for 3.5 T"
+      ],
+      [
+        "Truncated hash",
+        "Natural dedupe of identical URLs",
+        "Birthday collisions need retry-with-salt",
+        "7 chars"
+      ],
+      [
+        "Random + unique insert",
+        "No coordinator, unguessable",
+        "Retries rise as the space fills",
+        "7 chars"
+      ],
+      [
+        "Leased ID blocks (KGS)",
+        "Many writers, multiple regions",
+        "Needs an HA allocator; lost blocks on crash",
+        "≤ 7 chars"
+      ],
+      [
+        "Snowflake 64-bit",
+        "Zero coordination, time-sortable",
+        "11 chars; partly predictable",
+        "11 chars"
+      ],
+      [
+        "Obfuscated counter",
+        "Short and non-enumerable",
+        "Reversible by anyone with the constant",
+        "7 chars"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Seven-character Base62 space",
+      "value": "62^7 ≈ 3.52 × 10^12",
+      "note": "2,900 years at 100 M links/month"
+    },
+    {
+      "label": "50% collision point, random 7-char codes",
+      "value": "≈ 2.2 million codes",
+      "note": "birthday bound √(2 ln 2 · N)"
+    },
+    {
+      "label": "Snowflake capacity",
+      "value": "4,096 IDs/ms/worker",
+      "note": "41-bit ms timestamp lasts about 69 years"
+    },
+    {
+      "label": "Storage per billion links",
+      "value": "≈ 0.5 TB",
+      "note": "at about 500 bytes per row"
+    },
+    {
+      "label": "Read to write ratio",
+      "value": "≈ 100 : 1 or more",
+      "note": "design the read path first"
+    },
+    {
+      "label": "Bitly redirect caching (observed)",
+      "value": "301 + max-age=90",
+      "note": "permanent semantics, repeat clicks after 90 s"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Truncating a hash to 7 characters with no unique constraint",
+      "fix": "Collisions are likely after a few million links. Add a unique index on code and retry with a salt on conflict."
+    },
+    {
+      "mistake": "Exposing raw sequential IDs as codes",
+      "fix": "Anyone can enumerate every link and estimate your volume. Shuffle the ID with a bijection or use random codes."
+    },
+    {
+      "mistake": "Returning 301 with no Cache-Control",
+      "fix": "Browsers may cache it for an unbounded time and you lose the ability to block or re-point the link. Always set an explicit max-age."
+    },
+    {
+      "mistake": "Incrementing a click counter in the redirect transaction",
+      "fix": "Popular links become hot rows. Emit click events asynchronously and aggregate in a stream job."
+    },
+    {
+      "mistake": "Choosing Snowflake IDs to fix slow redirects",
+      "fix": "ID schemes scale writes. Slow redirects are fixed by Redis and CDN caching."
+    }
+  ],
+  "interview": "<p>Interviewers want to see you separate the two paths. A strong answer does the capacity math in a minute (40 writes/s, 4,000 reads/s, 6 TB over ten years), picks a code scheme and explains its collision or enumeration risk, puts a cache and CDN on the read path, chooses 301 or 302 <em>and</em> a Cache-Control value with a reason, and moves click counting off the hot path. Bonus points for mentioning abuse scanning, 410 for expired links and that codes are never reused.</p>",
+  "quiz": [
+    {
+      "q": "You use random 7-character Base62 codes and already have 12 billion links. What is the chance that a new code collides, and what should the service do about it?",
+      "a": "<p>The chance equals the fraction of the space already used: 12 × 10<sup>9</sup> ÷ 3.52 × 10<sup>12</sup> ≈ 0.34%, so about 1 insert in 300 collides. The service relies on a unique index on <code>code</code>: the insert fails, and it generates a new random code and retries. The expected number of attempts is 1 ÷ (1 − 0.0034) ≈ 1.003, so the cost is negligible. Retries only become expensive when the space is mostly full, at which point you add a character.</p>"
+    },
+    {
+      "q": "Why is a 50% chance of a collision reached after only about 2.2 million random codes when there are 3.5 trillion possible codes?",
+      "a": "<p>This is the birthday problem. A collision needs <em>any</em> pair of codes to match, and the number of pairs grows with the square of the count: n codes form about n²/2 pairs. The probability of no collision is roughly e<sup>−n²/(2N)</sup>; setting that to 0.5 gives n ≈ √(2 · ln 2 · N) = √(1.386 × 3.52 × 10<sup>12</sup>) ≈ 2.2 million. So collisions are expected early, but each one is only a single retry.</p>"
+    },
+    {
+      "q": "A teammate proposes switching to Snowflake IDs because redirect p99 latency is 300 ms for users in Australia. What is wrong with the proposal, and what would actually help?",
+      "a": "<p>Snowflake IDs change how codes are <em>created</em>, which is the write path. Redirect latency is a read-path problem: the 300 ms is mostly the round trip from Australia to the origin region plus a possible database read. Serving redirects from a CDN edge with a short <code>max-age</code>, and putting a Redis cache (or a regional read replica) in front of the store, would cut it to a few milliseconds for cached links. Snowflake would also make codes 11 characters long.</p>"
+    },
+    {
+      "q": "Your marketing team wants search engines to treat short links as permanent, and your analytics team wants to count repeat clicks. Which response do you send?",
+      "a": "<p>Send <code>301</code> (or 308) for permanent semantics, with an explicit <code>Cache-Control: private, max-age=60</code> to <code>300</code>. Search engines see a permanent redirect; each browser caches it only for that many seconds and then asks again, so repeat clicks after the window reach you. <code>private</code> keeps shared caches from storing it; if origin load matters more than click accuracy, use <code>public</code> so the CDN can serve it. This is the Bitly pattern.</p>"
+    },
+    {
+      "q": "A range allocator hands out blocks of 1,000,000 IDs. An app server crashes after using 10 IDs. What happens to the other 999,990, and why is that acceptable?",
+      "a": "<p>They are never issued. On restart the server leases a fresh block; the allocator never hands out the same block twice, so there is no risk of duplicates. The loss is acceptable because the space is huge: even losing a whole block every day wastes about 365 million IDs a year out of 3.5 trillion seven-character codes. Trading a few wasted IDs for zero coordination on the write path is the core idea of range allocation.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a shortener with leased ID blocks and a cached redirect",
+    "lang": "Python / Go / Node + Redis + SQLite or Postgres",
+    "goal": "<p>Build a working shortener with a range allocator, a bijective code shuffle, a Redis cache-aside redirect with explicit Cache-Control, and async click events. You will see, with your own numbers, why uniqueness and speed are separate problems.</p>",
+    "steps": [
+      "Write <code>encode(n)</code> and <code>decode(s)</code> for Base62 and test round-trips for 0, 61, 62 and 62<sup>7</sup> − 1.",
+      "Create an <code>id_alloc</code> table with one row. Write <code>lease_block()</code> that atomically adds 1,000,000 and returns the start of the block (use a transaction or <code>UPDATE … RETURNING</code>).",
+      "Write <code>shuffle(id) = (id × A) mod 62<sup>7</sup></code> with a large odd <code>A</code> not divisible by 31, and its inverse using the modular inverse of <code>A</code>. Check that 10,000 consecutive IDs give 10,000 distinct, unrelated-looking codes.",
+      "Implement <code>POST /shorten</code>: take the next local ID (lease a new block when exhausted), shuffle, encode, insert with a unique constraint on <code>code</code>.",
+      "Implement <code>GET /:code</code>: look in Redis, then the database (fill Redis with a 1-hour TTL), and answer <code>301</code> with <code>Cache-Control: private, max-age=90</code>. Cache misses for unknown codes for 60 seconds and return 404; return 410 for expired links.",
+      "Push a click event (code, timestamp, user agent) onto a Redis list or stream instead of updating a counter; write a small worker that aggregates into a <code>click_daily</code> table.",
+      "Run two app instances against the same allocator, create 50,000 links concurrently, and kill one instance halfway."
+    ],
+    "checks": [
+      "Zero duplicate codes after 50,000 concurrent creates across two instances, including the killed one.",
+      "After warming, more than 95% of redirects are served from Redis (count hits and misses).",
+      "<code>curl -I</code> shows 301 with your Cache-Control header, 404 for unknown codes and 410 for expired ones.",
+      "The worker's click totals match the number of redirects you sent."
+    ]
+  },
+  "keyTakeaways": [
+    "A shortener is two problems: unique codes on a rare write path, and fast redirects on a read path about 100 times hotter.",
+    "Seven Base62 characters give 3.5 trillion codes, but random or hashed codes collide after about 2.2 million, so always keep a unique index and retry.",
+    "Leasing ID blocks removes coordination from writes; a bijective shuffle makes those IDs non-enumerable.",
+    "The status code is semantics; Cache-Control decides how often you see a click. Serve redirects from Redis and the edge.",
+    "Count clicks asynchronously, never reuse a code, and plan for links to outlive the service."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "How Does a URL Shortener Work?",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=HHUi8F_qAXM",
+        "note": "Short visual of hash vs ID approaches and 301 vs 302."
+      },
+      {
+        "title": "Beginner System Design Interview: Design Bitly w/ a Ex-Meta Staff Engineer",
+        "channel": "Hello Interview",
+        "url": "https://www.youtube.com/watch?v=iUU4O1sWtJA",
+        "note": "Full walkthrough with a counter, caching and scaling."
+      },
+      {
+        "title": "What happens when ID column reaches its max value - Dissecting GitHub Outage",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=ZFRAFTn0cQ0",
+        "note": "Why ID width matters, through a real overflow incident."
+      }
+    ],
+    "read": [
+      {
+        "title": "Ticket Servers: Distributed Unique Primary Keys on the Cheap",
+        "source": "Flickr Engineering",
+        "url": "https://code.flickr.net/2010/02/08/ticket-servers-distributed-unique-primary-keys-on-the-cheap/",
+        "note": "The simplest production ID allocator; the root of KGS designs."
+      },
+      {
+        "title": "Sharding & IDs at Instagram",
+        "source": "Instagram Engineering",
+        "url": "https://medium.com/instagram-engineering/sharding-ids-at-instagram-1cf5a71e5a5c",
+        "note": "Snowflake-style bit layout generated inside Postgres."
+      },
+      {
+        "title": "RFC 9110 §15.4: Redirection 3xx",
+        "source": "IETF",
+        "url": "https://www.rfc-editor.org/rfc/rfc9110#name-redirection-3xx",
+        "note": "The authoritative meaning of 301, 302, 307 and 308."
+      },
+      {
+        "title": "Sqids (formerly Hashids)",
+        "source": "sqids.org",
+        "url": "https://sqids.org/",
+        "note": "A library for turning sequential numbers into short, non-sequential codes."
+      }
+    ]
+  }
+}

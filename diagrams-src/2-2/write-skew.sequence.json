@@ -1,0 +1,171 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Write skew: both doctors go off call under Snapshot Isolation",
+  "output": "write-skew.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "alice",
+   "type": "backend",
+   "label": "T1 (Alice)",
+   "sublabel": "goes off call",
+   "explanation": "Checks the invariant 'at least one doctor on call', sees 2, and takes herself off. Her check was correct for her snapshot."
+  },
+  {
+   "id": "db",
+   "type": "database",
+   "label": "Postgres",
+   "sublabel": "doctors: Alice, Bob on call",
+   "explanation": "Under Repeatable Read (Snapshot Isolation) each transaction reads a frozen snapshot taken at its first query. The two UPDATEs touch different rows, so there is no write-write conflict and both commit. Under Serializable, SSI tracks who read what and aborts one transaction."
+  },
+  {
+   "id": "bob",
+   "type": "backend",
+   "label": "T2 (Bob)",
+   "sublabel": "goes off call",
+   "explanation": "Runs at the same moment as Alice. His snapshot also shows 2 on call, so he removes himself too. Neither saw the other's change."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 272,
+   "label": "Same check, same snapshot"
+  },
+  {
+   "from": 280,
+   "to": 382,
+   "label": "REPEATABLE READ: both commit"
+  },
+  {
+   "from": 390,
+   "to": 555,
+   "label": "SERIALIZABLE (SSI): one aborts"
+  }
+ ],
+ "messages": [
+  {
+   "id": "c1",
+   "from": "alice",
+   "to": "db",
+   "y": 170,
+   "label": "count on_call"
+  },
+  {
+   "id": "c1v",
+   "from": "db",
+   "to": "alice",
+   "y": 200,
+   "label": "2",
+   "variant": "return"
+  },
+  {
+   "id": "c2",
+   "from": "bob",
+   "to": "db",
+   "y": 230,
+   "label": "count on_call"
+  },
+  {
+   "id": "c2v",
+   "from": "db",
+   "to": "bob",
+   "y": 260,
+   "label": "2",
+   "variant": "return"
+  },
+  {
+   "id": "u1",
+   "from": "alice",
+   "to": "db",
+   "y": 292,
+   "label": "UPDATE Alice off; COMMIT",
+   "variant": "emphasis"
+  },
+  {
+   "id": "u2",
+   "from": "bob",
+   "to": "db",
+   "y": 324,
+   "label": "UPDATE Bob off; COMMIT",
+   "variant": "emphasis",
+   "note": "different row: no conflict, commit OK"
+  },
+  {
+   "id": "s1",
+   "from": "alice",
+   "to": "db",
+   "y": 402,
+   "label": "same txn: COMMIT",
+   "variant": "default"
+  },
+  {
+   "id": "s1ok",
+   "from": "db",
+   "to": "alice",
+   "y": 432,
+   "label": "OK",
+   "variant": "return"
+  },
+  {
+   "id": "s2",
+   "from": "bob",
+   "to": "db",
+   "y": 462,
+   "label": "same txn: COMMIT"
+  },
+  {
+   "id": "s2x",
+   "from": "db",
+   "to": "bob",
+   "y": 492,
+   "label": "ERROR 40001: retry",
+   "variant": "security",
+   "note": "rerun: count is now 1, so Bob stays on"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "db",
+   "from": 292,
+   "to": 340,
+   "type": "database"
+  },
+  {
+   "participant": "db",
+   "from": 402,
+   "to": 492,
+   "type": "database"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Why snapshots miss it",
+   "items": [
+    "Each txn read rows the other wrote",
+    "No row was written twice, so no lock conflict",
+    "Result: zero doctors on call"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Ways to stop it",
+   "items": [
+    "SERIALIZABLE + retry loop on 40001",
+    "SELECT ... FOR UPDATE on all on-call rows",
+    "Materialize the rule as a row you lock"
+   ]
+  }
+ ]
+}

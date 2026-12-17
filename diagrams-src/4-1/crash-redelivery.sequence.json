@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Crash after the side effect: why at-least-once needs a dedupe check",
+    "output": "crash-redelivery.html",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "api", "type": "backend", "label": "Checkout API", "sublabel": "producer",
+      "explanation": "Records the order, sends one 'send receipt email' message with a unique message ID, and answers the user right away." },
+    { "id": "queue", "type": "messagebus", "label": "Queue", "sublabel": "visibility 30 s",
+      "explanation": "Hands each message to one worker at a time and hides it for the visibility timeout. If no delete arrives in time, it assumes the worker died and offers the message again." },
+    { "id": "wa", "type": "backend", "label": "Worker A", "sublabel": "crashes",
+      "explanation": "Sends the email, then dies (deploy, out-of-memory, network cut) before it can delete the message. The email went out, but the queue never heard about it." },
+    { "id": "wb", "type": "backend", "label": "Worker B", "sublabel": "idempotent",
+      "explanation": "Gets the same message after the lease expires. Because it checks the processed table first, it recognises the work as done and only acks." },
+    { "id": "db", "type": "database", "label": "processed_ids", "sublabel": "dedupe table",
+      "explanation": "A table with a unique key on message_id. Inserting the ID in the same transaction as the side effect record makes the second attempt detectable." }
+  ],
+  "segments": [
+    { "from": 150, "to": 300, "label": "Attempt 1: work done, ack lost" },
+    { "from": 310, "to": 460, "label": "Attempt 2: duplicate detected" }
+  ],
+  "messages": [
+    { "id": "send", "from": "api", "to": "queue", "y": 165, "label": "send msg m-81", "variant": "emphasis" },
+    { "id": "recv-a", "from": "queue", "to": "wa", "y": 195, "label": "receive (lease 30 s)", "note": "m-81 hidden from other workers" },
+    { "id": "write-a", "from": "wa", "to": "db", "y": 245, "label": "insert m-81 + send email", "note": "side effect happens; then Worker A crashes before delete" },
+    { "id": "recv-b", "from": "queue", "to": "wb", "y": 325, "label": "lease expired: redeliver m-81", "variant": "dashed", "note": "receive count = 2" },
+    { "id": "check-b", "from": "wb", "to": "db", "y": 375, "label": "insert m-81?" },
+    { "id": "dup", "from": "db", "to": "wb", "y": 403, "label": "unique violation: already done", "variant": "return" },
+    { "id": "ack-b", "from": "wb", "to": "queue", "y": 435, "label": "delete (ack)", "variant": "emphasis" }
+  ],
+  "activations": [
+    { "participant": "wa", "from": 195, "to": 290, "type": "backend" },
+    { "participant": "wb", "from": 325, "to": 440, "type": "backend" },
+    { "participant": "db", "from": 370, "to": 408, "type": "database" }
+  ],
+  "cards": [
+    { "dot": "rose", "title": "Why duplicates happen", "items": ["The ack can be lost after the work is done", "The queue cannot tell 'slow' from 'dead'"] },
+    { "dot": "emerald", "title": "The fix", "items": ["Record message_id with the side effect", "A repeat attempt becomes a cheap no-op"] }
+  ]
+}

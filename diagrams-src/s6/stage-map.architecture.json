@@ -1,0 +1,110 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "Stage 6 map: doing less work per request",
+  "output": "stage-map.html",
+  "quality_profile": "showcase"
+ },
+ "layout": {
+  "mode": "auto"
+ },
+ "components": [
+  {
+   "id": "user",
+   "type": "external",
+   "label": "Client",
+   "sublabel": "phone or browser"
+  },
+  {
+   "id": "t63",
+   "type": "cloud",
+   "label": "6.3 Protocols",
+   "sublabel": "skip handshakes and bytes",
+   "explanation": "How client and server talk: TCP vs QUIC, HTTP/1.1 vs 2 vs 3, REST vs gRPC vs GraphQL, and polling vs SSE vs WebSockets for push. Reusing connections and choosing the right style saves round trips on every request."
+  },
+  {
+   "id": "t62",
+   "type": "backend",
+   "label": "6.2 Consistent hashing",
+   "sublabel": "skip data moves",
+   "explanation": "Which node owns this key? A hash ring with virtual nodes lets every client answer without a directory, and moves only about 1/N of keys when a node joins or dies."
+  },
+  {
+   "id": "t61",
+   "type": "security",
+   "label": "6.1 Bloom filters",
+   "sublabel": "skip disk reads",
+   "explanation": "On that node, is the key even here? About 10 bits per key answer 'definitely not' for 99% of misses without touching disk."
+  },
+  {
+   "id": "t64",
+   "type": "database",
+   "label": "6.4 Blob storage",
+   "sublabel": "skip your servers",
+   "explanation": "Images, videos and backups go to an object store such as S3. Presigned URLs let clients upload and download directly, so large bytes never pass through app servers."
+  },
+  {
+   "id": "t65",
+   "type": "messagebus",
+   "label": "6.5 Big data",
+   "sublabel": "skip rows and columns",
+   "explanation": "Events and logs flow into a data lake. Columnar formats, partitioning and batch or stream engines let you analyse petabytes by reading only what a query needs."
+  },
+  {
+   "id": "s7",
+   "type": "frontend",
+   "label": "Stage 7: Designs",
+   "sublabel": "consumer-facing systems",
+   "explanation": "The next stage combines these primitives into full consumer-facing designs: an e-commerce product listing, a Tinder-style feed, a notification system and Twitter-style trends."
+  }
+ ],
+ "connections": [
+  {
+   "id": "a",
+   "from": "user",
+   "to": "t63",
+   "label": "request",
+   "variant": "emphasis"
+  },
+  {
+   "id": "b",
+   "from": "t63",
+   "to": "t62",
+   "label": "route by key",
+   "variant": "emphasis"
+  },
+  {
+   "id": "c",
+   "from": "t62",
+   "to": "t61",
+   "label": "on the owner node",
+   "variant": "emphasis"
+  },
+  {
+   "id": "d",
+   "from": "t63",
+   "to": "t64",
+   "label": "large bytes"
+  },
+  {
+   "id": "e",
+   "from": "t64",
+   "to": "t65",
+   "label": "lake files",
+   "variant": "dashed"
+  },
+  {
+   "id": "f",
+   "from": "t61",
+   "to": "s7",
+   "label": "building blocks"
+  },
+  {
+   "id": "g",
+   "from": "t65",
+   "to": "s7",
+   "label": "analytics"
+  }
+ ]
+}

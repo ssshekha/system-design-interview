@@ -1,0 +1,353 @@
+{
+ "id": "9.3",
+ "stage": 9,
+ "slug": "designing-recommendation-engine",
+ "title": "Designing Recommendation Engine",
+ "summary": "Design a recommender: a funnel of cheap retrieval and expensive ranking, offline/nearline/online pipelines, cold start, seen-filters and long-term metrics.",
+ "readingMinutes": 24,
+ "level": "case-study",
+ "prerequisites": [
+  "6.1",
+  "7.2",
+  "4.2"
+ ],
+ "learningGoals": [
+  "Explain why a recommender must be a funnel and size each stage from a per-request compute budget",
+  "Compare candidate sources (co-occurrence, two-tower embeddings with ANN search, trending, social) and what each is good at",
+  "Design a multi-task ranker and a value model, and explain why optimising clicks alone produces clickbait",
+  "Split work across offline, nearline and online pipelines and handle cold start and timeouts",
+  "Evaluate a recommender offline (recall@K, NDCG) and online (A/B tests on long-term metrics)"
+ ],
+ "hook": "<p>A video app has 100 million items and 100 million daily users. Each time a user opens the home screen, you have about 150 milliseconds to choose the 20 videos they will see. If scoring one item with your best model takes even 10 microseconds, scoring the whole catalogue takes 100 million × 10 µs = 1,000 seconds. For one request. You get 35,000 requests per second at peak.</p>\n<p>And it matters: Netflix has reported that about 80% of hours streamed come from recommendations. Get it wrong and the app feels random, or worse, it learns to show whatever gets a quick click, and users leave in a month. This chapter shows how real systems choose 20 items from 100 million in milliseconds without becoming clickbait machines.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>Hiring from a million applicants</strong><p>No company interviews a million applicants. A keyword filter cuts them to a few thousand CVs in seconds. A recruiter skims those for a minute each and keeps a few hundred. Interview panels spend an hour each on a few dozen. Finally the hiring manager balances the team: not five people with the same skills. Every stage is more expensive per person and sees far fewer people.</p></div>\n<p>A recommender is the same funnel. <strong>Retrieval</strong> cheaply pulls a few thousand plausible items from many sources. A <strong>light ranker</strong> trims them to a few hundred. A <strong>heavy ranker</strong> spends real compute predicting how this user will react to each. <strong>Re-ranking</strong> applies diversity, freshness and policy rules. Behind the scenes, slow offline jobs train the models, and fast nearline jobs keep each user's recent activity up to date.</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting the recommender: show a cached \"most popular this week\" list, maybe per category or country. For a catalogue of a few thousand items, or a brand-new product with no history, this is the honest v0, and item-to-item co-occurrence (\"people who bought X also bought Y\", precomputed nightly) is a strong v1. Amazon built exactly that in the early 2000s, with online cost independent of the number of customers.</p>\n<p>What forces the funnel back: a catalogue of millions of items, users who expect the feed to react to what they did five minutes ago, multiple goals (watch time, satisfaction, creator fairness) and a per-request compute budget that cannot possibly score every item with a rich model.</p>",
+  "essence": "<p>For each request, choose the 10 to 50 items, out of millions or billions, that best serve the user's long-term satisfaction, within about 100 to 200 ms, including for new users and new items, without trapping people in feedback loops.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"Score every item with the best model.\" The compute bill is millions of times too large; you must prune.",
+    "\"Maximise click-through rate.\" Clicks reward clickbait; real systems optimise watch time, satisfaction and long-term retention.",
+    "\"Retrieval scores give the final order.\" Retrieval cannot see user-by-item cross features; it is tuned for recall, not precision.",
+    "\"More personalisation is always better.\" Without exploration and diversity, popular items get richer and users see the same thing forever."
+   ],
+   "kept": [
+    "Per-request latency and compute are bounded.",
+    "Engagement data is sparse and noisy: most users touch a tiny fraction of the catalogue.",
+    "New users and new items arrive constantly and have no history."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "Scoring 10^7 items at 10 µs each takes 100 s per request.",
+    "why": "A full scan is impossible; only a funnel of progressively costlier stages fits the budget."
+   },
+   {
+    "fact": "YouTube's 2016 design narrows millions of videos to hundreds by candidate generation, then ranks them to dozens.",
+    "why": "The canonical two-stage funnel, published by its authors."
+   },
+   {
+    "fact": "Instagram Explore runs its heaviest multi-task model on only the top 100 candidates.",
+    "why": "Shows how few items get the expensive treatment in a modern system."
+   },
+   {
+    "fact": "Twitter's open-sourced Home Mixer hydrates roughly 6,000 features per candidate.",
+    "why": "Feature fetching, not model math, is often the latency bottleneck."
+   },
+   {
+    "fact": "Pinterest's Pixie walks a graph of about 3 billion nodes and 17 billion edges in memory, serving about 1,200 requests/s per server at around 60 ms.",
+    "why": "Retrieval can be a real-time graph walk when the graph fits in RAM."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: a cached popularity list",
+    "text": "<p>Count views per item per day, sort, cache the top 100 per country. Serve the same list to everyone.</p>",
+    "breaks": "Nothing is personal, and the rich get richer: popular items get shown, so they get more views, so they stay popular. New items never break in."
+   },
+   {
+    "title": "v1: item-to-item co-occurrence",
+    "text": "<p>Offline, for each item compute the items most often engaged with by the same users, and store <code>item → [similar items]</code> in a key-value store. Online, look up the user's last few items and merge their neighbours. Cheap, explainable, and online cost does not grow with the number of users.</p>",
+    "breaks": "No signal for brand-new users or items, the table is a day stale, and it only finds items close to what you already watched."
+   },
+   {
+    "title": "v2: embeddings and ANN retrieval from several sources",
+    "text": "<p>Train a two-tower model: one tower embeds the user (history, context), the other embeds items, so similar ones sit close in a vector space. Index item vectors in an approximate nearest neighbour (ANN) structure such as HNSW. Merge candidates from ANN, co-occurrence, trending and the social graph.</p>",
+    "breaks": "Ordering by retrieval score is poor: the two towers never see the user and item together, so they cannot model cross features like \"this user watches long cooking videos only on weekends\"."
+   },
+   {
+    "title": "v3: a heavy multi-task ranker on the top few hundred",
+    "text": "<p>Hydrate rich features from an online store for the ~500 survivors and run a large model that predicts several outcomes (click, long watch, like, share, \"see less\"). Combine them with a value formula and sort.</p>",
+    "breaks": "Even a good ranker produces clickbait if the weights favour clicks, shows five near-identical items in a row, re-shows items the user already saw, and keeps users in a filter bubble."
+   },
+   {
+    "title": "vN: re-ranking, exploration and a learning loop",
+    "text": "<p>Re-rank for diversity and freshness, drop already-seen items with a per-user Bloom filter, enforce integrity rules, reserve exploration slots for new items, update user state nearline within seconds, retrain often (Instagram fine-tunes hourly), A/B test on long-term metrics, and fall back to a cached popular list when ranking times out.</p>",
+    "breaks": "Remaining limits are goals and governance: which long-term objective to optimise, and how to keep exploration from hurting short-term metrics too much."
+   }
+  ],
+  "validate": "<p>Validate each stage and the whole:</p>\n<ul><li><strong>Per-stage latency budgets</strong>, for example retrieval 20 ms, light rank 15 ms, hydration plus heavy rank 60 ms, re-rank 10 ms, with p99 alarms.</li>\n<li><strong>Per-stage recall:</strong> of the items users eventually engaged with, what fraction survived retrieval? A ranker cannot rescue an item retrieval dropped.</li>\n<li><strong>Offline ranking quality:</strong> recall@K and NDCG on held-out, time-split data.</li>\n<li><strong>Online A/B tests</strong> on long-term metrics: retention, total watch time, satisfaction surveys, not just click-through rate.</li>\n<li><strong>Coverage and diversity:</strong> fraction of the catalogue ever recommended; share of impressions going to new items.</li>\n<li><strong>Timeout drill:</strong> slow the ranker artificially and confirm the popular-list fallback serves within budget.</li></ul>\n<p>What would break it: a value model tuned only on clicks, retrieval that silently loses recall after an index rebuild, or an unbounded fan-out to feature stores.</p>"
+ },
+ "sections": [
+  {
+   "id": "requirements-and-math",
+   "heading": "Requirements and the compute budget",
+   "body": "<p><strong>Functional:</strong> return a ranked feed of about 20 items for a user and context (home screen, \"up next\", similar items); exclude items already seen or blocked; react to recent activity; work for new users and new items. <strong>Non-functional:</strong> p99 around 150 ms, high availability (an empty feed is worse than a generic one), and the ability to test changes safely.</p>\n<p>Size it with assumed numbers:</p>\n<ul><li>100 million daily active users × 10 feed requests/day = 1 billion requests/day ≈ 11,600 requests/s average, about 35,000/s at a 3× peak.</li>\n<li>Catalogue: 100 million items.</li></ul>\n<p><strong>Why a funnel:</strong> suppose the heavy ranker costs about 200 µs of CPU per item (illustrative). Ranking 500 items per request at 35,000 requests/s is 17.5 million item-scores/s × 200 µs ≈ 3,500 CPU cores. Ranking 10,000 items would need 70,000 cores; ranking the whole catalogue is not even a number worth writing. Each stage exists to shrink the next stage's input.</p>\n<p><strong>Feature fetch is the hidden cost:</strong> 500 candidates × 1,000 features × 4 bytes ≈ 2 MB per request. At 35,000 requests/s that is about 70 GB/s from the feature store. This is why systems add a light ranker, cache item features in the ranking servers, and keep the heavy stage to a few hundred items.</p>\n<p><strong>ANN index memory:</strong> 100 million items × 128-dimension float32 vectors = 100 M × 512 bytes ≈ 51 GB, plus an HNSW graph of roughly 100 bytes per item (≈ 10 GB). It fits in RAM on a large machine or a few shards; 8-bit quantisation cuts the vectors 4×. A brute-force scan would be 100 M × 128 ≈ 13 billion multiply-adds per query, far too slow at 35,000 requests/s.</p>"
+  },
+  {
+   "id": "funnel",
+   "heading": "The funnel: retrieve, light rank, heavy rank, re-rank",
+   "diagram": "funnel",
+   "body": "<p>The diagram shows one request flowing left to right. The numbers are illustrative, but real systems look similar: YouTube describes millions of videos narrowed to hundreds by candidate generation and then ranked to dozens; Instagram Explore pulls thousands of candidates, ranks them with a lightweight model, and runs its heaviest model on the top 100.</p>\n<ol><li><strong>Retrieve (~20 ms):</strong> several candidate sources run in parallel, each returning a few hundred ids. Retrieval is tuned for <em>recall</em> (do not miss good items), not for a precise order.</li>\n<li><strong>Merge and light rank (~15 ms):</strong> deduplicate, drop unavailable or blocked items, and score with a small model using cheap features, keeping about 500.</li>\n<li><strong>Hydrate and heavy rank (~60 ms):</strong> fetch rich user, item and user-by-item features and run a large multi-task model in batches.</li>\n<li><strong>Value model and re-rank (~10 ms):</strong> combine predictions into one score, then apply diversity, seen-filter, integrity and business rules to produce the final 20.</li></ol>\n<p>Twitter's open-sourced Home Mixer follows the same pattern: candidate sources, feature hydration of about 6,000 features, ML scoring, then filters for author diversity, the in-network and out-of-network balance and already-seen posts.</p>\n<div class=\"callout tip\"><strong>Latency scales with candidates, but not linearly forever</strong><p>Batched inference on a GPU or vectorised CPU code amortises model cost across candidates, so doubling candidates rarely doubles latency. Feature fetch fan-out and tail latency of the stores usually break first.</p></div>"
+  },
+  {
+   "id": "candidate-sources",
+   "heading": "Candidate sources: where the few thousand come from",
+   "body": "<p>No single source finds everything, so systems combine several:</p>\n<ul><li><strong>Item-to-item co-occurrence</strong> (collaborative filtering): items engaged with by the same users. Amazon's 2003 paper built the similar-items table offline, so online cost is a lookup. Great for \"more like what you just did\".</li>\n<li><strong>Two-tower embeddings plus ANN:</strong> a user tower and an item tower are trained so that the dot product of their vectors predicts engagement. Item vectors are precomputed and indexed; at request time you compute one user vector and ask the ANN index for its nearest few hundred items. <em>Approximate</em> matters: HNSW (a layered graph of shortcuts with roughly logarithmic search) trades a little recall for huge speed, tunable with parameters such as <code>M</code> and <code>ef</code>.</li>\n<li><strong>Graph walks:</strong> Pinterest's Pixie runs random walks on an in-memory graph of pins and boards, about 3 billion nodes and 17 billion edges, at about 1,200 requests/s per server in roughly 60 ms. Pinterest reports Pixie-based recommendations drive over 80% of engagement.</li>\n<li><strong>Trending and popular:</strong> by region and category. Cheap, fresh, and the fallback for cold start and failures.</li>\n<li><strong>Social graph:</strong> items from people or creators the user follows (in-network).</li></ul>\n<p><strong>Why two towers cannot be the final ranker:</strong> the towers are computed independently, so the model cannot look at the user and item together. That independence is exactly what makes item vectors pre-computable and indexable, and exactly what makes it weaker at fine ordering.</p>"
+  },
+  {
+   "id": "ranking-and-objectives",
+   "heading": "Ranking, value models and the clickbait trap",
+   "body": "<p>The heavy ranker sees everything: user features, item features and <em>cross features</em> (how often this user watched this creator, this category at this hour). It is usually <strong>multi-task</strong>: one network with several heads predicting P(click), P(long watch), P(like), P(share), P(\"see less\"), and so on.</p>\n<p>A <strong>value model</strong> combines them into one score. Meta describes Instagram's as a weighted sum in this shape:</p>\n<pre><code>value = w_click·P(click) + w_like·P(like) + w_share·P(share)\n        − w_seeless·P(see less) + …</code></pre>\n<p>The weights are product decisions, tuned through A/B tests. Change them and you change what the platform rewards.</p>\n<p><strong>Why not just clicks?</strong> Ranking by predicted click-through rate rewards thumbnails and titles that get clicked and then abandoned. YouTube's 2016 paper ranks by expected <strong>watch time</strong> (using weighted logistic regression, where positive examples are weighted by how long they were watched) precisely to avoid this. Negative signals such as \"see less\", quick skips and reports deserve explicit negative weights.</p>\n<p><strong>Re-ranking</strong> then reshapes the sorted list: limit items per creator in a row, mix formats and topics, inject a few fresh or exploratory items, remove policy violations, and drop anything already seen. A per-user <strong>Bloom filter</strong> of seen ids is a good fit: it never gives false negatives, so a seen item is never shown again, and its rare false positives just hide an unseen item, which is harmless. At about 10 bits per item for a 1% false-positive rate, 2,000 recent items cost about 2.5 KB per user.</p>"
+  },
+  {
+   "id": "three-clocks",
+   "heading": "Offline, nearline, online: three clocks",
+   "diagram": "three-clocks",
+   "body": "<p>A recommender runs on three clocks, a split Netflix described early and Eugene Yan generalises in his system-design overview:</p>\n<ul><li><strong>Offline (hours to a day):</strong> train the two-tower and ranking models from the event lake, recompute item embeddings, rebuild the ANN index, compute co-occurrence tables. Heavy, batch, cheap per unit of work.</li>\n<li><strong>Nearline (seconds to minutes):</strong> consume the event stream and update each user's state: recent items, short-term interests, seen-filter. This is how the feed reacts within the same session.</li>\n<li><strong>Online (milliseconds):</strong> the funnel. It only <em>reads</em> precomputed artifacts and features; nothing heavy is computed per request.</li></ul>\n<p>Freshness varies by system: Instagram fine-tunes its models hourly; Pixie updates its graph in real time. The more often you retrain, the more you must automate validation, because a bad model can ship in an hour.</p>\n<p><strong>Cold start.</strong> For a new user, there is no history: use context (country, device, time, the app that referred them), onboarding choices and trending lists, and lean on nearline updates so the first few interactions count quickly. For a new item, use content features (text, image or audio embeddings) so the item tower can place it in the vector space before anyone has watched it, and reserve a small share of impressions for exploration (for example with a bandit, a method that deliberately gives uncertain items some traffic to learn their value).</p>\n<p><strong>Fallbacks.</strong> If the heavy ranker misses its deadline, serve the light-ranked list; if retrieval fails, serve the cached popular list. A weaker feed is better than an error page.</p>"
+  },
+  {
+   "id": "evaluation",
+   "heading": "Evaluating a recommender",
+   "body": "<p><strong>Offline</strong>, on data split by time (train on the past, test on the following days):</p>\n<ul><li><strong>Recall@K</strong> for retrieval: of the items the user actually engaged with, what fraction appear in the top K candidates? For example, if a user engaged with 4 items and 3 are in the retrieved 1,000, recall@1000 is 0.75.</li>\n<li><strong>NDCG</strong> (normalised discounted cumulative gain) for ranking: rewards putting the engaged items near the top, discounting lower positions logarithmically, normalised so a perfect order scores 1.</li></ul>\n<p><strong>Online</strong>, offline metrics only predict so much, because the logged data was shaped by the old system (it only shows what the old ranker chose to show). The final judge is an A/B test that tracks long-term metrics: retention after weeks, total watch time, satisfaction surveys and creator-side health, not just click-through. Many teams also keep a small long-running holdout group to measure cumulative effects.</p>\n<p><strong>Health metrics:</strong> catalogue coverage, diversity per feed, share of impressions to new items and new creators, and per-stage latency and error rates. A drop in coverage is often the first sign of a feedback loop narrowing what users see.</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "funnel",
+   "type": "dataflow",
+   "title": "The recommendation funnel",
+   "caption": "Each stage is costlier per item and sees fewer items: thousands from cheap sources, about 500 after the light ranker, about 100 after the heavy ranker, 20 in the feed. Stage budgets are illustrative."
+  },
+  {
+   "id": "three-clocks",
+   "type": "architecture",
+   "title": "Offline, nearline and online pipelines",
+   "caption": "Online serving only reads precomputed models, indexes and features. Nearline jobs update user state within seconds; offline jobs train models and rebuild the index."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "YouTube (2016)",
+   "scenario": "Recommend from a huge, fast-growing video corpus to a vast audience, with fresh uploads mattering.",
+   "how": "<p>A deep candidate-generation network narrows millions of videos to hundreds, and a separate deep ranking network orders them, trained on expected watch time rather than clicks. An \"example age\" feature helps the model favour fresh content. The trade-off: two models to train and serve, in exchange for a funnel that fits the latency budget.</p>"
+  },
+  {
+   "name": "Instagram Explore",
+   "scenario": "Pick content for hundreds of millions of daily visitors from billions of items.",
+   "how": "<p>A multi-stage funnel: retrieval with two-tower models and other sources, a lightweight first-stage ranker, a heavy multi-task multi-label model on the top 100, then a final re-rank with integrity and business rules. A value model weights the predicted actions, and models are fine-tuned hourly. The trade-off: complex orchestration, in exchange for spending heavy compute only where it changes the result.</p>"
+  },
+  {
+   "name": "Pinterest Pixie",
+   "scenario": "Real-time recommendations over billions of pins without a large ML serving fleet.",
+   "how": "<p>Pixie loads a graph of about 3 billion nodes and 17 billion edges into memory and runs biased random walks per request, about 1,200 requests/s per server at around 60 ms. Pixie-based recommendations drive over 80% of engagement. The trade-off: each server needs enough RAM for the whole graph.</p>"
+  },
+  {
+   "name": "Amazon item-to-item collaborative filtering",
+   "scenario": "Recommend products to tens of millions of customers in the early 2000s with limited compute.",
+   "how": "<p>Precompute a similar-items table offline from co-purchase and co-view data; online, look up the items a customer has bought or viewed and merge their neighbours. Online cost depends on the customer's own history, not on the number of customers. The trade-off: limited freshness and weak cold start, but extreme simplicity, which makes it the classic v1.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Candidate sources compared",
+  "headers": [
+   "Source",
+   "Great for",
+   "Hurts when",
+   "Example"
+  ],
+  "rows": [
+   [
+    "Popular / trending",
+    "Cold start, fallback, freshness",
+    "Not personal; rich-get-richer",
+    "v0 home screen"
+   ],
+   [
+    "Item-to-item co-occurrence",
+    "\"More like this\", cheap lookups",
+    "New items and users; daily staleness",
+    "Amazon 2003"
+   ],
+   [
+    "Two-tower + ANN",
+    "Personal retrieval from huge catalogues",
+    "Cannot model cross features; index must fit in RAM",
+    "YouTube, Instagram retrieval"
+   ],
+   [
+    "Graph random walks",
+    "Real-time, related-content discovery",
+    "Whole graph must fit in memory",
+    "Pinterest Pixie"
+   ],
+   [
+    "Social graph",
+    "Content from people you follow",
+    "Small or inactive networks",
+    "In-network posts on X/Twitter"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "YouTube funnel",
+   "value": "millions → hundreds → dozens",
+   "note": "candidate generation, then ranking (2016 paper)"
+  },
+  {
+   "label": "Instagram heavy ranker input",
+   "value": "top 100 candidates",
+   "note": "models fine-tuned hourly (Meta, 2023)"
+  },
+  {
+   "label": "Twitter Home Mixer features",
+   "value": "≈ 6,000 per candidate",
+   "note": "why feature hydration dominates latency"
+  },
+  {
+   "label": "Pixie",
+   "value": "3B nodes, 17B edges, ~60 ms",
+   "note": "about 1,200 requests/s per server"
+  },
+  {
+   "label": "Netflix hours from recommendations",
+   "value": "≈ 80%",
+   "note": "Gomez-Uribe and Hunt, 2015"
+  },
+  {
+   "label": "ANN index for 100M items (worked)",
+   "value": "≈ 60 GB RAM",
+   "note": "128-d float32 vectors plus HNSW graph"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "Scoring the whole catalogue with one model.",
+   "fix": "Build a funnel: cheap, recall-oriented retrieval, then progressively costlier rankers on fewer items."
+  },
+  {
+   "mistake": "Optimising click-through rate alone.",
+   "fix": "Predict several outcomes and combine them with a value model that rewards watch time and satisfaction and penalises \"see less\"."
+  },
+  {
+   "mistake": "Measuring only the final ranking.",
+   "fix": "Track recall per stage; an item dropped by retrieval can never be rescued by the ranker."
+  },
+  {
+   "mistake": "No plan for new users and new items.",
+   "fix": "Use context and trending for new users, content embeddings and exploration slots for new items."
+  },
+  {
+   "mistake": "Letting a ranking timeout return an error.",
+   "fix": "Fall back to the light-ranked list or a cached popular list within the deadline."
+  }
+ ],
+ "interview": "<p>Interviewers want the funnel, justified by math. State the catalogue size, QPS and latency budget, show that full scoring is impossible, then walk the stages with rough sizes. Name multiple candidate sources and why two-tower retrieval cannot be the final ranker. Discuss the objective (watch time and satisfaction over clicks), the value model, re-ranking with a seen-filter, cold start, the offline/nearline/online split, fallbacks and A/B testing on long-term metrics. Bonus points for noticing that feature fetching, not model math, is often the bottleneck.</p>",
+ "quiz": [
+  {
+   "q": "Why can't a two-tower model be used as the final ranker, even though it is already trained on engagement?",
+   "a": "<p>The user and item towers are computed independently and combined only by a dot product. That is what lets item vectors be precomputed and searched with ANN, but it means the model cannot learn interactions that depend on the specific user-item pair and context (cross features such as \"how often this user watched this creator in the evening\"). The heavy ranker sees those features together and orders candidates far more precisely.</p>"
+  },
+  {
+   "q": "Your ranker costs 200 µs per item, you serve 35,000 requests/s and rank 500 items each. How many CPU cores is that, and what are two ways to cut it?",
+   "a": "<p>35,000 × 500 = 17.5 million item-scores/s; × 200 µs = 3,500 core-seconds per second, about 3,500 cores. Cut it by (1) adding or tightening a light ranker so the heavy model sees, say, 150 items (about 1,050 cores), and (2) batching inference on GPUs or with vectorised CPU kernels, distilling the model, or caching item-side computations. Caching item features locally also cuts feature-fetch cost.</p>"
+  },
+  {
+   "q": "Why is a Bloom filter a good structure for \"do not re-show seen items\"? What does a false positive cost here?",
+   "a": "<p>A Bloom filter never gives false negatives: if an item was added, the filter always says \"seen\", so the user never sees a repeat. It is compact (about 10 bits per item at a 1% false-positive rate) and fast to check for hundreds of candidates. A false positive means an unseen item is wrongly treated as seen and skipped, which is a tiny, invisible loss because there are many other good candidates.</p>"
+  },
+  {
+   "q": "A new video was uploaded five minutes ago. How can the system recommend it before anyone has watched it?",
+   "a": "<p>Compute its item embedding from content features (title and description text, thumbnail and frame embeddings, audio, creator features) so the item tower places it near similar items, and add it to the ANN index or a fresh-items source quickly. Reserve exploration slots (for example with a bandit) to show it to a small, likely-interested audience, and update its statistics nearline so engagement signals start counting within minutes.</p>"
+  },
+  {
+   "q": "Offline NDCG improved by 3% but the A/B test shows no change in retention. Give two reasons this can happen.",
+   "a": "<p>(1) The offline data was logged from the old system, which only showed items it chose, so offline metrics reward agreeing with the old ranker rather than finding better items. (2) The metric measures short-term engagement (a click or like), while retention depends on long-term satisfaction, diversity and freshness that the offline metric does not capture. Also check that retrieval recall did not cap the possible gain, and that the test ran long enough.</p>"
+  }
+ ],
+ "lab": {
+  "title": "Build a two-stage recommender on MovieLens",
+  "lang": "Python (numpy, faiss or hnswlib, scikit-learn or LightGBM)",
+  "goal": "<p>Build a small but real funnel: popularity and co-occurrence baselines, embedding retrieval with an ANN index, a ranker on the top candidates, a re-rank with a seen-filter and diversity, and offline evaluation per stage. You will see why retrieval recall caps everything downstream.</p>",
+  "steps": [
+   "Download the MovieLens 1M dataset. Split ratings by time: train on the first 80% of each user's history, test on the rest. Treat ratings of 4 or higher as positive.",
+   "Baseline v0: global popularity top 20. Baseline v1: item-to-item co-occurrence from training data. Compute recall@20 and NDCG@20 for both.",
+   "Train item and user embeddings (matrix factorisation with implicit feedback, or a simple two-tower model). Build an HNSW index with <code>hnswlib</code> over item vectors.",
+   "Retrieval: for each test user, get 500 candidates from ANN plus 100 from co-occurrence plus 50 popular; deduplicate. Measure recall@650 against test positives.",
+   "Ranking: train a gradient-boosted model on features such as the embedding dot product, item popularity, the user's genre affinity and item age, and score the merged candidates.",
+   "Re-rank: drop items the user already rated (a Python <code>set</code> or a Bloom filter), and cap any genre at 3 of the top 10. Compare NDCG@10 and genre diversity before and after.",
+   "Time each stage per request and print a latency breakdown. Then simulate a ranker timeout and return the popular list as a fallback."
+  ],
+  "checks": [
+   "Embedding retrieval plus ranking beats both popularity and co-occurrence baselines on NDCG@10.",
+   "Retrieval recall@650 is reported, and ranking NDCG never exceeds what that recall allows.",
+   "No already-rated movie appears in any final list.",
+   "The per-stage latency printout shows ranking as the dominant cost, and the fallback path returns within budget."
+  ]
+ },
+ "keyTakeaways": [
+  "A recommender is a funnel because per-request compute is bounded: cheap retrieval on thousands, expensive ranking on a hundred or so.",
+  "Combine several candidate sources; two-tower retrieval is fast because user and item never meet, which is also why it cannot be the final ranker.",
+  "Predict several outcomes and combine them with a value model; optimising clicks alone breeds clickbait.",
+  "Offline trains, nearline keeps user state fresh, online only reads; always have a popular-list fallback.",
+  "Measure recall per stage offline, and judge changes by A/B tests on long-term metrics."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "RecSys 2016: Paper Session 6 - Deep Neural Networks for YouTube Recommendations",
+    "channel": "ACM RecSys",
+    "url": "https://www.youtube.com/watch?v=WK_Nr4tUtl8",
+    "note": "The authors present the canonical candidate-generation plus ranking funnel."
+   },
+   {
+    "title": "Bloom Filters - From the First Principles",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=mItewjU-YG8",
+    "note": "The building block behind the seen-items filter."
+   },
+   {
+    "title": "22: Recommendation Engine (YouTube, TikTok) | Systems Design Interview Questions With Ex-Google SWE",
+    "channel": "Jordan has no life",
+    "url": "https://www.youtube.com/watch?v=QrZTmiZSRcw",
+    "note": "An end-to-end interview-style design of the whole system."
+   }
+  ],
+  "read": [
+   {
+    "title": "Scaling the Instagram Explore recommendations system",
+    "source": "Engineering at Meta",
+    "url": "https://engineering.fb.com/2023/08/09/ml-applications/scaling-instagram-explore-recommendations-system/",
+    "note": "A modern multi-stage funnel with real stage sizes and a value model."
+   },
+   {
+    "title": "System Design for Recommendations and Search",
+    "source": "Eugene Yan",
+    "url": "https://eugeneyan.com/writing/system-design-for-discovery/",
+    "note": "The offline/online × retrieval/ranking mental model."
+   },
+   {
+    "title": "Deep Neural Networks for YouTube Recommendations",
+    "source": "Google Research (RecSys 2016)",
+    "url": "https://research.google/pubs/deep-neural-networks-for-youtube-recommendations/",
+    "note": "The funnel and the watch-time objective in the original paper."
+   },
+   {
+    "title": "Amazon.com Recommendations: Item-to-Item Collaborative Filtering",
+    "source": "IEEE Internet Computing (2003)",
+    "url": "https://www.cs.umd.edu/~samir/498/Amazon-Recommendations.pdf",
+    "note": "The classic v1: an offline similar-items table with cheap online lookups."
+   }
+  ]
+ }
+}

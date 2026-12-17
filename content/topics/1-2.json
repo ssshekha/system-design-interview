@@ -1,0 +1,346 @@
+{
+ "id": "1.2",
+ "stage": 1,
+ "slug": "how-to-approach-system-design",
+ "title": "How to approach System Design?",
+ "summary": "A repeatable method: clarify requirements, turn them into numbers, sketch a naive day-0 design, break it under load and failure, then deep-dive the real bottleneck.",
+ "readingMinutes": 22,
+ "level": "core",
+ "prerequisites": [
+  "1.1"
+ ],
+ "learningGoals": [
+  "Apply a repeatable six-step method to any open-ended design problem",
+  "Separate functional from non-functional requirements and turn each adjective into a number",
+  "Calculate average and peak QPS, storage per year and bandwidth from a handful of assumptions",
+  "Use latency numbers to predict where a request's time goes before building anything",
+  "State every design choice as an explicit trade-off tied to a requirement"
+ ],
+ "hook": "<p>Someone asks you to \"design Instagram\". You could start drawing boxes immediately: load balancer, Kafka, Cassandra, Redis, a CDN. Ten minutes later you have a diagram that looks impressive and answers no question, because you never asked how many users there are, what they do, or how fast it must be.</p>\n<p>Now do it with numbers. 50 million daily users each uploading 2 photos of 2 MB is <strong>200 TB of new data per day</strong>, about 73 PB a year. That single line tells you the photos can never live in a database, that object storage and a CDN are mandatory, and that the metadata database is the <em>small</em> problem. Two minutes of arithmetic ruled out a dozen wrong designs.</p>\n<p>This chapter gives you the method that turns \"design X\" into a sequence of decisions you can defend, and the estimation toolkit that powers it.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>A doctor's diagnosis</strong><p>A good doctor does not prescribe surgery the moment you walk in. They ask about symptoms (requirements), take measurements (estimates), rule out the common causes, try the simplest treatment, and only order the expensive scan for the one organ that looks wrong. Designing a system works the same way: questions, numbers, simplest fix, then depth exactly where the numbers point.</p></div>\n<p>The core move of this whole course is <strong>start naive, then break it</strong>. Draw the simplest design that could possibly work, then attack it: what happens at 10× traffic, when a server dies, when the network is slow? Whatever breaks first is where you spend your effort. Everything else can stay simple.</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting the method and just drawing. For a 50-user internal tool, that is fine: one app and one database, done in five minutes. The method earns its keep when the scale is unknown. Without it you either over-engineer a tiny system (Kafka for 12 requests per second) or under-engineer a huge one (photos in Postgres at 73 PB a year).</p>\n<p>What forces the method back is that the design space is effectively infinite and every option looks reasonable in isolation. Only requirements turned into numbers can eliminate options.</p>",
+  "essence": "<p>Turn vague requirements into numeric constraints that eliminate options, so the remaining design is forced by the problem rather than chosen by taste.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"Start from a reference architecture\": a template answers someone else's requirements.",
+    "\"Estimates must be precise\": you need the order of magnitude, since that is what flips a decision.",
+    "\"Design for the average load\": systems fail at the peak, and peaks are often 2–10× the average."
+   ],
+   "kept": [
+    "A day has 86,400 seconds (≈ 10⁵), so traffic per day converts to traffic per second with one division.",
+    "Latencies of memory, disk and network differ by about eight orders of magnitude; ignoring them gives wrong designs.",
+    "Time and attention are finite: you can only go deep on one or two components."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "1 day = 86,400 s ≈ 10⁵ s, so 1M requests/day ≈ 12 requests/s average",
+    "why": "The most-used conversion in estimation; 100M/day ≈ 1,160 QPS."
+   },
+   {
+    "fact": "Storage = writes/day × bytes per write × retention × replication factor (often ×3)",
+    "why": "Tells you whether data fits on one machine, one cluster, or needs object storage."
+   },
+   {
+    "fact": "Little's Law: requests in flight = arrival rate × time in system (L = λW)",
+    "why": "1,000 req/s at 200 ms each means 200 concurrent requests, which sizes thread and connection pools."
+   },
+   {
+    "fact": "RAM ≈ 100 ns, SSD random 4 KB read ≈ 16–150 µs, same-DC round trip ≈ 500 µs, disk seek ≈ 10 ms, US–Europe round trip ≈ 150 ms",
+    "why": "Predicts where a request's time goes before you build it."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: draw boxes immediately",
+    "text": "<p>Pick familiar technologies and connect them. It feels productive.</p>",
+    "breaks": "Nothing in the design is tied to the problem: you over-build a 50-user tool or miss that the data is 73 PB a year."
+   },
+   {
+    "title": "v1: clarify requirements first",
+    "text": "<p>Ask who uses it, what they do, and what matters most. Write the functional requirements and what is out of scope.</p>",
+    "breaks": "The NFRs are still adjectives (\"fast\", \"scalable\", \"highly available\"), so they cannot rule anything out."
+   },
+   {
+    "title": "v2: add back-of-the-envelope numbers",
+    "text": "<p>Convert users and actions into QPS, bytes per day and bytes per second. Now \"fits on one box\" vs \"must be partitioned\" is decided by arithmetic.</p>",
+    "breaks": "You sized for the average. At the evening peak (2–3× average, or 10×+ for a flash sale) the system melts."
+   },
+   {
+    "title": "v3: add peaks, tail latency and failure modes",
+    "text": "<p>Size for the peak with headroom, set a p99 latency target, and ask what happens when each component dies or slows down.</p>",
+    "breaks": "You try to deep-dive every component and run out of time before reaching the hard part."
+   },
+   {
+    "title": "v4: deep-dive only the dominant bottleneck, and state trade-offs",
+    "text": "<p>Pick the one or two components the numbers say will break first, design them carefully, and state each choice as \"X buys A, costs B, accepted because R\".</p>",
+    "breaks": "Only by new information: if requirements change, rerun the numbers and see what moves."
+   }
+  ],
+  "validate": "<p>Every component in the final design should trace back to a number from your estimates. Sanity-check against known systems: Stack Overflow ran ≈ 2,400 req/s average on 9 web servers, so if your estimate says 58,000 QPS you need caching, many servers, or both.</p>\n<p>Then rerun the math pessimistically: 10× peak, payloads twice as large, one region down. Whatever breaks first under the pessimistic inputs is your real bottleneck. If nothing changes when you double an input, that input did not matter and you can stop discussing it.</p>"
+ },
+ "sections": [
+  {
+   "id": "method",
+   "heading": "The method: clarify, estimate, shape, break, deepen, defend",
+   "body": "<p>Every design problem, in an interview or at work, can be approached with the same six steps. Arpit Bhayani's structure and Alex Xu's four-step framework are both versions of it.</p>\n<ol>\n<li><strong>Clarify</strong> (about 5 minutes in an interview): functional requirements, non-functional requirements as numbers, and what is out of scope.</li>\n<li><strong>Estimate</strong>: QPS (queries per second, average and peak), storage, bandwidth. Aim for the order of magnitude.</li>\n<li><strong>API and data model</strong>: endpoints, core entities, and which key each read looks up by.</li>\n<li><strong>Day-0 design</strong>: the simplest system that meets the functional requirements, with no scaling tricks.</li>\n<li><strong>Break it</strong>: push each component against the numbers and against failures. Redesign what breaks, then attack again.</li>\n<li><strong>Deep-dive and defend</strong>: spend most of your time on the one or two real bottlenecks, and state your trade-offs.</li>\n</ol>\n<p>The loop between steps 4 and 5 is the heart of it. You are not expected to produce the final design in one shot. You are expected to show <em>why</em> each piece exists by showing what broke without it.</p>",
+   "diagram": "approach-workflow"
+  },
+  {
+   "id": "requirements",
+   "heading": "Requirements: turn adjectives into numbers",
+   "body": "<p><strong>Functional requirements</strong> are the features: \"post a photo\", \"see a feed of people I follow\", \"like a photo\". Pick the two or three that define the product and explicitly mark the rest out of scope (\"no direct messages, no stories\"). A smaller scope you do well beats a big one you do badly.</p>\n<p><strong>Non-functional requirements</strong> decide the architecture, so pin each one to a number:</p>\n<ul>\n<li><strong>Scale</strong>: daily active users (DAU), actions per user per day, and the read:write ratio (feeds are often 100:1).</li>\n<li><strong>Payload size</strong>: a photo of 2 MB, a metadata row of 1 KB.</li>\n<li><strong>Latency</strong>: a target on a percentile, e.g. \"feed loads in under 200 ms at p99\" (p99 = 99% of requests are at least this fast; see topic 1.3).</li>\n<li><strong>Availability</strong>: e.g. 99.9% of requests succeed.</li>\n<li><strong>Consistency</strong>: must a new post appear to followers instantly, or within seconds?</li>\n<li><strong>Durability and retention</strong>: photos kept forever; logs for 30 days.</li>\n<li><strong>Geography</strong>: one country or global?</li>\n</ul>\n<div class=\"callout tip\"><strong>When nobody gives you numbers</strong><p>State an assumption and move on: \"I'll assume 50M DAU and a 100:1 read:write ratio; tell me if that's off.\" A stated assumption can be corrected; a missing one silently produces a wrong design.</p></div>"
+  },
+  {
+   "id": "estimation",
+   "heading": "The back-of-the-envelope toolkit",
+   "body": "<p>Back-of-the-envelope estimation means rough arithmetic you can do on paper in a minute. Round aggressively; the goal is to land within a factor of 2–3, because the decisions you care about (one box or many? RAM or disk? database or object store?) flip at factors of 10.</p>\n<ul>\n<li><strong>Time</strong>: 1 day ≈ 10⁵ s (86,400). 1 month ≈ 2.6 × 10⁶ s. 1 year ≈ 3.15 × 10⁷ s.</li>\n<li><strong>QPS</strong>: requests per day ÷ 10⁵. So 1M/day ≈ 12 QPS, 100M/day ≈ 1,200 QPS, 1B/day ≈ 12,000 QPS.</li>\n<li><strong>Peak</strong>: average × a peak factor. Assume 2–3× for a consumer app with a daily cycle, and say so. Ticket drops, flash sales and New Year's Eve can exceed 10×.</li>\n<li><strong>Storage</strong>: writes/day × bytes × days retained × replication factor (often 3).</li>\n<li><strong>Bandwidth</strong>: QPS × payload size.</li>\n<li><strong>Cache size</strong>: a common convention (from Alex Xu's book) is to cache 20% of a day's read volume, the \"80/20 rule\". Real access skew varies and should be measured, so label this as a starting assumption.</li>\n<li><strong>Concurrency</strong>: Little's Law, L = λW. At λ = 1,000 req/s and W = 0.2 s, 200 requests are in flight at once; you need at least that many worker threads or connections.</li>\n</ul>\n<p>Do not fuss over GB vs GiB (1 GiB ≈ 1.07 GB). At envelope precision it never changes a decision.</p>"
+  },
+  {
+   "id": "worked-example",
+   "heading": "Worked example: sizing a photo-sharing app",
+   "body": "<p><strong>Assumptions</strong> (stated out loud): 50M DAU; each user uploads 2 photos a day at 2 MB each and views 100 feed items a day; each item's metadata is 1 KB; peak factor 3×.</p>\n<p><strong>Writes.</strong> 50M × 2 = 100M uploads/day. 100M ÷ 86,400 ≈ <strong>1,160 uploads/s</strong> average, ≈ 3,500/s at peak. Ingress bandwidth: 1,160 × 2 MB ≈ <strong>2.3 GB/s</strong> average, ≈ 7 GB/s at peak.</p>\n<p><strong>Photo storage.</strong> 100M × 2 MB = <strong>200 TB/day</strong>. × 365 ≈ <strong>73 PB/year</strong> before replication. No database holds this. Photos must go to an object store, with the app storing only a key per photo.</p>\n<p><strong>Metadata storage.</strong> 100M rows × 1 KB = 100 GB/day ≈ 36.5 TB/year. Large, but a normal database cluster can hold it; it will need partitioning within a year or two (Stage 2).</p>\n<p><strong>Reads.</strong> 50M × 100 = 5B feed items/day ÷ 86,400 ≈ <strong>58,000 QPS</strong> average, ≈ 175,000 at peak. If each feed item shows a 30 KB thumbnail, that is 5B × 30 KB = 150 TB/day of image egress, about 1.7 GB/s average. That load belongs on a CDN, not your servers.</p>\n<p><strong>What the numbers decided.</strong> (1) Blobs go to object storage, served through a CDN. (2) The read path at ~175K peak QPS dominates, so the feed needs caching (Stage 3). (3) The metadata write rate (≈ 3,500/s peak) is modest for one primary database at first. In five minutes we know where to spend the deep-dive: the feed read path, not the upload path.</p>"
+  },
+  {
+   "id": "latency",
+   "heading": "Latency numbers: know where the time goes",
+   "body": "<p>The second half of estimation is time. These approximate numbers (from Jeff Dean's well-known list, still roughly right in order of magnitude) are worth memorising. The right-hand column rescales them so that <strong>1 ns becomes 1 second</strong>, which makes the gaps feel real.</p>\n<table>\n<tr><th>Operation</th><th>Typical latency</th><th>If 1 ns were 1 s</th></tr>\n<tr><td>L1 cache reference</td><td>0.5 ns</td><td>0.5 s</td></tr>\n<tr><td>Main memory reference</td><td>100 ns</td><td>≈ 1.7 minutes</td></tr>\n<tr><td>SSD random 4 KB read</td><td>≈ 16–150 µs</td><td>≈ 4.4 hours – 1.7 days</td></tr>\n<tr><td>Same-datacenter round trip</td><td>≈ 500 µs</td><td>≈ 5.8 days</td></tr>\n<tr><td>Read 1 MB sequentially from SSD</td><td>≈ 50 µs – 1 ms (by generation)</td><td>≈ 14 hours – 11.6 days</td></tr>\n<tr><td>Spinning-disk seek</td><td>≈ 10 ms</td><td>≈ 3.8 months</td></tr>\n<tr><td>New York ↔ San Francisco round trip</td><td>≈ 41 ms floor, 60–75 ms typical</td><td>≈ 1.3–2.4 years</td></tr>\n<tr><td>California ↔ Netherlands round trip</td><td>≈ 150 ms</td><td>≈ 4.8 years</td></tr>\n</table>\n<p>Two lessons. First, <strong>distance dominates</strong>: a user on another continent pays more in round trips than your code will ever spend. The waterfall below shows a first HTTPS request from London to a US-East server, where 260 of 285 ms is the network. Second, <strong>sequential beats random</strong> on every storage medium, which is why databases are built around logs and sequential writes (Stage 2).</p>\n<div class=\"callout note\"><strong>Numbers drift</strong><p>Hardware improves, so exact values change; Colin Scott's \"Numbers Every Programmer Should Know By Year\" shows the drift. The ratios between levels change much less, and the ratios are what drive design.</p></div>",
+   "diagram": "request-budget"
+  },
+  {
+   "id": "shape-and-break",
+   "heading": "From API to day-0 design, then break it",
+   "body": "<p><strong>API first.</strong> Write the few endpoints that implement the functional requirements, e.g. <code>POST /photos</code>, <code>GET /feed?user_id=&amp;cursor=</code>, <code>POST /photos/{id}/like</code>. This forces you to decide what goes in and out of the system before you decide how it works.</p>\n<p><strong>Data model and access patterns.</strong> List the core entities (User, Photo, Follow, Like) and for each read, the key it uses: \"feed = recent photos from users I follow, by time\". Access patterns, not habit, decide the database (Stage 2.6).</p>\n<p><strong>Day-0 design.</strong> One app, one database, photos in an object store. It should satisfy every functional requirement and make no attempt to scale. It is a starting point to attack.</p>\n<p><strong>Break it.</strong> Go component by component and ask three questions: <em>Load</em>: does it survive the peak numbers? <em>Crash</em>: what if it dies? <em>Slowness</em>: what if it or the network becomes 10× slower? For our photo app, the feed query (\"join follows with photos, sort by time\") will not run 175,000 times a second on one database. That single finding drives the deep-dive: precompute feeds, cache them, or both.</p>\n<p><strong>Defend.</strong> For each fix, say what it costs. \"Precomputing feeds buys fast reads, costs extra writes for users with millions of followers, and I'll handle celebrities separately because they are rare but expensive.\" That sentence is what separates a strong answer from a list of technologies.</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "approach-workflow",
+   "type": "workflow",
+   "title": "A repeatable way to approach any design",
+   "caption": "Scope with questions and numbers, shape a naive design, then attack it. The dashed loop back from \"Stress it\" to \"Day-0 design\" is where most of the real thinking happens."
+  },
+  {
+   "id": "request-budget",
+   "type": "waterfall",
+   "title": "Where 285 ms goes on a first HTTPS request",
+   "caption": "Illustrative timing with an 80 ms London to Virginia round trip. Three round trips (TCP, TLS, HTTP) cost about 240 ms; all of our code, including three database queries, takes 25 ms."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "Discord: measure the real bottleneck before re-architecting",
+   "scenario": "Discord stored messages in Cassandra, growing from 12 nodes in 2017 to 177 nodes holding trillions of messages, with p99 read latency of 40–125 ms and frequent on-call pain.",
+   "how": "<p>Instead of guessing, they identified the specific causes: hot partitions (one busy channel overwhelming a few nodes) and garbage-collection pauses. They moved to 72 ScyllaDB nodes, with p99 around 15 ms for reads and 5 ms for writes, and added a data-service layer that coalesces identical concurrent requests for hot channels. The trade-off: a large, risky migration, justified by measured numbers rather than fashion. <a href='https://discord.com/blog/how-discord-stores-trillions-of-messages'>Discord engineering blog</a>.</p>"
+  },
+  {
+   "name": "Figma: envelope math as runway planning",
+   "scenario": "Figma's traffic grew about 3× a year on a single Postgres database that was reaching 65% CPU at peak.",
+   "how": "<p>Growth rate and headroom told them roughly how many months each tactical fix would buy. They upgraded to the largest instance available, added read replicas and a connection pooler, and used that runway to split groups of tables into separate databases. Simple arithmetic about growth versus headroom set the engineering schedule. <a href='https://www.figma.com/blog/how-figma-scaled-to-multiple-databases/'>Figma blog</a>.</p>"
+  },
+  {
+   "name": "Slack, 4 January 2021: average load does not size a system",
+   "scenario": "On the first working day after the holidays, client caches were cold and load jumped sharply in minutes.",
+   "how": "<p>The network layer (AWS Transit Gateways) did not scale up fast enough for the sudden step, packets were dropped, and Slack's autoscaling tried to add about 1,200 servers in roughly 15 minutes while the network was still struggling. The lesson for estimation: size for the step change and the peak, not the daily average, and know how fast each layer can scale. <a href='https://slack.engineering/slacks-outage-on-january-4th-2021/'>Slack Engineering</a>.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Which estimate decides what",
+  "headers": [
+   "Estimate",
+   "Below roughly this, keep it simple",
+   "Above it, you need",
+   "Photo-app value"
+  ],
+  "rows": [
+   [
+    "Write QPS",
+    "a few thousand/s on one primary DB",
+    "batching, queues or partitioning (Stages 2, 4)",
+    "≈ 3,500/s peak metadata writes"
+   ],
+   [
+    "Read QPS",
+    "tens of thousands/s with replicas",
+    "caching and precomputation (Stage 3)",
+    "≈ 175,000/s peak feed reads"
+   ],
+   [
+    "Data size",
+    "a few TB in one database",
+    "partitioning or object storage",
+    "73 PB/year of photos"
+   ],
+   [
+    "Egress bandwidth",
+    "a few Gbps from your servers",
+    "a CDN",
+    "≈ 1.7 GB/s of thumbnails"
+   ],
+   [
+    "Working set",
+    "fits in one server's RAM (hundreds of GB)",
+    "a distributed cache",
+    "≈ 1 TB by the 20% convention"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "Seconds in a day",
+   "value": "86,400 ≈ 10⁵",
+   "note": "divide requests/day by 10⁵ to get QPS"
+  },
+  {
+   "label": "1M requests/day",
+   "value": "≈ 12 QPS average",
+   "note": "100M/day ≈ 1,160 QPS"
+  },
+  {
+   "label": "Peak-to-average",
+   "value": "assume 2–3×",
+   "note": "state it; flash sales and launches exceed 10×"
+  },
+  {
+   "label": "RAM / SSD 4 KB random / disk seek",
+   "value": "100 ns / ≈ 150 µs / ≈ 10 ms",
+   "note": "Jeff Dean's list; ratios matter more than exact values"
+  },
+  {
+   "label": "Same-DC / transatlantic round trip",
+   "value": "0.5 ms / ≈ 150 ms (CA–NL)",
+   "note": "distance dominates user-facing latency"
+  },
+  {
+   "label": "Little's Law example",
+   "value": "1,000 req/s × 0.2 s = 200 in flight",
+   "note": "sizes thread and connection pools"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "Jumping to technologies before requirements",
+   "fix": "Spend the first minutes on questions and numbers. Name products only after the constraints are known."
+  },
+  {
+   "mistake": "Sizing for the average",
+   "fix": "Multiply by a stated peak factor (2–3× default), keep headroom (run at ≤ 60–70%), and ask how fast you can scale for a sudden step."
+  },
+  {
+   "mistake": "Over-precise estimates",
+   "fix": "Round to one significant figure. If doubling an input does not change the design, stop refining it."
+  },
+  {
+   "mistake": "Deep-diving everything",
+   "fix": "Let the numbers pick one or two bottlenecks and go deep there. Mention the rest briefly."
+  },
+  {
+   "mistake": "Listing choices without costs",
+   "fix": "Use the template \"X buys A, costs B, accepted because R\" for every important decision."
+  }
+ ],
+ "interview": "<p>Interviewers grade the process as much as the result. A strong opening sounds like: \"Let me confirm scope: upload and feed, no messaging. I'll assume 50M DAU and a 100:1 read:write ratio. That's ~1,200 uploads/s and ~58K feed reads/s average, 200 TB/day of photos, so object storage plus CDN is a given and the feed read path is where I'll spend most of our time.\" Then draw the day-0 design, attack it, and keep tying choices back to those numbers.</p>",
+ "quiz": [
+  {
+   "q": "A service gets 400 million requests per day with a peak factor of 3. What are the average and peak QPS?",
+   "a": "<p>Average: 400M ÷ 86,400 ≈ 4,600 QPS (with the 10⁵ shortcut, ≈ 4,000; either is fine at envelope precision). Peak: × 3 ≈ <strong>14,000 QPS</strong>. Size the system for the peak plus headroom, not the average.</p>"
+  },
+  {
+   "q": "A chat app stores 20 billion messages a day at 200 bytes each, keeps them 5 years, and replicates 3×. Roughly how much storage is that? What does it tell you?",
+   "a": "<p>Per day: 20B × 200 B = 4 TB. Per year: × 365 ≈ 1.5 PB. Five years: ≈ 7.3 PB. With 3× replication: <strong>≈ 22 PB</strong>. That is far beyond one database server, so from day one you need a partitioned (sharded) store designed for many machines, plus a plan for older data. The estimate decides the storage architecture.</p>"
+  },
+  {
+   "q": "Your API handles 2,000 requests/s and each request takes 150 ms end to end, mostly waiting on a database. How many requests are in flight on average, and why does that matter?",
+   "a": "<p>Little's Law: L = λW = 2,000 × 0.15 = <strong>300 requests in flight</strong>. If your servers together have fewer than about 300 worker threads, or your database connection pool is smaller than the number of requests waiting on it, requests queue up and latency grows. If latency doubles to 300 ms, concurrency doubles to 600, which is how slowdowns snowball.</p>"
+  },
+  {
+   "q": "Why does a user in London see slow first-page loads from a server in Virginia even when the server responds in 10 ms?",
+   "a": "<p>The London to Virginia round trip is roughly 80 ms. A first HTTPS request needs a TCP handshake (1 round trip), a TLS handshake (1 round trip with TLS 1.3) and the HTTP request itself (1 round trip): about 240 ms of pure network before counting the server's 10 ms. The fixes are about distance: terminate connections near the user (a CDN or edge), reuse connections, or serve from a closer region.</p>"
+  },
+  {
+   "q": "In the photo-app example, why do we deep-dive the feed and not the upload path?",
+   "a": "<p>Because the numbers say so. Uploads are ≈ 3,500/s at peak for metadata, which one primary database handles at first, and the blobs go straight to object storage that scales on its own. Feed reads are ≈ 175,000/s at peak and each naive feed query joins follows with photos and sorts by time. That is the component that breaks first, so it gets the design effort (precomputed feeds, caching).</p>"
+  }
+ ],
+ "lab": {
+  "title": "Build a reusable capacity estimator",
+  "lang": "Python (or any language)",
+  "goal": "<p>Write a small command-line tool that turns product assumptions into the numbers that drive design, then use it to find the bottleneck of a photo-sharing app and stress-test your conclusion.</p>",
+  "steps": [
+   "<p>Create <code>estimate.py</code> taking: DAU, writes per user per day, reads per user per day, write payload bytes, read payload bytes, peak factor, retention years and replication factor.</p>",
+   "<p>Compute and print: average and peak write QPS, average and peak read QPS, ingress and egress bandwidth (MB/s), storage per day and total over the retention period (TB), and cache RAM using the 20% convention.</p>",
+   "<p>Print human-friendly units (KB, MB, GB, TB, PB) using powers of 10. Do not bother with GiB.</p>",
+   "<p>Add a <code>--concurrency-ms</code> option that uses Little's Law to print requests in flight at peak for a given latency.</p>",
+   "<p>Run it for the photo app: 50M DAU, 2 uploads at 2 MB, 100 feed reads at 1 KB, peak 3×, 10 years, replication 3. Compare your output with the worked example in this chapter.</p>",
+   "<p>Add simple rules that print warnings, e.g. \"storage &gt; 10 TB: needs partitioning or object storage\", \"read QPS &gt; 50,000: plan caching\".</p>",
+   "<p>Rerun with pessimistic inputs (peak 10×, payloads 2× larger) and note which warning appears first. That is your bottleneck.</p>"
+  ],
+  "checks": [
+   "For the photo app, the tool prints ≈ 1,160 uploads/s average, ≈ 58,000 feed reads/s average and ≈ 200 TB/day of photos.",
+   "The warnings name photo storage and the read path as the dominant problems, and the metadata write rate as modest.",
+   "You can explain in one sentence why the pessimistic run did or did not change the design."
+  ]
+ },
+ "keyTakeaways": [
+  "Use one method every time: clarify, estimate, API and data model, day-0 design, break it, deep-dive and defend.",
+  "Non-functional requirements decide the architecture, so turn every adjective into a number or a stated assumption.",
+  "Estimation is about orders of magnitude: 1 day ≈ 10⁵ s, storage = writes × size × retention × replicas, concurrency = rate × latency.",
+  "Distance and round trips usually dominate user-facing latency; learn the latency ladder.",
+  "Spend depth only where the numbers say the system breaks first, and state each choice as a trade-off."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "How to approach System Design?",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=1r9bPisYaOQ",
+    "note": "The \"day-0 design, then break it\" approach this chapter follows."
+   },
+   {
+    "title": "System Design Interview: A Step-By-Step Guide",
+    "channel": "ByteByteGo",
+    "url": "https://www.youtube.com/watch?v=i7twT3x5yv8",
+    "note": "Alex Xu's four-step framework, walked through."
+   },
+   {
+    "title": "Back-Of-The-Envelope Estimation / Capacity Planning",
+    "channel": "ByteByteGo",
+    "url": "https://www.youtube.com/watch?v=UC5xf8FbdJc",
+    "note": "Estimation habits with worked numbers."
+   },
+   {
+    "title": "Latency Numbers Programmer Should Know: Crash Course System Design #1",
+    "channel": "ByteByteGo",
+    "url": "https://www.youtube.com/watch?v=FqR5vESuKe0",
+    "note": "The latency ladder, visualised."
+   }
+  ],
+  "read": [
+   {
+    "title": "Turn System Design Interviews into Discussions",
+    "source": "Arpit Bhayani",
+    "url": "https://arpitbhayani.me/blogs/structure-your-design-interviews",
+    "note": "How to structure a design conversation step by step."
+   },
+   {
+    "title": "Back-of-the-envelope estimation",
+    "source": "ByteByteGo (Alex Xu, System Design Interview)",
+    "url": "https://bytebytego.com/courses/system-design-interview/back-of-the-envelope-estimation",
+    "note": "Powers of two, availability numbers and a worked estimate."
+   },
+   {
+    "title": "Latency Numbers Every Programmer Should Know",
+    "source": "Jeff Dean / Peter Norvig (gist)",
+    "url": "https://gist.github.com/jboner/2841832",
+    "note": "The original table behind most envelope calculations."
+   },
+   {
+    "title": "Numbers Every Programmer Should Know By Year",
+    "source": "Colin Scott",
+    "url": "https://colin-scott.github.io/personal_website/research/interactive_latency.html",
+    "note": "Interactive: see how each latency changed over time."
+   }
+  ]
+ }
+}

@@ -1,0 +1,23 @@
+{
+ "essentials": [
+  {"title":"Designing Data-Intensive Applications","source":"Martin Kleppmann (book site)","url":"https://dataintensive.net/","why":"The best single book on how storage, replication, partitioning and streams actually work. Read alongside Stages 2, 4 and 5."},
+  {"title":"Arpit Bhayani: blogs","source":"arpitbhayani.me","url":"https://arpitbhayani.me/blogs","why":"Deep, first-principles write-ups on databases, caching and internals, written by the author of the syllabus this course follows."},
+  {"title":"Arpit Bhayani on YouTube","source":"YouTube","url":"https://www.youtube.com/@AsliEngineering","why":"Paper and engineering-blog breakdowns plus system design deep dives."},
+  {"title":"ByteByteGo Newsletter","source":"Alex Xu","url":"https://blog.bytebytego.com","why":"Visual, weekly explanations of real company architectures."},
+  {"title":"The Amazon Builders' Library","source":"AWS","url":"https://aws.amazon.com/builders-library/","why":"How Amazon handles timeouts, retries, caching, queues and deployments, written by the engineers who run it."},
+  {"title":"Site Reliability Engineering (free online)","source":"Google","url":"https://sre.google/books/","why":"SLOs, error budgets, cascading failures and load shedding. The foundation for Stages 1 and 5."},
+  {"title":"The System Design Primer","source":"donnemartin · GitHub","url":"https://github.com/donnemartin/system-design-primer","why":"A broad, well-organized index of concepts and practice problems."},
+  {"title":"Latency Numbers Every Programmer Should Know","source":"Jeff Dean / Peter Norvig (gist)","url":"https://gist.github.com/jboner/2841832","why":"The numbers behind every back-of-the-envelope calculation."}
+ ],
+ "arxiv": [
+  {"title":"A Critique of ANSI SQL Isolation Levels","url":"https://arxiv.org/abs/cs/0701157","stage":2,"why":"Shows the ANSI levels are ambiguous; defines lost update, write skew and snapshot isolation."},
+  {"title":"Serializable Snapshot Isolation in PostgreSQL","url":"https://arxiv.org/abs/1208.4179","stage":2,"why":"How Postgres makes snapshot isolation serializable, and what it costs."},
+  {"title":"TinyLFU: A Highly Efficient Cache Admission Policy","url":"https://arxiv.org/abs/1512.00727","stage":3,"why":"The admission idea behind Caffeine and modern eviction policies."},
+  {"title":"A Fast, Minimal Memory, Consistent Hash Algorithm (Jump Hash)","url":"https://arxiv.org/abs/1406.2294","stage":6,"why":"Consistent hashing in a few lines of code and O(1) memory."},
+  {"title":"Consistent Hashing with Bounded Loads","url":"https://arxiv.org/abs/1608.01350","stage":6,"why":"Caps per-node load on a hash ring; used in production load balancers."},
+  {"title":"A New Generation of Perspective API: Efficient Multilingual Character-level Transformers","url":"https://arxiv.org/abs/2202.11176","stage":8,"why":"How a production toxicity classifier handles obfuscated, multilingual abuse."},
+  {"title":"Efficient and robust approximate nearest neighbor search using HNSW graphs","url":"https://arxiv.org/abs/1603.09320","stage":9,"why":"The ANN index behind most vector search and candidate retrieval."},
+  {"title":"Pixie: A System for Recommending 3+ Billion Items to 200+ Million Users in Real-Time","url":"https://arxiv.org/abs/1711.07601","stage":9,"why":"Pinterest's graph random-walk recommender, which runs in memory on a single machine."},
+  {"title":"Graph Convolutional Neural Networks for Web-Scale Recommender Systems (PinSage)","url":"https://arxiv.org/abs/1806.01973","stage":9,"why":"Graph neural networks taken to billions of nodes in production."}
+ ]
+}

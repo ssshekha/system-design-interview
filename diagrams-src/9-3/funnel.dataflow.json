@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "The recommendation funnel: millions of items to a 20-item feed in about 150 ms",
+    "output": "funnel.html",
+    "quality_profile": "showcase"
+  },
+  "stages": [
+    { "label": "Request" },
+    { "label": "Retrieve ~20 ms" },
+    { "label": "Light rank ~15 ms" },
+    { "label": "Heavy rank ~60 ms" },
+    { "label": "Re-rank ~10 ms" }
+  ],
+  "nodes": [
+    { "id": "req", "type": "frontend", "label": "Home request", "sublabel": "user id, device, time", "stage": 0, "row": 1,
+      "explanation": "The app asks for a feed. The request carries the user id plus context such as device, country and time of day, which matter a lot for brand-new users." },
+    { "id": "cooc", "type": "backend", "label": "Co-occurrence", "sublabel": "item-to-item table", "stage": 1, "row": 0,
+      "explanation": "Precomputed offline: for each item, the items most often engaged with by the same people. Online it is a key-value lookup from the user's recent items." },
+    { "id": "ann", "type": "backend", "label": "Two-tower ANN", "sublabel": "embedding search", "stage": 1, "row": 1,
+      "explanation": "The user tower turns the user into a vector; an approximate nearest neighbour index (for example HNSW) returns the closest item vectors in milliseconds. Approximate means it may miss a few true neighbours." },
+    { "id": "trend", "type": "backend", "label": "Trending", "sublabel": "popular by region", "stage": 1, "row": 2,
+      "explanation": "A small cached list of what is popular right now. Cheap, works for new users, and is the fallback when everything else fails." },
+    { "id": "light", "type": "backend", "label": "Merge + light rank", "sublabel": "~2,000 to ~500", "stage": 2, "row": 1,
+      "explanation": "Removes duplicates across sources, drops blocked or unavailable items, and scores the rest with a small cheap model so the expensive model only sees the most promising few hundred." },
+    { "id": "feat", "type": "database", "label": "Feature store", "sublabel": "user x item features", "stage": 3, "row": 0,
+      "explanation": "Online key-value store with fresh user, item and user-by-item features. Fetching thousands of features for hundreds of candidates is often the real latency cost, more than the model math." },
+    { "id": "heavy", "type": "backend", "label": "Heavy ranker", "sublabel": "multi-task, ~500 to ~100", "stage": 3, "row": 1,
+      "explanation": "A large model that sees cross features and predicts several outcomes at once: probability of click, like, long watch, share and 'see less'. Batched inference on CPU or GPU." },
+    { "id": "rerank", "type": "security", "label": "Value + re-rank", "sublabel": "diversity, seen, integrity", "stage": 4, "row": 1,
+      "explanation": "A value formula combines the predictions into one score. Then rules reshape the list: no more than two items from one creator in a row, drop items already seen (Bloom filter), remove policy violations, reserve exploration slots." },
+    { "id": "feed", "type": "frontend", "label": "Feed", "sublabel": "top 20", "stage": 4, "row": 2,
+      "explanation": "The final ordered list sent to the client. Impressions and engagement from this list become tomorrow's training data." }
+  ],
+  "flows": [
+    { "id": "q1", "from": "req", "to": "cooc", "label": "recent items" },
+    { "id": "q2", "from": "req", "to": "ann", "label": "user vector", "variant": "emphasis" },
+    { "id": "q3", "from": "req", "to": "trend", "label": "region" },
+    { "id": "m1", "from": "cooc", "to": "light", "label": "~500 ids" },
+    { "id": "m2", "from": "ann", "to": "light", "label": "~1,000 ids", "variant": "emphasis" },
+    { "id": "m3", "from": "trend", "to": "light", "label": "~200 ids" },
+    { "id": "l-h", "from": "light", "to": "heavy", "label": "~500 ids", "variant": "emphasis" },
+    { "id": "f-h", "from": "feat", "to": "heavy", "label": "hydrate features" },
+    { "id": "h-r", "from": "heavy", "to": "rerank", "label": "~100 scored", "variant": "emphasis" },
+    { "id": "r-f", "from": "rerank", "to": "feed", "label": "top 20", "variant": "emphasis" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Cheap first", "items": ["Retrieval is recall-oriented and cheap per item", "Only ~100 items reach the expensive model"] },
+    { "dot": "amber", "title": "Budgets are illustrative", "items": ["Real systems: YouTube millions to hundreds to dozens", "Instagram Explore runs its heavy model on the top 100"] }
+  ]
+}

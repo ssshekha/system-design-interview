@@ -1,0 +1,338 @@
+{
+  "id": "8.4",
+  "stage": 8,
+  "slug": "designing-web-crawler",
+  "title": "Designing Web Crawler",
+  "summary": "Fetch billions of pages fast without hurting any host: the crawl loop, a Mercator frontier, robots.txt, two-level dedup, traps and host-partitioned scale-out.",
+  "readingMinutes": 24,
+  "level": "case-study",
+  "prerequisites": [
+    "4.1",
+    "6.1",
+    "6.2",
+    "8.2"
+  ],
+  "learningGoals": [
+    "Size a crawler: pages per second, bandwidth, concurrency, storage and URL-seen memory from a target crawl",
+    "Explain the Mercator frontier: front queues for priority, per-host back queues and a next-fetch heap for politeness",
+    "Apply robots.txt (RFC 9309) correctly and design adaptive per-host delays that respect 429 and 503 back-pressure",
+    "Place URL-seen and content-seen dedup correctly and size a Bloom filter for a target false-positive rate",
+    "Scale out by host-hash partitioning and defend against crawler traps"
+  ],
+  "hook": "<p>You are asked to crawl one billion pages in a month to build a search index. That is about 386 pages every second, all month, from servers you do not own. Some are huge sites behind CDNs; many are a hobbyist's $5 server that falls over at ten requests per second. If your crawler opens 300 connections to one of those, you are not a search engine. You are a denial-of-service attack, and your IP range will be blocked by lunchtime.</p><p>A web crawler looks like a breadth-first search: take a URL, download it, extract links, repeat. The real design problem is everything around that loop: fetching fast enough that the network, not your code, is the limit; never hammering any single host; not fetching the same page twice; and not getting lost in an infinite calendar that generates a new URL for every day until the year 3000.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>Analogy: a polite courier company</strong><p>A courier company has thousands of drivers and millions of addresses to visit. It sorts work two ways. First by importance (express parcels first). Then by building: each building gets its own pile, and the front desk of a small building will only accept a delivery every few minutes, so drivers are not sent there again until its cooldown has passed. A dispatcher keeps a list of buildings ordered by “next time we may visit” and gives each free driver the building whose time has come.</p></div><p>That is the URL frontier. <strong>Priority</strong> decides what matters; <strong>politeness</strong> decides what is safe to do right now. Mixing them up (one big queue) means your fastest drivers all queue up at the same small building, because links on a page mostly point to the same site.</p><p>Add two notebooks: “addresses we already know about” (URL-seen) and “parcels we already have a copy of” (content-seen). They save you from doing work twice.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Delete the crawler. If you need data from a few known sites, use their APIs, sitemaps or data dumps. If you need a broad sample of the web, Common Crawl publishes petabyte-scale monthly crawls for free. If you need a few thousand pages, a single-process script with a queue, a set and a one-second sleep per host is enough.</p><p>A real crawler comes back when you need fresh, broad coverage on your own schedule: a search engine, a link checker for millions of sites, a price monitor, a dataset you must control. Then the target (hundreds of pages per second, sustained, across millions of hosts) forces back concurrency, a politeness-aware frontier, dedup and partitioning.</p>",
+    "essence": "<p>Discover and fetch billions of pages over a slow, unreliable network as fast as your bandwidth allows, while never overloading any single host and never wasting fetches on duplicates or traps.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"One request per second per host is the rule\": there is no universal rule; Mercator waited about 10× the last download time, and Google adapts its rate to each server's health.",
+        "\"Crawl-delay in robots.txt is part of the standard\": it is not in RFC 9309 and Google ignores it, though some other crawlers honor it.",
+        "\"Dedup the downloaded pages with a Bloom filter\": the URL-seen test belongs on extracted, normalized links before they enter the frontier; downloaded bodies need a content check instead."
+      ],
+      "kept": [
+        "Each fetch waits 100 ms to several seconds on the network, so throughput comes from thousands of concurrent fetches, not CPU.",
+        "Other people's servers are fragile, and their owners can block you.",
+        "The web is effectively infinite (generated pages, traps), so every crawl needs budgets."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "IRLbot: one server, 41 days, 6.3 billion valid HTML pages, 1,789 pages/s, 319 Mb/s",
+        "why": "Network-bound throughput, not CPU, is the limit; one well-designed machine goes a long way."
+      },
+      {
+        "fact": "Mercator: blocking DNS lookups took 70% of each thread's time; a custom async resolver cut it to 14%",
+        "why": "DNS is a hidden bottleneck; cache it per host."
+      },
+      {
+        "fact": "Bloom filter: about 9.6 bits per element for a 1% false-positive rate, with k ≈ 7 hash functions",
+        "why": "10 billion URLs fit in about 12 GB instead of 80 GB of 8-byte fingerprints."
+      },
+      {
+        "fact": "Fetches per second = in-flight fetches ÷ average fetch time (Little's law)",
+        "why": "386 pages/s at 1 s each needs only about 400 concurrent fetches, but they must spread across many hosts."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0 — single-threaded BFS with a FIFO queue and a set",
+        "text": "<p>Pop a URL, fetch it, parse links, push unseen ones. It works for a few thousand pages.</p>",
+        "breaks": "One fetch at a time is about 1 page per second. Links on a page mostly point to the same host, so the FIFO naturally queues up dozens of requests to one server in a row."
+      },
+      {
+        "title": "v1 — thread pool on a shared FIFO",
+        "text": "<p>Run 500 fetch threads on the same queue and an in-memory set.</p>",
+        "breaks": "Now 50 threads hit the same small host at once (impolite), blocking DNS lookups eat most of each thread's time, and the seen-set outgrows memory after a few hundred million URLs."
+      },
+      {
+        "title": "v2 — Mercator frontier + caches + disk-backed dedup",
+        "text": "<p>Priority front queues feed per-host back queues; a heap of next-allowed times hands hosts to workers only when their delay has passed. Add an async DNS cache, a robots.txt cache, a disk-backed or Bloom URL-seen set on normalized links, and a checksum content-seen test.</p>",
+        "breaks": "Traps and spam link farms burn the crawl budget, near-duplicate pages slip past exact checksums, and one machine's bandwidth caps throughput."
+      },
+      {
+        "title": "v3 — host-partitioned cluster with budgets and freshness",
+        "text": "<p>Partition the frontier across N nodes by a hash of the hostname, so each host's politeness lives on one node. Add per-domain budgets weighted by reputation, SimHash near-duplicate detection, a recrawl scheduler and JavaScript rendering only where needed.</p>",
+        "breaks": "Now the hard part is quality: choosing what to recrawl and how often, and dealing with sites that block crawlers they do not recognize."
+      }
+    ],
+    "validate": "<p>Watch per-host behaviour, not just totals: a histogram of the minimum gap between requests to the same host (it should never fall below the host's delay), and the share of 429 and 503 responses (rising means you are too aggressive). Track the duplicate ratio, frontier growth rate (unbounded growth suggests a trap), robots.txt compliance on a test site, and coverage of a known seed graph. It breaks if one node owns a huge host and becomes the bottleneck, if URL normalization differs between nodes (the same page enters twice), or if a Bloom filter is sized too small and its false-positive rate silently climbs.</p>"
+  },
+  "sections": [
+    {
+      "id": "requirements-and-math",
+      "heading": "Requirements and capacity math",
+      "body": "<p><strong>Functional:</strong> start from seed URLs, fetch HTML pages, extract links, store page content for indexing, and recrawl pages to keep them fresh. <strong>Non-functional:</strong> politeness (never overload a host, obey robots.txt), throughput, robustness against malformed pages and traps, and the ability to resume after a crash.</p><p>Target: 1 billion pages in 30 days.</p><ul><li><strong>Pages per second:</strong> 1,000,000,000 ÷ (30 × 86,400) ≈ <strong>386 pages/s</strong>. Plan for about 2× to cover retries, robots.txt fetches and redirects.</li><li><strong>Bandwidth:</strong> at an average of 100 KB per HTML page, 386 × 100 KB ≈ 39 MB/s ≈ <strong>310 Mbit/s</strong>. (IRLbot sustained 319 Mbit/s on one server.)</li><li><strong>Concurrency:</strong> by Little's law, in-flight fetches = rate × time per fetch. At about 1 s average per fetch, you need about <strong>400 fetches in flight</strong>; with slow hosts and politeness gaps, budget a few thousand async connections.</li><li><strong>Storage:</strong> 1 B × 100 KB = <strong>100 TB</strong> of raw HTML per crawl, several times less when compressed.</li><li><strong>URL-seen:</strong> a crawl of 1 billion pages discovers many more URLs; say 10 billion. Storing an 8-byte fingerprint each is 80 GB. A Bloom filter at 1% false positives needs about 9.6 bits each: 10 × 10<sup>9</sup> × 9.6 ÷ 8 ≈ <strong>12 GB</strong>.</li></ul><div class=\"callout note\"><strong>What the math tells you</strong><p>CPU is not the problem: the crawler is network-bound and concurrency-bound. Memory for dedup is the first resource that breaks one machine, and politeness, not hardware, is what limits how fast you can crawl a given site.</p></div>"
+    },
+    {
+      "id": "crawl-loop",
+      "heading": "The crawl loop, step by step",
+      "body": "<p>Each URL goes through the same steps:</p><ol><li><strong>Pick</strong> a URL from the frontier, but only from a host whose next-allowed time has passed.</li><li><strong>Resolve DNS</strong> through a local cache. Mercator found synchronous DNS took 70% of each thread's time until it switched to an async caching resolver (14%).</li><li><strong>Check robots.txt</strong> from a per-host cache; on a miss, fetch <code>/robots.txt</code> first.</li><li><strong>Fetch</strong> the page, with a conditional GET (<code>If-Modified-Since</code> or <code>If-None-Match</code> with an ETag) when recrawling, so unchanged pages return a cheap 304.</li><li><strong>Update the host's next-allowed time</strong> based on how long the fetch took and the status code.</li><li><strong>Parse</strong> the HTML and extract links.</li><li><strong>Normalize</strong> each link: resolve relative URLs against the page, lowercase scheme and host, remove default ports (<code>:80</code>, <code>:443</code>) and fragments (<code>#section</code>), remove or sort tracking parameters, and honor <code>rel=canonical</code>.</li><li><strong>URL-seen test</strong> on the normalized links; enqueue only new ones.</li><li><strong>Content-seen test</strong> on the page body; store it only if it is new.</li></ol><p>Notice where the two dedup tests sit. URL-seen runs on <em>links extracted after parsing</em>, so a URL is never queued twice. Content-seen runs on <em>fetched bodies</em>, because different URLs often serve the same page.</p>",
+      "diagram": "polite-fetch"
+    },
+    {
+      "id": "frontier",
+      "heading": "The URL frontier: priority and politeness",
+      "body": "<p>The frontier is the heart of the crawler. A single FIFO cannot work: since most links on a page are relative (Mercator measured about 80% pointing to the same host), a FIFO fills with long runs of URLs from one host, and either your workers hammer that host or they sit idle waiting for it.</p><p>The Mercator design splits the job in two.</p><ul><li><strong>Front queues</strong> (F1 to Fk), one per priority level. A prioritizer scores each new URL (for example by how many pages link to it, the site's importance, and how often the page changes). A biased random selector pulls more often from higher-priority queues. Front queues decide <em>what matters</em>.</li><li><strong>Back queues</strong> (B1 to Bn), each holding URLs for exactly one host, with a table mapping host to queue. When a back queue empties, it is refilled from the front queues. Mercator used about three times as many back queues as fetch threads, so there was always some host ready.</li><li><strong>A min-heap</strong> of (next allowed fetch time, back queue). A worker pops the top entry, waits until that time if needed, fetches one URL from that queue, and pushes the queue back with a new time. Back queues and the heap decide <em>what is safe to do now</em>.</li></ul><p>The heap turns politeness into a lookup: O(log n) to find the next host that may be contacted, with no scanning or sleeping per host. This is the same idea as a token bucket per host from Stage 8.2, and you can literally reuse a rate limiter as the per-host gate.</p>",
+      "diagram": "frontier"
+    },
+    {
+      "id": "politeness",
+      "heading": "Politeness: robots.txt, adaptive delay and back-pressure",
+      "body": "<p><strong>robots.txt</strong> is standardized as RFC 9309, the Robots Exclusion Protocol. A site lists groups of rules per <code>User-agent</code>; each rule is <code>Allow</code> or <code>Disallow</code> with a path prefix. Your crawler uses the group that matches its user-agent name (or <code>*</code>), and when several rules match a path, <strong>the most specific (longest) match wins</strong>. Crawlers must parse at least 500 KiB of the file and should not cache it for more than 24 hours. Google treats an unreachable robots.txt (server errors) as “do not crawl for now.” Robots.txt is a request, not access control, but ignoring it is the fastest way to get blocked and to lose the trust of site owners.</p><p><code>Crawl-delay</code> is <strong>not</strong> part of RFC 9309. Google ignores it; some other crawlers honor it. Treat it as a hint at most.</p><p><strong>How fast to hit a host?</strong> There is no universal number. One request per second is a reasonable toy default. Mercator's rule was adaptive: after a fetch that took t seconds, wait about 10 × t before contacting that host again, so slow (struggling) servers automatically get fewer requests. Google adapts its crawl rate to how quickly and reliably a site responds, and slows down when it sees errors.</p><p><strong>Back-pressure:</strong> a <code>429 Too Many Requests</code> or <code>503 Service Unavailable</code> means slow down. Honor <code>Retry-After</code> if present, otherwise back off exponentially (double the host's delay each time) and recover gradually. Identify yourself with a descriptive user-agent and a contact URL. Today many sites also block unknown bots and AI scrapers at the CDN, so politeness is enforced, not just etiquette.</p>"
+    },
+    {
+      "id": "dedup-and-traps",
+      "heading": "Dedup at two levels, and crawler traps",
+      "body": "<p><strong>URL-seen.</strong> Before enqueuing a normalized link, check whether you have seen it. Options: an exact set of 8-byte fingerprints on disk, updated in batches (IRLbot's DRUM structure merges billions of checks in sorted batches to avoid random disk reads), or a <strong>Bloom filter</strong>, a bit array with k hash functions that answers “definitely new” or “probably seen.” Size it with m/n = −ln p ÷ (ln 2)²: for p = 1%, that is 4.6 ÷ 0.48 ≈ 9.6 bits per URL, with k = (m/n) × ln 2 ≈ 7 hashes. A false positive means a <em>new</em> URL is wrongly skipped and never crawled. That is the accepted trade-off: losing 1% of new URLs is fine for a broad crawl, not for a link checker that must visit everything.</p><p><strong>Content-seen.</strong> Different URLs serve the same content (mirrors, session IDs, print versions). An exact checksum (for example a 64-bit hash of the body) catches identical copies. <strong>Near-duplicates</strong> (same article, different ads or timestamps) need a similarity fingerprint: <em>SimHash</em> produces a 64-bit fingerprint where similar documents differ in few bits; Google's 2007 study of 8 billion pages treated fingerprints within a Hamming distance of 3 as near-duplicates. <em>MinHash</em> estimates Jaccard similarity of word sets for the same purpose. Crawl studies from the late 1990s and 2000s found that roughly a quarter to a third of pages were duplicates or near-duplicates, so this matters.</p><p><strong>Traps</strong> are URL spaces that never end: a calendar with a “next month” link forever, session IDs that make every visit a new URL, faceted search with millions of filter combinations, and spam link farms. Defenses: a maximum URL length and path depth, per-host page budgets, detecting repeating path patterns, stripping session parameters during normalization, and giving low-reputation domains small budgets. IRLbot's STAR and BEAST schemes budget hosts by how many other domains link to them, which starves spam farms that only link to themselves.</p>"
+    },
+    {
+      "id": "scale-and-freshness",
+      "heading": "Scaling out and keeping pages fresh",
+      "body": "<p><strong>Partition by host.</strong> To run on N machines, assign each host to one node by <code>hash(hostname) mod N</code> (or consistent hashing, so adding a node moves only a fraction of hosts). That node owns the host's back queue, robots.txt cache and delay, so politeness never needs cross-node coordination. Links that point to other hosts are batched and sent to their owner nodes; since most links are same-host, most stay local. Very large hosts may need to be split by path, with their politeness budget split too.</p><p><strong>Checkpoint the frontier.</strong> A month-long crawl will see machine failures. Persist the frontier and the URL-seen state periodically (Mercator checkpointed regularly), so a crash costs minutes of work, not the crawl.</p><p><strong>Freshness.</strong> After the first pass, the job becomes recrawling. Pages change at very different rates: a news home page changes every minute, an old blog post almost never. Schedule recrawls by estimated change rate and importance, use conditional GET so unchanged pages cost a 304, and read sitemaps (which list URLs and last-modified dates) to find changes cheaply.</p><p><strong>JavaScript.</strong> Many modern pages build content in the browser. Rendering them in a headless browser costs roughly 10 to 100 times a plain fetch in CPU and memory, so render only pages that need it (for example, when the raw HTML has almost no text), in a separate queue.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "frontier",
+      "type": "architecture",
+      "title": "Crawler loop with a Mercator-style frontier",
+      "caption": "Front queues order by priority, back queues hold one host each, and a heap releases each host only when its delay has passed. URL-seen runs on parsed links; content-seen runs on fetched bodies."
+    },
+    {
+      "id": "polite-fetch",
+      "type": "sequence",
+      "title": "One polite fetch",
+      "caption": "The worker waits for the host's turn, checks cached DNS and robots rules, fetches conditionally, and sets the next allowed time from the fetch duration and status."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Mercator",
+      "scenario": "Compaq's research lab needed a scalable, extensible crawler, used for web research associated with AltaVista.",
+      "how": "<p>Mercator introduced the front-queue and back-queue frontier with a heap of next-fetch times, about three back queues per fetch thread, and a delay of about 10× the last download time per host. Its paper also reports the DNS lesson (70% of thread time, cut to 14% with an async resolver) and frontier checkpointing. It crawled tens of millions of documents per day on four machines, network-bound with CPU to spare.</p>"
+    },
+    {
+      "name": "IRLbot",
+      "scenario": "Researchers at Texas A&amp;M wanted to see what breaks when one server crawls billions of pages.",
+      "how": "<p>IRLbot crawled 6.3 billion valid HTML pages in 41 days on a single server, averaging 1,789 pages per second. It showed that naive URL-uniqueness checks, plain breadth-first order and fixed per-host limits all collapse at that scale, and introduced DRUM (batched disk dedup) and STAR/BEAST (spam-resistant budgets based on domain reputation).</p>"
+    },
+    {
+      "name": "Google's crawler",
+      "scenario": "Google must crawl a huge, changing web without overloading sites or wasting fetches on duplicates.",
+      "how": "<p>Google's published practices include robots.txt handling that follows RFC 9309 (500 KiB limit, caching for up to 24 hours, crawl-delay unsupported), crawl rates that adapt to each server's responsiveness and errors, and production near-duplicate detection with 64-bit SimHash fingerprints and Hamming distance 3 over about 8 billion pages.</p>"
+    },
+    {
+      "name": "Common Crawl",
+      "scenario": "Researchers and companies need large web datasets without running their own crawler.",
+      "how": "<p>Common Crawl is a non-profit that publishes open, petabyte-scale crawls of the web in WARC archive format, which many research datasets and language-model training sets are built from. For many projects, using it is the “delete the crawler” answer.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "URL-seen implementations",
+    "headers": [
+      "Option",
+      "Memory for 10 B URLs",
+      "Error",
+      "Hurts when"
+    ],
+    "rows": [
+      [
+        "In-memory hash set of full URLs",
+        "Over 1 TB",
+        "None",
+        "Anything beyond a few hundred million URLs"
+      ],
+      [
+        "In-memory set of 8-byte fingerprints",
+        "≈ 80 GB",
+        "Tiny (hash collisions)",
+        "Must fit in RAM on one node"
+      ],
+      [
+        "Disk-backed fingerprints, batched (DRUM)",
+        "Mostly on disk",
+        "Tiny",
+        "Adds batching delay before enqueue"
+      ],
+      [
+        "Bloom filter, 1% false positives",
+        "≈ 12 GB",
+        "1% of new URLs skipped",
+        "You need complete coverage"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "IRLbot single server",
+      "value": "6.3 B pages / 41 days; 1,789 pages/s",
+      "note": "at 319 Mb/s"
+    },
+    {
+      "label": "DNS share of thread time (Mercator)",
+      "value": "70% → 14%",
+      "note": "after a custom async resolver"
+    },
+    {
+      "label": "Back queues vs fetch threads",
+      "value": "≈ 3×",
+      "note": "Mercator"
+    },
+    {
+      "label": "robots.txt limits",
+      "value": "parse ≥ 500 KiB; cache ≤ 24 h",
+      "note": "RFC 9309"
+    },
+    {
+      "label": "Bloom filter sizing",
+      "value": "≈ 9.6 bits/URL at 1% FP, k ≈ 7",
+      "note": "m/n = −ln p ÷ (ln 2)²"
+    },
+    {
+      "label": "SimHash near-duplicate threshold",
+      "value": "64-bit, Hamming ≤ 3",
+      "note": "Google, about 8 B pages"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "One FIFO queue for the whole frontier",
+      "fix": "Same-host links cluster, so workers hammer one server. Use per-host back queues and a next-fetch heap."
+    },
+    {
+      "mistake": "Fixed 1 request per second for every host",
+      "fix": "Adapt per host: delay proportional to fetch time, back off on 429/503, honor Retry-After."
+    },
+    {
+      "mistake": "Running the URL-seen test on fetched pages",
+      "fix": "Test normalized links before enqueuing; use a content checksum or SimHash for fetched bodies."
+    },
+    {
+      "mistake": "Inconsistent URL normalization",
+      "fix": "The same page enters as several URLs. Normalize in one shared library on every node."
+    },
+    {
+      "mistake": "No per-host or per-domain budget",
+      "fix": "Infinite calendars and link farms eat the crawl. Cap pages per host, URL length and depth."
+    }
+  ],
+  "interview": "<p>A strong answer sizes the crawl first (pages per second, bandwidth, concurrency by Little's law, URL-seen memory), then draws the loop and spends most of its time on the frontier: front queues for priority, per-host back queues and a heap for politeness. Mention robots.txt correctly (crawl-delay is non-standard), adaptive delay and back-pressure, URL-seen on normalized links with a sized Bloom filter, content-seen with SimHash, trap defenses and host-hash partitioning. Closing with freshness (conditional GET, recrawl scheduling) shows you have thought past the first crawl.</p>",
+  "quiz": [
+    {
+      "q": "You must crawl 500 million pages in 10 days. Average fetch time is 800 ms and pages average 80 KB. How many pages per second, how many concurrent fetches and how much bandwidth do you need?",
+      "a": "<p>Rate: 500,000,000 ÷ (10 × 86,400) ≈ 579 pages/s. By Little's law, concurrent fetches = 579 × 0.8 s ≈ 463, so plan for at least about 500 in flight, and more (a few thousand async connections) since politeness gaps and slow hosts stretch the average. Bandwidth: 579 × 80 KB ≈ 46 MB/s ≈ 370 Mbit/s, before retries and robots.txt overhead.</p>"
+    },
+    {
+      "q": "Why does a single shared FIFO frontier make a crawler impolite, even with only 100 threads?",
+      "a": "<p>Most links on a page point to the same host (Mercator measured about 80%). Breadth-first order therefore enqueues long runs of URLs from one host next to each other, and 100 threads popping consecutive entries all hit that host at once. Per-host back queues and a heap keyed by next-allowed time ensure each host has at most one fetch in flight and a delay between fetches, while threads work on other hosts.</p>"
+    },
+    {
+      "q": "Size a Bloom filter for 4 billion URLs at a 0.1% false-positive rate. What does a false positive mean for the crawler?",
+      "a": "<p>Bits per element m/n = −ln(0.001) ÷ (ln 2)² = 6.91 ÷ 0.480 ≈ 14.4 bits. Total = 4 × 10<sup>9</sup> × 14.4 ≈ 5.8 × 10<sup>10</sup> bits ≈ 7.2 GB. Hash functions k = 14.4 × ln 2 ≈ 10. A false positive means the filter says “seen” for a URL that is actually new, so that URL is never crawled. The crawler skips about 1 in 1,000 new URLs, which is acceptable for a broad crawl.</p>"
+    },
+    {
+      "q": "A site's robots.txt contains <code>Disallow: /shop</code> and <code>Allow: /shop/public</code> for <code>User-agent: *</code>, plus <code>Crawl-delay: 30</code>. May you fetch <code>/shop/public/item1</code> and <code>/shop/cart</code>, and what about the crawl-delay?",
+      "a": "<p>For <code>/shop/public/item1</code>, both rules match; the longest match, <code>Allow: /shop/public</code>, wins, so it is allowed. For <code>/shop/cart</code>, only <code>Disallow: /shop</code> matches, so it is disallowed. <code>Crawl-delay</code> is not part of RFC 9309; Google ignores it, but honoring it (or treating it as a lower bound on your adaptive delay) is a polite and low-cost choice for a small crawler.</p>"
+    },
+    {
+      "q": "Your frontier keeps growing by millions of URLs per hour from one domain, all like <code>/events?m=2391-07</code>. What is happening, and what defenses would have stopped it?",
+      "a": "<p>It is a crawler trap: a calendar that generates a “next month” link forever, so every fetch discovers a new URL. Defenses: a per-host (or per-domain) page budget, so one site cannot consume more than its share; caps on URL length and path depth; detecting repeating URL patterns that differ only by an incrementing parameter; and frontier-growth alerts per host. Reputation-based budgets (as in IRLbot) also limit how much a low-authority site can absorb.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a polite crawler with a two-level frontier",
+    "lang": "Python (asyncio + aiohttp) / Go",
+    "goal": "<p>Build an async crawler with priority front queues, per-host back queues, a next-fetch heap, robots.txt caching, URL normalization and two-level dedup, then prove it is polite with measurements.</p>",
+    "steps": [
+      "Set up a local test web: a small server (or several on different ports or host names) that generates pages with links, includes a trap (<code>/calendar?m=N</code> linking to N+1), duplicate pages under different URLs and a robots.txt with Allow and Disallow rules.",
+      "Write a URL normalizer (resolve relative links, lowercase host, strip fragments and default ports, drop <code>utm_*</code> parameters) with unit tests.",
+      "Implement the frontier: k front queues by a simple priority (for example depth), back queues keyed by host, and a heap of (next_allowed_time, host).",
+      "Run 100 async fetch workers. After each fetch, set the host's next time to now + max(1 s, 10 × fetch time); on 429 or 503 double the host's delay.",
+      "Cache robots.txt per host with a 24-hour TTL and apply longest-match Allow/Disallow.",
+      "Add URL-seen as a Bloom filter (size it for 1% false positives) on normalized links, and content-seen as a hash of the body; optionally add SimHash for near-duplicates.",
+      "Add a per-host page budget and a maximum URL length, and log per-host request timestamps."
+    ],
+    "checks": [
+      "The minimum gap between two requests to the same host never falls below its configured delay.",
+      "No disallowed path is ever requested.",
+      "The calendar trap stops at the per-host budget instead of growing forever.",
+      "Duplicate pages under different URLs are stored once."
+    ]
+  },
+  "keyTakeaways": [
+    "A crawler is network-bound: throughput comes from thousands of concurrent fetches spread across many hosts.",
+    "The frontier separates priority (front queues) from politeness (per-host back queues plus a next-fetch heap).",
+    "Politeness is adaptive: delay with fetch time, back off on 429/503, obey robots.txt; crawl-delay is non-standard.",
+    "Dedup twice: URL-seen on normalized links (Bloom or disk set), content-seen on fetched bodies (checksum or SimHash).",
+    "Partition by host hash so each host's politeness lives on one node, and budget every host against traps."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "Design a Web Crawler: FAANG Interview Question",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=6u25GckPhLU",
+        "note": "Concise visual walkthrough of the crawl loop and frontier."
+      },
+      {
+        "title": "Design a Web Crawler System Design Interview w/ a Ex-Meta Staff Engineer",
+        "channel": "Hello Interview",
+        "url": "https://www.youtube.com/watch?v=krsuaUp__pM",
+        "note": "Full interview-style design with scaling discussion."
+      },
+      {
+        "title": "Bloom Filters - From the First Principles",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=mItewjU-YG8",
+        "note": "The data structure behind the URL-seen test."
+      }
+    ],
+    "read": [
+      {
+        "title": "Mercator: A scalable, extensible web crawler",
+        "source": "Heydon and Najork, 1999",
+        "url": "https://www.cs.cornell.edu/courses/cs685/2002fa/mercator.pdf",
+        "note": "Origin of the front/back-queue frontier and the DNS lesson."
+      },
+      {
+        "title": "IRLbot: Scaling to 6 Billion Pages and Beyond",
+        "source": "Lee et al., WWW 2008",
+        "url": "https://irl.cs.tamu.edu/people/hsin-tsang/papers/www2008.pdf",
+        "note": "What breaks at billions of pages: dedup cost, spam and traps."
+      },
+      {
+        "title": "How Google interprets the robots.txt specification",
+        "source": "Google Search Central",
+        "url": "https://developers.google.com/search/docs/crawling-indexing/robots/robots_txt",
+        "note": "Practical robots.txt rules from the largest crawler."
+      },
+      {
+        "title": "RFC 9309: Robots Exclusion Protocol",
+        "source": "IETF",
+        "url": "https://www.rfc-editor.org/rfc/rfc9309",
+        "note": "The standard itself, short and readable."
+      }
+    ]
+  }
+}

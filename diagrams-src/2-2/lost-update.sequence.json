@@ -1,0 +1,157 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Lost update: two read-modify-write cycles on one counter",
+  "output": "lost-update.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "t1",
+   "type": "backend",
+   "label": "T1",
+   "sublabel": "request A: +10 likes",
+   "explanation": "Reads the counter into application memory, adds 10 in code, and writes the result back. Nothing tells the database that the write depends on what was read."
+  },
+  {
+   "id": "db",
+   "type": "database",
+   "label": "Database",
+   "sublabel": "posts.likes = 100",
+   "explanation": "Under Read Committed, each statement sees the latest committed data. Both reads see 100 because neither transaction has committed yet. The second UPDATE waits on T1's row lock, then overwrites it."
+  },
+  {
+   "id": "t2",
+   "type": "backend",
+   "label": "T2",
+   "sublabel": "request B: +5 likes",
+   "explanation": "Runs concurrently with T1. It also read 100, so it writes 105 and silently erases T1's +10. Correct answer: 115."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 272,
+   "label": "Both read the same old value"
+  },
+  {
+   "from": 280,
+   "to": 382,
+   "label": "Both write; the second wins"
+  },
+  {
+   "from": 390,
+   "to": 500,
+   "label": "Fix: let the database do the math"
+  }
+ ],
+ "messages": [
+  {
+   "id": "r1",
+   "from": "t1",
+   "to": "db",
+   "y": 170,
+   "label": "SELECT likes",
+   "variant": "default"
+  },
+  {
+   "id": "r1v",
+   "from": "db",
+   "to": "t1",
+   "y": 200,
+   "label": "100",
+   "variant": "return"
+  },
+  {
+   "id": "r2",
+   "from": "t2",
+   "to": "db",
+   "y": 230,
+   "label": "SELECT likes"
+  },
+  {
+   "id": "r2v",
+   "from": "db",
+   "to": "t2",
+   "y": 260,
+   "label": "100",
+   "variant": "return"
+  },
+  {
+   "id": "w1",
+   "from": "t1",
+   "to": "db",
+   "y": 292,
+   "label": "SET likes = 110; COMMIT",
+   "variant": "emphasis"
+  },
+  {
+   "id": "w2",
+   "from": "t2",
+   "to": "db",
+   "y": 324,
+   "label": "SET likes = 105; COMMIT",
+   "variant": "security",
+   "note": "overwrites 110 with 105: T1's +10 is lost"
+  },
+  {
+   "id": "fix1",
+   "from": "t1",
+   "to": "db",
+   "y": 402,
+   "label": "SET likes = likes + 10",
+   "variant": "emphasis"
+  },
+  {
+   "id": "fix2",
+   "from": "t2",
+   "to": "db",
+   "y": 434,
+   "label": "SET likes = likes + 5",
+   "variant": "emphasis",
+   "note": "waits for T1's row lock, re-reads 110, writes 115"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "db",
+   "from": 292,
+   "to": 340,
+   "type": "database"
+  },
+  {
+   "participant": "db",
+   "from": 402,
+   "to": 450,
+   "type": "database"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Who catches it",
+   "items": [
+    "Read Committed: nobody (Postgres, MySQL)",
+    "MySQL Repeatable Read: nobody",
+    "Postgres Repeatable Read: T2 aborts with 40001"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Fixes short of Serializable",
+   "items": [
+    "Atomic UPDATE ... SET x = x + n",
+    "SELECT ... FOR UPDATE before the read",
+    "Version column: UPDATE ... WHERE version = 7"
+   ]
+  }
+ ]
+}

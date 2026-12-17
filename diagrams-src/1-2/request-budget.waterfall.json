@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "diagram_type": "waterfall",
+  "meta": {
+    "title": "Where 285 ms goes: a first HTTPS request from London to US-East",
+    "output": "request-budget.html",
+    "evidence": "illustrative",
+    "unit": "ms",
+    "quality_profile": "showcase"
+  },
+  "spans": [
+    { "id": "page", "name": "First HTTPS request", "service": "browser", "start": 0, "end": 285, "detail": "Illustrative, assuming an 80 ms London to Virginia round trip. Only 25 ms of the total is our code." },
+    { "id": "dns", "name": "DNS lookup", "service": "resolver", "start": 0, "duration": 20, "parent": "page", "detail": "Nearby resolver; often cached and close to 0 ms." },
+    { "id": "tcp", "name": "TCP handshake (1 RTT)", "service": "network", "start": 20, "duration": 80, "parent": "page", "detail": "SYN, SYN-ACK: one full round trip across the Atlantic." },
+    { "id": "tls", "name": "TLS 1.3 handshake (1 RTT)", "service": "network", "start": 100, "duration": 80, "parent": "page", "detail": "Key exchange costs another round trip before any data flows." },
+    { "id": "http", "name": "HTTP request + response", "service": "network", "start": 180, "end": 285, "parent": "page" },
+    { "id": "up", "name": "Request crosses ocean", "service": "network", "start": 180, "duration": 40, "parent": "http", "detail": "Half a round trip, about 40 ms." },
+    { "id": "handler", "name": "App handler", "service": "app server", "start": 220, "duration": 25, "parent": "http", "detail": "Everything we wrote: parsing, logic, rendering." },
+    { "id": "db", "name": "3 DB queries, same DC", "service": "database", "start": 224, "duration": 12, "parent": "handler", "detail": "Each query is a 0.5 ms network round trip plus a few ms of work." },
+    { "id": "down", "name": "Response crosses ocean", "service": "network", "start": 245, "duration": 40, "parent": "http", "detail": "The other half of the round trip." }
+  ]
+}

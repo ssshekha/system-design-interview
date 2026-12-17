@@ -1,0 +1,165 @@
+{
+  "id": "7.4",
+  "stage": 7,
+  "slug": "twitter-trends",
+  "title": "Designing Twitter Trends",
+  "summary": "Detect topics that are surging now, per location: streaming windows, Count-Min Sketch with top-K, smoothed baselines, minimum support and bot resistance.",
+  "readingMinutes": 22,
+  "level": "case-study",
+  "prerequisites": ["4.2", "6.1", "6.5"],
+  "learningGoals": [
+    "Define trending as velocity against a topic's own baseline, not raw volume",
+    "Choose between tumbling, sliding and decaying windows and handle late events with event time and watermarks",
+    "Size a Count-Min Sketch, explain why it only overestimates, and pair it with a top-K structure",
+    "Score candidates with a smoothed ratio or z-score plus minimum support, and explain why an unguarded z-score fails",
+    "Resist manipulation by counting unique, trusted users instead of posts"
+  ],
+  "hook": "<p>At 8:12 am an earthquake shakes a city. Within ten minutes, 1,700 different people post about it, and #earthquake goes from about 3 posts an hour to 2,100. Over the same ten minutes #news gets 2,000 posts, as it does every ten minutes of every day.</p><p>A sidebar that ranks topics by raw count shows #news first, as it always does, and is useless. A sidebar that ranks by growth with no guard shows #asdfgh, which went from 0 posts to 3 because someone's cat walked on a keyboard. And a bot farm with 500 accounts can push any phrase into either list.</p><p>Out of roughly 500 million posts a day, the job is to find, within a minute or two and separately for each country and city, the handful of topics whose rate <em>suddenly</em> jumped above their own normal rate, backed by many real people.</p>",
+  "intuition": "<p>Picture a doctor reading a heart monitor. A heart rate of 90 is normal for one patient and alarming for another whose resting rate is 50. The doctor does not ask <em>how high is it?</em> but <em>how far is it from this patient's normal?</em>, and does not panic over a single blip either.</p><div class=\"callout analogy\"><strong>A monitor for every topic</strong><p>Each topic has its own resting rate (its <em>baseline</em>). Trending means a topic is far above its own baseline, right now, with enough evidence (many independent people) that it is not a blip or a single loud voice. #news is a patient with a high but steady rate. #earthquake is a patient whose rate just jumped thousands of times above normal.</p></div><p>The engineering problem is doing this for millions of topics, hundreds of locations and a sliding window of time, continuously, with bounded memory. So the mental model is two stages: <strong>cheaply find candidates</strong> with high recent counts, then <strong>carefully score only those</strong> against their history.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Can we skip streaming and just run a query? For a small forum, yes: <code>SELECT tag, COUNT(DISTINCT user_id) FROM posts WHERE created_at &gt; now() - interval '1 hour' GROUP BY tag ORDER BY 2 DESC LIMIT 10</code> every minute is perfectly good with a few thousand posts per hour.</p><p>Can we skip probabilistic sketches? Usually, for longer than people think. An exact hash map or Redis sorted set with <code>ZINCRBY</code> handles millions of keys; a 1M-member sorted set is about 100 MB. Sketches earn their place only when keys × locations × windows multiplies into hundreds of gigabytes.</p><p>What you can never delete is the <strong>baseline</strong>. Without comparing each topic to its own normal, you get a list of evergreen topics and call it trends.</p>",
+    "essence": "<p>Continuously find, per location, the few topics whose current rate most exceeds their own expected rate, supported by enough distinct trusted users, using memory that does not grow with the number of distinct topics.</p>",
+    "assumptions": {
+      "dropped": [
+        "Trending means most mentioned: X describes trends as topics popular now, not topics that have been popular for a while.",
+        "A z-score alone is a good trend score: for a brand-new tag the standard deviation is near zero, so any typo scores near infinity.",
+        "A Count-Min Sketch can find bursts by itself: it only estimates counts, has no list of keys, and its overestimates inflate rare keys.",
+        "Counting posts measures interest: one account can post 1,000 times; distinct trusted users measure interest."
+      ],
+      "kept": [
+        "Topic popularity is extremely skewed (Zipf-like): a few keys are huge and the long tail is enormous.",
+        "Results are needed within a minute or two, so counting must be streaming, not batch.",
+        "Each location and window needs its own counts, which multiplies memory."
+      ]
+    },
+    "groundTruths": [
+      { "fact": "About 500M posts per day is about 6,000 per second on average, with spikes several times higher.", "why": "Throughput is modest; one Redis node handles about 100k simple ops per second. The pressure is cardinality, not speed." },
+      { "fact": "An exact counter costs about 50 to 100 bytes per key; 10M keys is about 0.5 to 1 GB per window per location.", "why": "Multiplied by hundreds of locations and 60 minute buckets, exact counting becomes hundreds of gigabytes." },
+      { "fact": "A Count-Min Sketch with width ⌈e/ε⌉ and depth ⌈ln(1/δ)⌉ overestimates each count by at most εN with probability 1 − δ; ε = 0.001, δ = 0.01 gives 2,719 × 5 counters, about 54 KB.", "why": "Memory is fixed regardless of how many distinct topics appear." },
+      { "fact": "For random arrivals at rate λ (a Poisson process) the standard deviation of a count is about √λ.", "why": "A topic with a baseline of 3 per hour naturally fluctuates by about ±1.7, so small absolute jumps look huge in relative terms." }
+    ],
+    "reasonUpward": [
+      { "title": "v0: GROUP BY on the posts table", "text": "<p>Every minute, count tags over the last hour with SQL and take the top 10.</p>", "breaks": "Each run scans an hour of posts (about 20M rows) and the cost grows with traffic. Worse, the answer is evergreen: #news, #music and #love win every minute." },
+      { "title": "v1: streaming exact counters", "text": "<p>A stream processor reads posts from Kafka, extracts tags and increments per-location, per-minute counters in Redis sorted sets; the last 60 minutes are summed for a sliding hour.</p>", "breaks": "Fast and exact, but still volume, not velocity. #news is permanently first." },
+      { "title": "v2: compare to a baseline", "text": "<p>Store each topic's expected count for this hour of the week (from the last few weeks) and score with a z-score (observed − mean) ÷ standard deviation.</p>", "breaks": "Tiny baselines explode: a tag that goes from 0 to 3 posts scores enormous. A handful of bots can trend anything." },
+      { "title": "v3: smoothing, minimum support and unique trusted users", "text": "<p>Smooth the score so small baselines cannot dominate, require at least, say, 50 distinct users, count each user once per topic per window with a HyperLogLog, and weight new or low-reputation accounts down.</p>", "breaks": "Memory: exact counters and HyperLogLogs for every key, in every location, for 60 minute buckets, add up to hundreds of gigabytes, mostly for long-tail keys that will never trend." },
+      { "title": "v4: sketches for candidates, exact work only for them", "text": "<p>Per location and minute, keep a Count-Min Sketch plus a top-K heap (or Space-Saving, or Redis TOPK). Merge minute sketches into a sliding hour. Look up baselines and unique-user counts only for the few hundred candidates, score them, and publish a cached list every 30 to 60 seconds, with policy review for new entries.</p>", "breaks": "What remains is tuning: thresholds, normalization of topic variants, and adversaries who adapt." }
+    ],
+    "validate": "<p>Replay a historical day of posts through the pipeline and compare against labeled real events: how many minutes after the first real spike did the topic trend (detection delay), and what fraction of trends were evergreen, spam or noise (precision)? Compare sketch-based counts with exact counts on a sample to confirm overestimation stays within εN. Inject a synthetic bot burst (500 new accounts posting one phrase 20 times each) and assert it does not trend. Monitor end-to-end lag from post to trends cache and the age of each location's cached list. The design breaks if the minimum-support threshold falls below the sketch's error bound, because then sketch noise alone can create candidates.</p>"
+  },
+  "sections": [
+    {
+      "id": "requirements-and-math",
+      "heading": "Requirements and capacity math",
+      "body": "<p><strong>Functional:</strong> show the top 10 to 30 trending topics globally, per country and per major city; topics include hashtags, short phrases and named entities, not only #tags; update within a minute or two of a surge; optionally personalize.</p><p><strong>Non-functional:</strong> reading trends is fast and cheap (a cached list); detection delay of a minute or two; robust to spam and coordinated manipulation; memory bounded regardless of how many distinct strings people type.</p><p><strong>Worked estimate:</strong></p><ul><li>Posts: 500M per day ÷ 86,400 ≈ <strong>5,800/s</strong> average; plan for 3 to 5× peaks.</li><li>Increments: about 3 topic keys per post (a tag, a phrase, an entity) ≈ <strong>17,000 increments/s</strong>, times about 2 locations each (city and country) ≈ 35,000/s. A single Redis instance can do this; throughput is not the hard part.</li><li>Cardinality: a busy country can see several million distinct keys per hour, most seen once. Exact counters at about 80 bytes each: 5M keys ≈ 400 MB per country-hour.</li><li>Multiply: 400 locations × 60 minute buckets × even 200k keys × 80 B ≈ <strong>384 GB</strong> of exact counters. A 54 KB Count-Min Sketch per location-minute instead costs 400 × 60 × 54 KB ≈ <strong>1.3 GB</strong>.</li></ul><p>The math says: sketches are about cardinality across many windows and locations, not speed.</p>"
+    },
+    {
+      "id": "volume-vs-velocity",
+      "heading": "What trending means: velocity against a baseline",
+      "body": "<p>X's own help pages say trends surface topics that are popular <em>now</em>, rather than topics that have been popular for a while or every day. That is a statement about <strong>velocity</strong> relative to normal, not volume.</p><p>So each topic needs a <strong>baseline</strong>: its expected count in this window. A simple and effective one is the average count for the same hour of the week over the last few weeks, which captures daily and weekly rhythm (#mondaymotivation is normal on Monday morning). More refined baselines smooth recent history with an exponentially weighted moving average.</p><p>Then score each candidate by how far its current count C sits above its expected count E. Using our hook's numbers per hour:</p><ul><li>#news: C = 12,000, E = 10,000. Ratio 1.2. Huge volume, not trending.</li><li>#earthquake: C = 2,100 in 10 minutes (about 12,600 per hour), E = 3 per hour. Ratio in the thousands. Trending.</li><li>#asdfgh: C = 3, E = 0. Ratio undefined or infinite. Must not trend.</li></ul><p>The third case is why the scoring section below adds smoothing and minimum support. Trends are also localized: the same scoring runs per country and city, and a topic can trend in Tokyo without trending globally.</p>",
+      "diagram": "volume-vs-velocity"
+    },
+    {
+      "id": "windows",
+      "heading": "Windows and time: tumbling, sliding, decay and late posts",
+      "body": "<p>A stream never ends, so counts must be over a <strong>window</strong>:</p><ul><li><strong>Tumbling</strong> windows are fixed and non-overlapping: 10:00 to 10:01, 10:01 to 10:02. Simple, but a burst that straddles a boundary is split in half.</li><li><strong>Sliding (hopping)</strong> windows overlap: a 60-minute window that advances every minute. The cheap way to build one is from tumbling buckets: keep 60 one-minute buckets and sum (or merge) them; when a minute ends, add the newest bucket and drop the oldest.</li><li><strong>Exponential decay</strong> avoids windows entirely: keep one number per key and, on each update, multiply it by e<sup>−λΔt</sup> (Δt is time since the last update) and add 1. Recent activity counts most, old activity fades smoothly, and memory is one float per key. The half-life (ln 2 ÷ λ) sets how fast trends cool.</li></ul><p><strong>Event time vs processing time.</strong> A post written at 10:00:58 on a phone in a subway might reach the pipeline at 10:03. If you count by arrival (processing time), it lands in the wrong minute. Stream processors such as Flink count by <strong>event time</strong> (when the post was written) and use a <strong>watermark</strong>, a moving estimate that says <em>we have probably seen everything before 10:01:00</em>, to decide when a minute's bucket can be closed. Posts later than the watermark plus an allowed lateness are dropped or sent to a correction path. For trends, a few seconds of allowed lateness is plenty: precision to the second does not matter, but a backlog after an outage should not create a fake spike.</p>"
+    },
+    {
+      "id": "counting",
+      "heading": "Counting at scale: exact first, then Count-Min Sketch and top-K",
+      "body": "<p><strong>Start exact.</strong> A hash map in the stream processor or a Redis sorted set (<code>ZINCRBY trends:jp:1012 1 earthquake</code>) gives exact counts and an ordered top-K for free. Keep it while keys × locations × buckets fit in memory comfortably.</p><p><strong>Count-Min Sketch (CMS).</strong> When they do not, use a grid of d rows by w columns of counters, with one hash function per row. To add key x, increment one counter in each row: row i, column h<sub>i</sub>(x). To estimate x, read those d counters and take the <strong>minimum</strong>. Other keys that hash to the same counters only ever add to them, so the estimate is never below the true count; it can only <strong>overestimate</strong>. Taking the minimum across rows picks the least-polluted counter.</p><p>The guarantee: with w = ⌈e/ε⌉ and d = ⌈ln(1/δ)⌉, the estimate is at most true + εN with probability at least 1 − δ, where N is the total of all increments in the sketch. Worked: ε = 0.001, δ = 0.01 gives w = 2,719 and d = 5, so 13,595 counters × 4 bytes ≈ <strong>54 KB</strong>. If a city-minute has N = 50,000 increments, any estimate is at most about 50 too high. That number matters: <em>a key with true count 0 can appear to have 50</em>, which is why the minimum-support threshold must sit well above εN.</p><p>Two more properties make CMS fit trends. It is <strong>mergeable</strong>: adding two sketches cell by cell gives the sketch of the combined stream, so 60 minute sketches merge into an hour and city sketches can merge into a country. And it has <strong>no list of keys</strong>, so on its own it cannot tell you <em>which</em> keys are big. Pair it with a <strong>min-heap of size K</strong>: after each increment, estimate the key; if the estimate beats the smallest heap entry, insert it and evict the smallest. The heap holds the current candidates.</p><p><strong>Alternatives.</strong> <em>Misra-Gries</em> and <em>Space-Saving</em> keep exactly K counters and give deterministic error bounds with O(1/ε) memory, and they directly produce the top-K list. <em>HeavyKeeper</em> is a newer top-K algorithm with better accuracy on skewed data; Redis implements it as <code>TOPK.ADD</code> and <code>TOPK.LIST</code>, alongside <code>CMS.INCRBY</code> for Count-Min Sketch.</p><p><strong>Unique users.</strong> For each candidate, count distinct users with a HyperLogLog (about 12 KB per counter in Redis, about 0.81% standard error), which is also mergeable across minutes.</p>"
+    },
+    {
+      "id": "scoring",
+      "heading": "Scoring without fooling yourself: smoothing and minimum support",
+      "body": "<p>The textbook score is a <strong>z-score</strong>: z = (C − μ) ÷ σ, where μ and σ are the topic's historical mean and standard deviation for this window. It answers <em>how many standard deviations above normal?</em> and works well for topics with a solid history.</p><p>It fails at the edges. Take a typo tag with μ = 3 per hour and, for random arrivals, σ ≈ √3 ≈ 1.7. If 12 posts appear, z = (12 − 3) ÷ 1.7 ≈ <strong>5.3</strong>, an extreme outlier by textbook standards, from nine extra posts. For a brand-new tag σ is 0 and z is infinite. Left unguarded, the trends list fills with noise.</p><p>Three guards, used together:</p><ol><li><strong>Minimum support.</strong> Do not score anything with fewer than, say, 50 distinct users in the window (and comfortably above the sketch's εN error). The typo tag with 12 posts is out immediately.</li><li><strong>Smoothing.</strong> Add a constant k to both sides of a ratio: score = (C + k) ÷ (E + k). With k = 20: the typo tag scores (12 + 20) ÷ (3 + 20) ≈ 1.4; #news scores (12,000 + 20) ÷ (10,000 + 20) ≈ 1.2; #earthquake scores (12,600 + 20) ÷ (3 + 20) ≈ <strong>549</strong>. Small baselines can no longer produce huge ratios from a few posts, while true bursts still dominate. Similarly, put a floor under σ in a z-score.</li><li><strong>A proper statistical model.</strong> Treat expected count as a Poisson rate (baseline rate × window length) and ask how unlikely the observed count is under it. This naturally demands more evidence from small topics.</li></ol><p>This is the <strong>two-stage design</strong>: the sketch and heap cheaply produce a few hundred candidates with high recent counts; only for those do you fetch baselines and unique-user counts and compute the careful score. The baseline store therefore holds history only for keys that ever became candidates, which keeps it small.</p>"
+    },
+    {
+      "id": "abuse-and-final",
+      "heading": "Resisting manipulation and the final pipeline",
+      "body": "<p>A trend slot is valuable advertising, so people attack it. Defenses follow one principle: measure independent human interest, not activity.</p><ul><li><strong>Count unique users, not posts</strong>, and cap each user's contribution to one count per topic per window.</li><li><strong>Weight by trust.</strong> New accounts, accounts with no followers, and accounts flagged by spam models contribute little or nothing.</li><li><strong>Look for coordination.</strong> Many accounts created the same week, posting identical text within seconds, is a signal to discount the whole cluster.</li><li><strong>Review new entries.</strong> A final policy check (models plus human review) before a topic first appears, for safety rules and duplicates of an already-trending story.</li></ul><p><strong>The final pipeline:</strong> posts land in Kafka. An extractor pulls out hashtags, phrases and named entities and normalizes them (case, Unicode, merging #WorldCup and #worldcup2026 into one topic). An abuse filter assigns each (user, topic) a weight. A windowed counter keeps a CMS, a top-K heap and per-candidate HyperLogLogs per location and minute bucket, and merges the last 60 buckets into a sliding hour. A scorer fetches baselines for candidates, applies minimum support and the smoothed score, and writes the top 30 per location to a trends cache every 30 to 60 seconds. The trends API only ever reads that cache, so millions of people opening the app during a big event never touch the counting pipeline. An hourly rollup feeds history back into the baseline store.</p><p>This mirrors how Twitter itself built real-time counting: Summingbird combined streaming and batch jobs over mergeable aggregates (sketches like CMS and HyperLogLog are monoids, meaning they combine associatively), giving answers that are approximately right now and exact later.</p>",
+      "diagram": "trends-pipeline"
+    }
+  ],
+  "diagrams": [
+    { "id": "volume-vs-velocity", "type": "timeline", "title": "Evergreen vs breaking topic", "caption": "#news stays high and flat all morning; #earthquake jumps from a handful of posts to thousands. Ranking by raw count keeps #news on top, ranking by smoothed velocity puts #earthquake first." },
+    { "id": "trends-pipeline", "type": "dataflow", "title": "Trend detection pipeline", "caption": "Sketches and a top-K heap find candidates cheaply per location and minute; only those candidates are compared to their baseline, filtered by minimum unique-user support, and published to a cache that the API reads." }
+  ],
+  "useCases": [
+    { "name": "Twitter Summingbird", "scenario": "Twitter needed aggregates such as counts and top-K that were available in real time and correct over the long run, without writing everything twice for streaming and batch.", "how": "<p>Summingbird let one job definition run on both Storm (streaming) and Hadoop (batch), merging their results. It relied on mergeable aggregates such as Count-Min Sketch and HyperLogLog so partial results from many machines and time slices could be combined. The trade-off: approximate answers in real time, corrected later by batch.</p>" },
+    { "name": "Twitter Heron", "scenario": "Storm struggled with debuggability and resource isolation at Twitter's real-time analytics scale.", "how": "<p>Twitter built Heron, a Storm-compatible stream processor with process-based isolation and better back-pressure, as the engine for real-time analytics such as counting and trends-style aggregations.</p>" },
+    { "name": "Redis TOPK and CMS", "scenario": "Teams want heavy-hitter detection without building sketches themselves.", "how": "<p>Redis provides <code>CMS.INCRBY</code> and <code>CMS.QUERY</code> for Count-Min Sketch and <code>TOPK.ADD</code> and <code>TOPK.LIST</code> for a HeavyKeeper-based top-K, so a single node can track the heaviest keys per window with fixed memory. You still supply the baseline and the scoring.</p>" },
+    { "name": "Trending on Instagram", "scenario": "Surface hashtags and places that are suddenly popular rather than always popular.", "how": "<p>Instagram's engineering team described comparing observed activity with expected activity from history and limiting how much any single account could contribute, the same velocity-plus-abuse-resistance pattern as this chapter.</p>" }
+  ],
+  "tradeoffs": {
+    "caption": "Counting structures for heavy hitters",
+    "headers": ["Structure", "Great for", "Hurts when", "Example"],
+    "rows": [
+      ["Exact hash map / Redis ZSET", "Up to millions of keys per window", "Keys × locations × buckets explode memory", "v1 of most trend systems"],
+      ["Count-Min Sketch + min-heap", "Fixed memory, mergeable across time and space", "Overestimates inflate rare keys; needs a heap for keys", "Per-location minute buckets"],
+      ["Space-Saving / Misra-Gries", "Direct top-K with deterministic bounds, O(1/ε) counters", "Merging across nodes is less simple", "Single-node heavy hitters"],
+      ["HeavyKeeper (Redis TOPK)", "Accurate top-K on skewed streams", "Only top-K, not arbitrary key counts", "Redis TOPK"],
+      ["Exponential decay counters", "One float per key, smooth cooling", "Still one entry per key", "Hot-topic scoring"]
+    ]
+  },
+  "numbers": [
+    { "label": "Posts per day", "value": "≈ 500M (≈ 6k/s)", "note": "widely cited order of magnitude; spikes several times higher" },
+    { "label": "CMS ε = 0.1%, δ = 1%", "value": "2,719 × 5 ≈ 54 KB", "note": "overestimates by at most εN with 99% probability" },
+    { "label": "HyperLogLog in Redis", "value": "≈ 12 KB, 0.81% error", "note": "distinct users per candidate topic" },
+    { "label": "Exact vs sketch, 400 locations × 60 buckets", "value": "≈ 384 GB vs 1.3 GB", "note": "with 200k keys per bucket at 80 B each" },
+    { "label": "Poisson standard deviation", "value": "≈ √λ", "note": "baseline 3/h fluctuates by about ±1.7" }
+  ],
+  "pitfalls": [
+    { "mistake": "Ranking by raw count", "fix": "Score against each topic's own baseline for this hour of the week." },
+    { "mistake": "An unguarded z-score", "fix": "Require minimum support (distinct users above the sketch error), smooth the ratio, or floor σ." },
+    { "mistake": "Using a Count-Min Sketch alone to find trends", "fix": "Pair it with a top-K heap for candidates, then score candidates against a baseline in a second stage." },
+    { "mistake": "Counting posts instead of people", "fix": "Count distinct users with HyperLogLog, cap per-user contribution and weight by account trust." },
+    { "mistake": "Counting by arrival time", "fix": "Count by event time with watermarks so a delayed backlog does not create a fake spike." }
+  ],
+  "interview": "<p>The key insight interviewers listen for is <em>velocity, not volume</em>. Then show the two-stage design: a stream processor with per-location, per-minute sketches or exact counters producing top-K candidates, and a scorer comparing candidates to their baseline with smoothing and minimum support. Size the Count-Min Sketch, say it only overestimates and why that matters for thresholds, mention merging minute buckets into a sliding hour, count unique users to resist bots, and serve from a precomputed cache.</p>",
+  "quiz": [
+    { "q": "Why does ranking by count over the last hour produce a bad trends list, and what do you compare against instead?", "a": "<p>Raw counts reward topics that are always big (#news, #music), so the list barely changes and misses sudden events. Trending is about velocity: compare each topic's current count with its own expected count for this window, typically the average for the same hour of the week over recent weeks, and rank by how far above normal it is.</p>" },
+    { "q": "A Count-Min Sketch has ε = 0.001 and holds N = 50,000 increments. A key's estimate is 60. What can you say about its true count, and how does that affect your thresholds?", "a": "<p>A CMS never underestimates, so the true count is at most 60. With probability at least 99% (for δ = 0.01) the overestimate is at most εN = 50, so the true count is between about 10 and 60. Because noise alone can add up to about 50, the minimum-support threshold for scoring must be well above 50 (and ideally use distinct users from HyperLogLog), otherwise sketch collisions alone can create fake candidates.</p>" },
+    { "q": "A tag has a baseline mean of 3 per hour and suddenly gets 12. Compute its z-score and explain why this is a problem and how you fix it.", "a": "<p>With Poisson arrivals σ ≈ √3 ≈ 1.7, so z = (12 − 3) ÷ 1.7 ≈ 5.3, an extreme score from just nine extra posts; a brand-new tag with σ = 0 would score infinity. Fixes: require minimum support (for example at least 50 distinct users), smooth the ratio as (C + k) ÷ (E + k) so small baselines cannot produce giant ratios (with k = 20 this tag scores about 1.4), floor σ, or use a Poisson tail probability that demands more evidence from small topics.</p>" },
+    { "q": "How do you build a sliding one-hour window that updates every minute with sketches, and why does it work?", "a": "<p>Keep one sketch (and heap) per minute bucket. The hourly view is the cell-by-cell sum of the last 60 minute sketches; when a new minute closes, add it and drop the oldest. This works because Count-Min Sketches are mergeable: adding two sketches gives exactly the sketch of the combined stream. The same property lets city sketches be combined into a country.</p>" },
+    { "q": "A bot farm of 500 new accounts each posts a phrase 20 times in ten minutes. Which parts of the design stop it from trending?", "a": "<p>Counting distinct users rather than posts reduces 10,000 posts to 500. Per-user caps allow each account one count per topic per window. Trust weighting gives new, follower-less accounts little or no weight, which may push the effective support below the minimum threshold. Coordination signals (same creation week, identical text) can discount the whole cluster, and policy review catches what slips through before a topic first appears.</p>" }
+  ],
+  "lab": {
+    "title": "Build a streaming trend detector with a Count-Min Sketch, top-K and smoothed scoring",
+    "lang": "Python or Go (optionally Redis Stack for CMS, TOPK and HyperLogLog)",
+    "goal": "<p>Generate a synthetic post stream with evergreen topics, a long tail, a real burst and a bot attack, then build v1 to v4 and watch which version surfaces only the real event.</p>",
+    "steps": [
+      "Write a generator: 100,000 topics with Zipf-distributed popularity, 2,000 posts per second, 10,000 users. Every 'day' at the same minute, nothing special; on the test day inject a burst for one rare topic from 1,500 distinct users, and a bot attack of 300 new accounts posting another phrase 30 times each.",
+      "v1: exact per-minute counts in a dictionary, sliding 60-minute sum, print the top 10. Observe that evergreen topics win.",
+      "Implement a Count-Min Sketch with configurable ε and δ and a min-heap of size 100. Compare estimates with exact counts on 1,000 random keys and confirm every estimate is greater than or equal to the true count and within εN for about 99% of keys.",
+      "Store a baseline per topic as the mean count for the same minute over 7 simulated previous days. Score candidates with an unguarded z-score and print the top 10: note the noise.",
+      "Add minimum support with a HyperLogLog (or exact set) of distinct users per candidate, a per-user cap, a trust weight that zeroes accounts younger than 1 day, and the smoothed ratio (C + 20) ÷ (E + 20).",
+      "Count by event time: add random delays of 0 to 10 s to 5% of posts and a simulated 2-minute outage followed by a backlog flush; use a watermark with 10 s allowed lateness and confirm the flush does not create a spike."
+    ],
+    "checks": [
+      "The final version ranks the injected real burst first within 2 minutes of its start and never shows the bot phrase.",
+      "All CMS estimates are at least the exact count, and about 99% are within εN.",
+      "Memory for the sketch version stays constant as the number of distinct topics grows, while the exact version grows linearly."
+    ]
+  },
+  "keyTakeaways": [
+    "Trending is velocity against a topic's own baseline, measured per location, not raw volume.",
+    "Use two stages: cheap counting finds candidates, careful scoring against history decides trends.",
+    "A Count-Min Sketch gives fixed-memory, mergeable counts that only overestimate; pair it with a top-K heap and keep thresholds above its error.",
+    "Guard scores with minimum support and smoothing, or a typo with three posts will outrank an earthquake.",
+    "Count distinct trusted users, not posts, and serve the result from a precomputed cache."
+  ],
+  "resources": {
+    "watch": [
+      { "title": "System Design Interview - Top K Problem (Heavy Hitters)", "channel": "System Design Interview", "url": "https://www.youtube.com/watch?v=kx-XDoPjoHw", "note": "The canonical Count-Min Sketch plus batch-reconcile design." },
+      { "title": "Data Structures for Big Data in Interviews - Bloom Filters, Count-Min Sketch, HyperLogLog", "channel": "Hello Interview", "url": "https://www.youtube.com/watch?v=IgyU0iFIoqM", "note": "The three sketches side by side." },
+      { "title": "Hyperloglog and Cardinality Estimation", "channel": "Arpit Bhayani", "url": "https://www.youtube.com/watch?v=tOsb-tFoPCg", "note": "How unique-user counting works in 12 KB." }
+    ],
+    "read": [
+      { "title": "An improved data stream summary: the count-min sketch and its applications", "source": "Cormode and Muthukrishnan, J. Algorithms (2005)", "url": "https://doi.org/10.1016/j.jalgor.2003.12.001", "note": "The original paper with the ε and δ bounds." },
+      { "title": "Summingbird: A Framework for Integrating Batch and Online MapReduce Computations", "source": "VLDB 2014 (Twitter)", "url": "http://www.vldb.org/pvldb/vol7/p1441-boykin.pdf", "note": "How Twitter ran real-time counts with mergeable aggregates." },
+      { "title": "Top-K", "source": "Redis docs", "url": "https://redis.io/docs/latest/develop/data-types/probabilistic/top-k/", "note": "A production top-K structure you can try in minutes." },
+      { "title": "Windows", "source": "Apache Flink docs", "url": "https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/operators/windows/", "note": "Tumbling, sliding and session windows with event time." }
+    ]
+  }
+}

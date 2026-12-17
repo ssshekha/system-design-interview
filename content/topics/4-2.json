@@ -1,0 +1,363 @@
+{
+  "id": "4.2",
+  "stage": 4,
+  "slug": "message-streams-and-kafka-essentials",
+  "title": "Message Streams and Kafka Essentials",
+  "summary": "Turn the queue into a durable, replayable log: partitions, keys, offsets, consumer groups, lag, replication, retention and Kafka's exactly-once scope.",
+  "readingMinutes": 24,
+  "level": "core",
+  "prerequisites": [
+    "4.1"
+  ],
+  "learningGoals": [
+    "Explain the difference between a queue that deletes on ack and a log that retains records and tracks one offset per partition per consumer group",
+    "Choose a partition key and partition count, and calculate how many partitions a workload needs from throughput and per-message processing time",
+    "Compute consumer lag and catch-up time, and explain why rebalances and head-of-line blocking hurt",
+    "Configure durable writes (replication factor, acks, min.insync.replicas) and say exactly what Kafka's exactly-once semantics do and do not cover",
+    "Decide when Kafka is the wrong tool and a queue or a database table is simpler"
+  ],
+  "hook": "<p>Your company has an “order placed” event. In January only the email service needs it, so you send it through a queue. In March, search wants it to update its index. In May, analytics wants every order since January to build a dashboard. In July, a bug in the loyalty service corrupts points for a week, and the fix needs to <em>reprocess the last seven days</em> of orders.</p>\n<p>With the queue from Topic 4.1, every one of these is painful. Each new consumer needs its own copy of the queue, so storage and write cost multiply by the number of consumers. And once a message is acked, it is <em>gone</em>: there is no January to replay and no last week to reprocess.</p>\n<p>LinkedIn hit this problem at enormous scale and built Apache Kafka. By 2019 it ran over 100 Kafka clusters with more than 4,000 brokers, 7 million partitions and over <strong>7 trillion messages a day</strong>. The core idea is almost embarrassingly simple: write each event <em>once</em> to an append-only file, keep it for days, and let every reader remember its own position in the file.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>A ship's logbook, not a to-do list</strong><p>A to-do list (a queue) has items crossed off and thrown away once done. A ship's logbook is written in ink, one line after another, and never erased. The captain, the navigator and the auditor all read the same book. Each keeps a bookmark at the last line they read. The auditor can arrive a month late, start from page one, and catch up without bothering anyone else. If the navigator spots a mistake in their own work, they move their bookmark back a week and redo it.</p></div>\n<p>Kafka is that logbook, split across machines. A <strong>topic</strong> is a named stream of events (for example <code>orders</code>). It is split into <strong>partitions</strong>, each an ordered, append-only sequence of records stored on disk. Every record in a partition gets an increasing number, its <strong>offset</strong>. A reader, called a <strong>consumer</strong>, belongs to a <strong>consumer group</strong>, and the group stores just one integer per partition: the offset of the next record it will read. Reading does not delete anything. Records leave only when they are older than the <strong>retention</strong> period.</p>\n<p>That gives you the three powers a queue lacks: many independent readers at almost no extra cost, replay by moving a bookmark, and ordering within each partition.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting Kafka first. If you have <strong>one</strong> kind of consumer, you never need replay, and volume is modest (thousands of messages per second, not hundreds of thousands), a queue such as SQS or RabbitMQ, or even a Postgres table, is simpler. Those give you per-message retries, delays, DLQs and priorities out of the box, which Kafka makes you build. Kafka is also a poor fit for “delay this one message for 10 minutes” or “process this message before that one” per message.</p>\n<p>The log comes back when you need <strong>several independent consumers</strong> of the same facts, <strong>replay</strong> (bug fixes, rebuilding a search index, backfilling a new service), <strong>per-key ordering at high throughput</strong>, or ingest rates where a queue's per-message bookkeeping becomes the bottleneck.</p>",
+    "essence": "<p>A queue forgets. Once a message is acked it is gone, so a second consumer that arrives later, a replay after a bug fix, or rebuilding a derived store is impossible. We want to store <strong>facts once</strong>, in order, and let <strong>many readers consume them at their own pace</strong>, which means the reader's position, not the broker, tracks progress.</p>",
+    "assumptions": {
+      "dropped": [
+        "“Messages must be deleted once consumed.” Retaining them for days is cheap on disk and is what makes replay and late consumers possible.",
+        "“Kafka orders messages.” It orders them only within a partition; across partitions there is no order.",
+        "“Kafka uses consistent hashing.” The default partitioner is murmur2(key) mod partition count, which is why adding partitions moves keys.",
+        "“acks=all means three copies.” With the broker default min.insync.replicas=1, acks=all can be satisfied by the leader alone.",
+        "“Partitions always cap consumer parallelism.” True for classic consumer groups; Kafka 4.2's share groups let many consumers share a partition."
+      ],
+      "kept": [
+        "Sequential disk writes are fast (hundreds of MB/s or more) and random small writes are much slower, so an append-only log wins.",
+        "One partition is one ordered sequence led by one broker, so a single partition's throughput is bounded.",
+        "A consumer's progress is just a number, so tracking it costs O(groups × partitions), regardless of how many messages exist.",
+        "Machines and disks fail, so each partition must be replicated before a write is acknowledged."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "Sequential appends run at hundreds of MB/s to GB/s on SSDs; the OS page cache serves recent data from RAM",
+        "why": "Kafka writes and reads big sequential chunks and lets caught-up consumers read straight from memory."
+      },
+      {
+        "fact": "A practical partition handles roughly 10 MB/s (≈ 10,000 msgs/s at 1 KB), per Uber's experience",
+        "why": "Throughput sets a floor on partition count."
+      },
+      {
+        "fact": "In a classic group, each partition is read by exactly one consumer",
+        "why": "If each message takes 1 s to process, one partition gives at most 1 msg/s of throughput, so processing time usually decides partition count."
+      },
+      {
+        "fact": "Lag = log-end offset − committed offset, per partition",
+        "why": "It is the log's equivalent of age-of-oldest-message: the single most important health signal."
+      },
+      {
+        "fact": "Sync 3× replication cost about 46% of single-producer throughput in Kreps' benchmark (786,980 → 421,823 records/s)",
+        "why": "Durability is not free, and you choose where on the curve to sit."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: one queue per consumer",
+        "text": "<p>Fan out each event into a separate queue for email, search and analytics, as in Topic 4.1.</p>",
+        "breaks": "Writes and storage multiply by the number of consumers, a new consumer cannot see history, and a bug fix cannot replay last week."
+      },
+      {
+        "title": "v1: one append-only file plus per-consumer offsets",
+        "text": "<p>Write every event once to a log file. Each consumer stores the byte position (offset) of the next record it will read. New consumers start at the beginning; replay means moving the offset back.</p>",
+        "breaks": "One disk on one machine caps throughput, and if that disk dies, every event is lost."
+      },
+      {
+        "title": "v2: partition the log by key across brokers",
+        "text": "<p>Split the topic into N partitions on different brokers. The producer hashes the key (say <code>order_id</code>) to pick a partition, so all events for one order land in one partition, in order.</p>",
+        "breaks": "Order now holds only within a partition. A hot key overloads one partition. Changing N remaps keys to new partitions, so per-key order breaks during the change. Still no copies."
+      },
+      {
+        "title": "v3: replicate each partition",
+        "text": "<p>Each partition has a leader and followers on other brokers (replication factor 3). Writes are acked only once the in-sync replicas have them (<code>acks=all</code>, <code>min.insync.replicas=2</code>). A metadata quorum (ZooKeeper, now KRaft) elects new leaders on failure.</p>",
+        "breaks": "Synchronous replication roughly halves single-producer throughput, and consumers still need to coordinate who reads which partition."
+      },
+      {
+        "title": "v4: consumer groups, committed offsets, idempotent producer and transactions",
+        "text": "<p>Consumers in a group split partitions between them and commit offsets back to Kafka. The idempotent producer dedupes retries, and transactions make read-process-write pipelines exactly-once inside Kafka.</p>",
+        "breaks": "One slow or poison record stalls its whole partition (head-of-line blocking), and parallelism is capped at the partition count. Fix with retry and DLQ topics, lag-based autoscaling, and share groups for queue-style work."
+      }
+    ],
+    "validate": "<ul><li><strong>Order:</strong> produce 1 million keyed events and assert every key's events are consumed in produce order.</li>\n<li><strong>Durability:</strong> with RF=3, <code>acks=all</code> and <code>min.insync.replicas=2</code>, kill the partition leader during a load test and assert zero acknowledged records are lost.</li>\n<li><strong>Independence:</strong> stop group B for an hour while group A runs; group A's lag must stay flat. Then reset B's offsets to yesterday and replay without touching A.</li>\n<li><strong>Lag:</strong> graph lag and its derivative; catch-up time should match lag ÷ (consume rate − produce rate).</li></ul>\n<p>What would break it: <code>min.insync.replicas=1</code> (silent data loss on leader failure), unclean leader election enabled, a hot key that saturates one partition, increasing the partition count on a topic whose consumers depend on per-key order, or a handler that occasionally takes minutes and blocks its partition.</p>"
+  },
+  "sections": [
+    {
+      "id": "queue-vs-log",
+      "heading": "Queue vs log: who remembers what",
+      "body": "<p>The real difference between a queue and a log is <em>where the state of consumption lives</em>.</p>\n<p>A <strong>queue</strong> (Topic 4.1) tracks state per message: visible, in flight, deleted. Once a message is acked it is removed. If three services want the same event, you need three queues and three copies. Jay Kreps, one of Kafka's creators, put it bluntly: in traditional messaging, adding a consumer roughly doubles your data.</p>\n<p>A <strong>log</strong> keeps records for a retention period (Kafka's default is 7 days) whether or not anyone has read them. Each consumer group tracks only <em>one integer per partition</em>: its committed offset. That has striking consequences:</p>\n<ul><li><strong>Adding a consumer is nearly free.</strong> The 10th consumer group costs a few more integers and some read bandwidth, not another copy of the data.</li>\n<li><strong>Replay is a bookmark change.</strong> “Reprocess everything since Tuesday 09:00” means resetting a group's offsets to the first record after that time. Nothing in the producer changes.</li>\n<li><strong>Derived data can be rebuilt.</strong> A search index, cache or warehouse table is a function of the log. If you corrupt it, drop it and replay.</li>\n<li><strong>Slow consumers hurt only themselves.</strong> A consumer that falls behind just has a larger lag; it does not make the broker hold more state or slow others down.</li></ul>\n<p>The price is that the broker no longer knows which <em>individual</em> messages failed. It knows only “group billing has read partition 2 up to offset 81,000.” That is why per-message retries, delays and DLQs become your consumer's job in Kafka.</p>\n<div class=\"callout note\"><strong>Where the outbox fits</strong><p>Topic 4.1's transactional outbox pairs naturally with a log. A CDC tool such as Debezium tails the database's write-ahead log and produces outbox rows to a Kafka topic. Now the database commit and the event can never disagree, and any number of consumer groups can read the result. The diagram in the consumer-groups section shows this pipeline end to end.</p></div>"
+    },
+    {
+      "id": "partitions-keys",
+      "heading": "Partitions, keys and how many partitions you need",
+      "body": "<p>A topic is split into <strong>partitions</strong>. Each partition is an ordered, append-only, immutable sequence of records, stored on disk as a series of <em>segment</em> files (by default up to 1 GB each) with a sparse index from offset to file position. Finding offset 81,000 is a binary search over the index followed by a short sequential scan, and from there everything is sequential reads.</p>\n<p>The producer chooses the partition for each record:</p>\n<ul><li><strong>With a key</strong> (for example <code>order_id</code> or <code>user_id</code>), the default partitioner computes <code>murmur2(key) mod numPartitions</code>. The same key always lands in the same partition, so all events for that key are in order.</li>\n<li><strong>Without a key</strong>, the producer spreads records across partitions (the modern “sticky” partitioner fills a batch for one partition, then moves on), which maximises throughput but gives no ordering between records.</li></ul>\n<p><strong>Ordering is only per partition.</strong> If you need “all events for an order in order,” key by order ID. If you need “all events in the world in order,” you need one partition, and you are back to single-machine throughput.</p>\n<div class=\"callout warn\"><strong>Adding partitions moves keys</strong><p>The partitioner is hash mod N, <em>not</em> consistent hashing. Going from 12 to 16 partitions changes the target partition for most keys. Old records stay where they were, and new records for the same key go somewhere else, so a consumer may see a key's new event before it has finished the old ones. Kafka never moves existing data. Pick a partition count with growth headroom up front, and if you must grow, plan a migration (pause producers for affected keys, or create a new topic and switch over).</p></div>\n<p><strong>Hot keys</strong> are the other trap. If one celebrity account produces 30% of events and you key by account, one partition gets 30% of the load while the others idle. Options: key by something finer (account + conversation), or split a known hot key with a suffix (<code>acct42#0</code> … <code>acct42#7</code>) and accept that its events are no longer totally ordered.</p>\n<div class=\"callout tip\"><strong>Worked example: choosing a partition count</strong><p>You expect 50,000 events/s of about 1 KB each: 50 MB/s. At roughly 10 MB/s per partition, throughput alone needs <strong>at least 5</strong> partitions. But each event takes 5 ms to process, so one consumer handles 1 ÷ 0.005 = 200 events/s. To keep up you need 50,000 ÷ 200 = <strong>250 consumers</strong>, and in a classic consumer group each needs its own partition, so you need <strong>at least 250 partitions</strong>. Add headroom for 2× growth and you might pick 512. Parallelism, not bytes, usually decides the count. (Alternatives: make processing faster, process records concurrently inside each consumer while preserving per-key order, or use share groups.)</p></div>\n<p>More partitions are not free: each one is a set of open files on its leader and followers, more replication traffic, and more work during leader elections and rebalances. Thousands of partitions per cluster are normal; millions need care (LinkedIn runs about 7 million across 100+ clusters).</p>"
+    },
+    {
+      "id": "consumer-groups",
+      "heading": "Consumer groups, offsets, lag and rebalancing",
+      "body": "<p>A <strong>consumer group</strong> is a set of consumers that share the work of reading a topic. Kafka assigns each partition to exactly one consumer in the group. With 6 partitions and 3 consumers, each gets 2. With 6 partitions and 8 consumers, two consumers sit idle. Different groups are completely independent: billing and search each get every record, at their own pace, with their own offsets.</p>\n<p>As a consumer processes records, it <strong>commits</strong> its offset back to Kafka (into an internal topic). If it crashes, the partition is reassigned and the new owner resumes from the last committed offset. When you commit relative to processing decides your delivery semantics, exactly as in Topic 4.1:</p>\n<ul><li>Commit <em>before</em> processing: a crash skips records, so <strong>at-most-once</strong>.</li>\n<li>Commit <em>after</em> processing: a crash reprocesses everything since the last commit, so <strong>at-least-once</strong>. This is the normal choice, with idempotent handlers.</li></ul>\n<p><strong>Lag</strong> is how far behind a group is: <code>lag = log-end offset − committed offset</code>, per partition. It is <em>the</em> health metric for a stream, the equivalent of age of oldest message.</p>\n<div class=\"callout tip\"><strong>Worked example: lag and catch-up</strong><p>Partition 3's log-end offset is 1,050,000 and the search group has committed 1,020,000, so lag is <strong>30,000</strong> records. Producers write 1,500/s to that partition and the consumer can do 2,000/s. It closes the gap at 500/s, so catch-up takes 30,000 ÷ 500 = <strong>60 s</strong>. In time terms, the consumer is about 30,000 ÷ 1,500 = 20 s behind real time. If lag keeps growing, the consumer is under-provisioned: add consumers (up to the partition count) or make processing faster.</p></div>\n<p><strong>Rebalancing</strong> happens when a consumer joins, leaves, crashes or misses heartbeats: partitions are reassigned. In the original “eager” protocol, every consumer gave up all its partitions and stopped while the group agreed on a new assignment, a stop-the-world pause on every deploy. Incremental cooperative rebalancing, and the new consumer group protocol (KIP-848) generally available in Kafka 4.0, move only the partitions that need to move and let the rest keep working. Even so, keep handlers fast and avoid long pauses between polls: a consumer that does not poll within <code>max.poll.interval.ms</code> (5 minutes by default) is considered dead and triggers a rebalance.</p>",
+      "diagram": "outbox-to-groups"
+    },
+    {
+      "id": "replication-durability",
+      "heading": "Replication, ISR and the acks=all trap",
+      "body": "<p>Each partition has a <strong>replication factor</strong> (RF), usually 3: one <strong>leader</strong> replica that takes all writes and two <strong>followers</strong> on other brokers that copy it by fetching from the leader. The <strong>in-sync replica set (ISR)</strong> is the leader plus the followers that are caught up (within <code>replica.lag.time.max.ms</code>, 30 s by default). If the leader dies, a new leader is chosen from the ISR, so no acknowledged write is lost.</p>\n<p>Three settings decide how safe a write is:</p>\n<ul><li><strong>Producer <code>acks</code>.</strong> <code>0</code>: fire and forget. <code>1</code>: the leader has it (lost if the leader dies before followers copy it). <code>all</code>: every replica currently in the ISR has it. Since Kafka 3.0 the producer defaults to <code>acks=all</code> with idempotence enabled.</li>\n<li><strong>Broker/topic <code>min.insync.replicas</code>.</strong> The minimum ISR size for an <code>acks=all</code> write to succeed. <em>It defaults to 1.</em> If two followers fall out of the ISR, <code>acks=all</code> is satisfied by the leader alone, and a leader crash then loses data. Set it to 2 with RF=3: writes keep working with one broker down, and fail loudly (rather than silently becoming unsafe) with two down.</li>\n<li><strong><code>unclean.leader.election.enable=false</code></strong> (the default). It prevents an out-of-sync replica from becoming leader, which would erase acknowledged records in exchange for availability.</li></ul>\n<p>Consumers can only read up to the <strong>high-watermark</strong>, the highest offset that every ISR member has. That is why a consumer never sees a record that might vanish in a failover.</p>\n<p>Durability costs throughput. In Jay Kreps' 2014 benchmark on three commodity machines, a single producer did 786,980 records/s with asynchronous 3× replication and 421,823 records/s with synchronous (acks=all) replication, at a median end-to-end latency around 2 ms. Three producers with asynchronous replication together reached about 2 million writes/s. Batching (<code>linger.ms</code>, <code>batch.size</code>) wins much of that back.</p>\n<p>Who decides leaders? Historically ZooKeeper. Since KIP-500, Kafka has its own Raft-based metadata quorum, <strong>KRaft</strong>, and Kafka 4.0 (March 2025) is the first release with ZooKeeper removed entirely. One fewer distributed system to run.</p>",
+      "diagram": "acks-all-write"
+    },
+    {
+      "id": "why-fast",
+      "heading": "Why Kafka is fast (and where the folklore is wrong)",
+      "body": "<p>Kafka's speed comes from leaning on what hardware and the operating system already do well, rather than clever data structures:</p>\n<ol><li><strong>Sequential appends.</strong> Writes only ever go to the end of the active segment file. Disks and SSDs are much faster at large sequential writes than at random small ones, and there is no B-tree to update.</li>\n<li><strong>The OS page cache.</strong> Kafka writes to the filesystem and lets the kernel cache recent data in RAM. A consumer that is caught up reads records that were just written, straight from memory, with no disk read at all. Kafka does not fsync each message; durability comes from replication across machines.</li>\n<li><strong>Batching and compression.</strong> Producers group records into batches per partition and compress the whole batch (lz4 or zstd). Brokers store and forward the compressed batch as is, and consumers decompress. Fewer, bigger network requests and disk writes.</li>\n<li><strong>Zero-copy transfer.</strong> To send log data to a consumer, Kafka can use the <code>sendfile</code> system call, which moves bytes from the page cache to the network socket without copying them through the application.</li></ol>\n<div class=\"callout warn\"><strong>Zero-copy and TLS do not mix</strong><p>When encryption in transit (TLS/SSL) is enabled, Kafka cannot use <code>sendfile</code>, because the bytes must pass through user-space TLS code to be encrypted. Most production clusters encrypt, so treat “zero-copy at line rate” as a plaintext-only benefit. Batching and the page cache still carry most of the performance.</p></div>\n<p>Also be careful with “O(1) reads”. Locating an offset is a binary search over a sparse index (cheap, but logarithmic), followed by sequential reads. The accurate claim is “cheap seek, then sequential scan,” which is what makes reading from any offset, including the beginning, practical.</p>"
+    },
+    {
+      "id": "semantics-eos",
+      "heading": "Exactly-once in Kafka, head-of-line blocking and retry topics",
+      "body": "<p>Kafka's “exactly-once semantics” (EOS) are real, but narrower than the name suggests. They are built from two pieces:</p>\n<ul><li><strong>Idempotent producer.</strong> Each producer gets a producer ID, and each batch carries a sequence number per partition. If a network blip makes the producer retry a batch the broker already wrote, the broker sees the repeated sequence number and drops the duplicate. This removes duplicates <em>caused by producer retries</em>.</li>\n<li><strong>Transactions.</strong> A consume-transform-produce application can write its output records to several partitions <em>and</em> commit its input offsets in one atomic transaction. Consumers with <code>isolation.level=read_committed</code> see either all of it or none of it.</li></ul>\n<p>Together these make a Kafka → process → Kafka pipeline (Kafka Streams, for example) exactly-once. <strong>They do not cover side effects outside Kafka.</strong> If your consumer charges a card or writes to Postgres, a crash after the charge but before the offset commit still repeats the charge. For those you are back to Topic 4.1: idempotency keys, dedupe tables, or storing the offset in the same database transaction as the result.</p>\n<p><strong>Head-of-line blocking.</strong> A consumer commits offsets in order: it cannot say “I finished 101 and 102 but not 100.” So if record 100 is slow (a payment provider taking 30 s) or poison (it always throws), everything behind it in that partition waits. On a queue, other messages just flow around a stuck one; on a log, the partition stops.</p>\n<p>The standard fixes:</p>\n<ul><li><strong>Retry topics and a DLQ topic.</strong> Kafka has <em>no native dead-letter queue</em>. Uber's well-known pattern: on failure, the consumer republishes the record to <code>orders.retry.1m</code>, commits past it, and moves on. A separate consumer reads the retry topic after the delay; repeated failures go to <code>orders.retry.10m</code> and finally <code>orders.dlq</code>, where engineers can inspect, purge or merge records back. Kafka Connect's <code>errors.deadletterqueue.topic.name</code> does something similar, but only for sink connectors.</li>\n<li><strong>Parallel processing with out-of-order acks.</strong> A layer in front of the consumer (Uber's Consumer Proxy pushes records to services over gRPC, or a library like Confluent's parallel consumer) tracks which offsets are done and commits only the contiguous prefix.</li>\n<li><strong>Share groups (KIP-932, “Queues for Kafka”).</strong> Consumers in a share group cooperatively read the <em>same</em> partitions, acknowledge records individually, and the broker tracks delivery counts and redelivers after a lock timeout, much like an SQS lease. They were early access in Kafka 4.0, preview in 4.1, and production-ready in 4.2 (February 2026). They lift the “consumers ≤ partitions” limit for queue-style work, at the cost of per-key ordering.</li></ul>"
+    },
+    {
+      "id": "retention-ecosystem",
+      "heading": "Retention, compaction and when not to use Kafka",
+      "body": "<p>Kafka removes old data in one of two ways, configured per topic:</p>\n<ul><li><strong>Time or size retention</strong> (<code>retention.ms</code>, default 7 days; <code>retention.bytes</code>). Whole old segments are deleted. Use this for event streams: clicks, orders, logs. Your replay window equals the retention period, so set it longer than your worst plausible outage plus time to fix a bug.</li>\n<li><strong>Log compaction</strong> (<code>cleanup.policy=compact</code>). Kafka keeps at least the <em>latest</em> record for each key and discards older ones; a record with a null value (a <em>tombstone</em>) deletes the key. The topic becomes a changelog of current state, for example the latest profile per user, which a new service can read from the start to rebuild a table.</li></ul>\n<p><strong>Tiered storage</strong> (generally available since Kafka 3.9) moves older segments to object storage such as S3, so long retention no longer means huge broker disks.</p>\n<div class=\"callout tip\"><strong>Worked example: retention storage</strong><p>50 MB/s for 7 days is 50 × 86,400 × 7 ≈ 30 TB of data. With RF=3 that is about <strong>90 TB</strong> of broker disk before compression. At a 4:1 zstd ratio on JSON-like payloads, about 23 TB. Doubling retention doubles it, which is often where tiered storage pays off.</p></div>\n<p>Around the core, an ecosystem has grown: <strong>Kafka Connect</strong> and <strong>Debezium</strong> move data in and out (CDC from databases, sinks to warehouses); a <strong>schema registry</strong> with Avro or Protobuf keeps producers and consumers compatible as event shapes evolve; <strong>Kafka Streams</strong> and <strong>Flink</strong> process streams statefully. Alternatives with the same log model include Apache Pulsar, Redpanda, Amazon Kinesis and S3-backed designs such as WarpStream.</p>\n<p><strong>When not to use Kafka:</strong> one consumer type, no replay, low volume, or a need for per-message delays, priorities, TTLs or easy DLQs. Then SQS, RabbitMQ or a Postgres job table (Topic 4.1) gives you more features with less operating cost. Kafka shines when many teams consume the same facts and history matters.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "outbox-to-groups",
+      "type": "dataflow",
+      "title": "Outbox to CDC to Kafka to independent consumer groups",
+      "caption": "The service writes only to its own database; Debezium publishes committed outbox rows. Three groups read the same topic with their own offsets and lag, a late group replays history, and the DLQ topic is something the consumer writes, not a broker feature."
+    },
+    {
+      "id": "acks-all-write",
+      "type": "sequence",
+      "title": "acks=all with min.insync.replicas=2: when is a write safe?",
+      "caption": "Followers pull from the leader. The producer gets its ack, and consumers can read the records, only once the in-sync replicas have them and the high-watermark moves."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "LinkedIn: Kafka's birthplace",
+      "scenario": "LinkedIn needed to move activity events, metrics and database changes between hundreds of systems, and point-to-point pipelines did not scale.",
+      "how": "<p>They built Kafka as a shared, partitioned, replicated log that every system writes to once and reads from independently. By 2019 they reported more than 100 clusters, over 4,000 brokers, 100,000+ topics, 7 million partitions and over 7 trillion messages per day. The trade-off is operating a large, stateful platform with dedicated teams for it.</p>"
+    },
+    {
+      "name": "Uber: retry topics and DLQs on Kafka",
+      "scenario": "Uber's payment-related consumers could not simply retry a failing record in place: that blocked every record behind it in the partition.",
+      "how": "<p>Failed records are republished to a ladder of retry topics with increasing delays, and finally to a dead-letter topic that supports listing, purging and merging records back after a fix. The main partition keeps flowing. The trade-off is that a retried record is processed out of order relative to later records with the same key. See <a href='https://www.uber.com/blog/reliable-reprocessing/'>Uber's write-up</a>.</p>"
+    },
+    {
+      "name": "Uber Consumer Proxy",
+      "scenario": "Many Uber services wanted queue-like semantics (per-message acks, parallelism beyond partition count) on top of Kafka, and one slow payment provider could delay unrelated payments sharing a partition.",
+      "how": "<p>A proxy consumes from Kafka and pushes records to services over gRPC, tracks acknowledgements out of order, commits only the contiguous prefix, and routes failures to a DLQ. It gave services more consumers than partitions years before Kafka's share groups did the same natively.</p>"
+    },
+    {
+      "name": "Shopify: CDC from a sharded monolith",
+      "scenario": "Shopify needed every change in its large sharded MySQL monolith available to other systems as events, without making application code dual-write.",
+      "how": "<p>They capture changes from the database logs with Debezium on Kafka Connect and publish them to Kafka topics that downstream consumers read. The database stays the source of truth and the log carries its changes, which is the outbox/CDC idea at scale. The trade-off is running CDC infrastructure and handling schema changes carefully.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Queue or log?",
+    "headers": [
+      "Need",
+      "Queue (SQS, RabbitMQ)",
+      "Log (Kafka)"
+    ],
+    "rows": [
+      [
+        "Many independent consumers",
+        "One queue (copy) per consumer",
+        "One copy, one offset per group"
+      ],
+      [
+        "Replay / backfill",
+        "Impossible after ack",
+        "Reset offsets within retention"
+      ],
+      [
+        "Ordering",
+        "Per message group (FIFO) at modest rates",
+        "Per partition at very high rates"
+      ],
+      [
+        "Per-message retry, delay, DLQ",
+        "Built in",
+        "Build it: retry/DLQ topics, or share groups"
+      ],
+      [
+        "Parallelism",
+        "Add workers freely",
+        "≤ partitions per classic group"
+      ],
+      [
+        "Operations",
+        "Fully managed options, little tuning",
+        "Partitions, replication, rebalances to manage"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Default retention",
+      "value": "7 days",
+      "note": "log.retention.hours=168"
+    },
+    {
+      "label": "Practical per-partition throughput",
+      "value": "≈ 10 MB/s",
+      "note": "≈ 10,000 msgs/s at 1 KB (Uber)"
+    },
+    {
+      "label": "Kreps 2014 benchmark",
+      "value": "≈ 2M writes/s on 3 machines",
+      "note": "single producer: 787K/s async vs 422K/s sync 3× replication"
+    },
+    {
+      "label": "min.insync.replicas default",
+      "value": "1",
+      "note": "set 2 with RF=3 for real acks=all durability"
+    },
+    {
+      "label": "LinkedIn scale (2019)",
+      "value": "7 trillion msgs/day",
+      "note": "100+ clusters, 7M partitions"
+    },
+    {
+      "label": "Kafka 4.0 / 4.2",
+      "value": "Mar 2025 / Feb 2026",
+      "note": "ZooKeeper removed / share groups production-ready"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Leaving min.insync.replicas at 1 and trusting acks=all",
+      "fix": "With a shrunken ISR, acks=all is satisfied by the leader alone. Use RF=3 and min.insync.replicas=2."
+    },
+    {
+      "mistake": "Increasing partitions on a topic that relies on per-key ordering",
+      "fix": "hash mod N remaps keys. Over-provision partitions up front, or migrate to a new topic deliberately."
+    },
+    {
+      "mistake": "Retrying a failing record in place forever",
+      "fix": "It blocks its partition. Republish to delayed retry topics and a DLQ topic, then commit past it."
+    },
+    {
+      "mistake": "Assuming Kafka EOS makes external side effects exactly-once",
+      "fix": "EOS covers Kafka-to-Kafka. For databases and APIs, use idempotency keys or store offsets with the result in one transaction."
+    },
+    {
+      "mistake": "Picking partition count from bytes alone",
+      "fix": "Compute consumers needed = rate × processing time; with classic groups you need at least that many partitions."
+    }
+  ],
+  "interview": "<p>When you introduce Kafka, say why a log rather than a queue: several consumers, replay, or very high ordered throughput. Then show the mechanics: key by the entity whose order matters (order_id), size partitions from consumer parallelism (rate × processing time) with headroom because adding partitions remaps keys, use RF=3 with acks=all and min.insync.replicas=2, monitor consumer lag, and handle failures with retry and DLQ topics because Kafka has no native DLQ. If asked about exactly-once, explain that EOS covers Kafka-to-Kafka and that external effects still need idempotency.</p>",
+  "quiz": [
+    {
+      "q": "Why does adding a fifth consumer group to a Kafka topic cost almost nothing, while adding a fifth consumer service to a queue-based design costs a whole extra queue?",
+      "a": "<p>A queue tracks state per message and deletes on ack, so each consumer service needs its own copy of every message (its own queue). A log keeps one copy of each record for the retention period and each consumer group stores only its committed offset per partition. A new group adds a handful of integers and some read bandwidth, which the page cache often serves from memory, not another copy of the data.</p>"
+    },
+    {
+      "q": "A topic has 12 partitions and per-user ordering matters. Traffic doubles, so someone proposes going to 24 partitions. What goes wrong?",
+      "a": "<p>The default partitioner is murmur2(key) mod partition count. Changing 12 to 24 moves about half of the keys to a different partition. Old events for a user remain in the old partition, and new events go to the new one, so a consumer can process a user's new event before finishing their older ones, breaking per-user order during the transition. Existing data is never moved. Safer options: provision more partitions from the start, or create a new 24-partition topic and switch producers and consumers over in a controlled way after the old topic drains.</p>"
+    },
+    {
+      "q": "You need to handle 20,000 events/s and each event takes 10 ms to process. How many partitions do you need for a classic consumer group, and why?",
+      "a": "<p>One consumer processing serially handles 1 ÷ 0.010 = 100 events/s. To keep up you need 20,000 ÷ 100 = 200 consumers. In a classic group each partition is read by exactly one consumer, so extra consumers beyond the partition count idle: you need at least 200 partitions, plus headroom (say 256–400) because adding partitions later remaps keys. Alternatives: process concurrently within a consumer while keeping per-key order, speed up the handler, or use share groups if ordering is not required.</p>"
+    },
+    {
+      "q": "A cluster has RF=3, producers use acks=all, and min.insync.replicas is left at its default. Two followers fall behind and leave the ISR, then the leader's disk fails. What happens to recently acknowledged writes?",
+      "a": "<p>min.insync.replicas defaults to 1, so once the ISR shrank to just the leader, acks=all writes were acknowledged with only one copy. When the leader fails, those records exist nowhere else. If unclean leader election is disabled, the partition stays unavailable; if it is enabled, an out-of-date follower becomes leader and the acknowledged records are lost for good. With min.insync.replicas=2, those writes would have been rejected (NotEnoughReplicas) instead of silently becoming unsafe.</p>"
+    },
+    {
+      "q": "Your consumer reads orders, charges a card via an external API, and commits offsets. You enable Kafka transactions. Are charges now exactly-once?",
+      "a": "<p>No. Kafka's exactly-once semantics make the atomic unit “write to Kafka topics + commit consumer offsets.” The card charge happens in an external system, outside the transaction. If the consumer crashes after charging but before the offset commit, it will reprocess the record and charge again. You still need an idempotency key per order (for example event_id) sent to the payment provider, or a dedupe table in your own database written with the result.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Run Kafka locally and measure ordering, lag, replay and durability",
+    "lang": "Docker + Python (confluent-kafka) / Go / Java",
+    "goal": "<p>Start a 3-broker KRaft Kafka cluster in Docker, then use small scripts to see per-partition ordering, consumer-group assignment, lag, replay by offset reset, and what acks and min.insync.replicas really do when a broker dies.</p>",
+    "steps": [
+      "Start a 3-broker Kafka 4.x cluster in KRaft mode with Docker Compose (the official <code>apache/kafka</code> image documents a multi-node setup). Create topic <code>orders</code> with 6 partitions and RF=3, and set <code>min.insync.replicas=2</code> on it.",
+      "Write a producer that sends 100,000 records keyed by <code>order_id</code> (1,000 distinct IDs) with a per-key sequence number in the value. Write a consumer that asserts sequence numbers per key never go backwards. Confirm it passes.",
+      "Start 3 consumers in group <code>billing</code> and print their partition assignments. Start a 7th consumer in a 6-partition group and observe that one sits idle. Kill one consumer and watch the rebalance move its partitions.",
+      "Stop group <code>search</code> while producing at a steady rate. Use <code>kafka-consumer-groups.sh --describe</code> to read per-partition lag, restart the group, and record how long lag takes to return to zero. Compare with lag ÷ (consume rate − produce rate).",
+      "Reset group <code>search</code> to an earlier time with <code>--reset-offsets --to-datetime</code> and replay. Confirm group <code>billing</code>'s offsets are untouched.",
+      "Durability: produce with <code>acks=all</code> while stopping two of the three brokers. Observe <code>NotEnoughReplicas</code> errors instead of silent success. Then set the topic's <code>min.insync.replicas=1</code>, repeat, and explain why writes now succeed and what that risks.",
+      "Make one record a poison pill. Implement a retry topic (<code>orders.retry</code>) and a DLQ topic (<code>orders.dlq</code>) in your consumer, and confirm the main partition keeps moving."
+    ],
+    "checks": [
+      "Per-key ordering assertion passes on 100,000 records across 6 partitions.",
+      "Measured lag catch-up time matches your calculation within about 20%.",
+      "Replaying group search does not change group billing's committed offsets.",
+      "With min.insync.replicas=2 and two brokers down, acks=all produce calls fail loudly rather than succeed."
+    ]
+  },
+  "keyTakeaways": [
+    "A log stores facts once and lets every consumer group track its own offset, which makes new consumers cheap and replay a bookmark change.",
+    "Order exists only within a partition; key by the entity whose order matters, and remember hash mod N means adding partitions moves keys.",
+    "Partition count is usually set by consumer parallelism (rate × processing time), and lag is the health metric to watch.",
+    "Durable writes need RF=3, acks=all and min.insync.replicas=2; the broker default of 1 quietly undermines acks=all.",
+    "Kafka's exactly-once covers Kafka-to-Kafka only, and it has no native DLQ: build retry and DLQ topics, or use share groups for queue-style work."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "Apache Kafka Fundamentals You Should Know",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=-RDyEFvnTXI",
+        "note": "Concise visual overview of topics, partitions and groups."
+      },
+      {
+        "title": "How Kafka Actually Achieves Exactly-Once Semantics",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=iRhDCIzhm4A",
+        "note": "Idempotent producers and transactions, and what EOS really covers."
+      },
+      {
+        "title": "Apache Kafka: a Distributed Messaging System for Log Processing",
+        "channel": "Gaurav Sen",
+        "url": "https://www.youtube.com/watch?v=hNDjd9I_VGA",
+        "note": "A walk-through of the original Kafka paper."
+      },
+      {
+        "title": "\"Turning the database inside out with Apache Samza\" by Martin Kleppmann",
+        "channel": "Strange Loop Conference",
+        "url": "https://www.youtube.com/watch?v=fU9hR3kiOK0",
+        "note": "Why a log can be the source of truth for derived data."
+      }
+    ],
+    "read": [
+      {
+        "title": "When You Increase Kafka Partitions",
+        "source": "arpitbhayani.me",
+        "url": "https://arpitbhayani.me/blogs/kafka-partitions",
+        "note": "Key remapping, ordering and rebalancing when partitions change."
+      },
+      {
+        "title": "Benchmarking Apache Kafka: 2 Million Writes Per Second (On Three Cheap Machines)",
+        "source": "LinkedIn Engineering (Jay Kreps)",
+        "url": "https://engineering.linkedin.com/kafka/benchmarking-apache-kafka-2-million-writes-second-three-cheap-machines",
+        "note": "Real numbers for the replication vs throughput trade."
+      },
+      {
+        "title": "Kafka design: persistence, efficiency and replication",
+        "source": "Apache Kafka docs",
+        "url": "https://kafka.apache.org/42/design/design/",
+        "note": "The page cache, sendfile (and its TLS caveat) and ISR replication."
+      },
+      {
+        "title": "Exactly-once Semantics is Possible: Here's How Apache Kafka Does it",
+        "source": "Confluent",
+        "url": "https://www.confluent.io/blog/exactly-once-semantics-are-possible-heres-how-apache-kafka-does-it/",
+        "note": "The idempotent producer and transactions explained by their designers."
+      }
+    ]
+  }
+}

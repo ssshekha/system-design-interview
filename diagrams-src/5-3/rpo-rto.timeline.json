@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "diagram_type": "timeline",
+  "meta": { "title": "RPO and RTO on one incident: restore a 2 TB database with PITR", "output": "rpo-rto.html", "evidence": "illustrative", "timezone": "UTC", "quality_profile": "showcase" },
+  "lanes": [
+    { "id": "backup", "label": "Backups" },
+    { "id": "incident", "label": "Incident" },
+    { "id": "recovery", "label": "Recovery" }
+  ],
+  "events": [
+    { "id": "snap", "at": "2026-03-10T02:00:00Z", "title": "Nightly base backup", "detail": "Full physical snapshot of the 2 TB database. Alone it gives RPO = up to 24 h.", "lane": "backup", "kind": "change" },
+    { "id": "wal", "at": "2026-03-10T13:59:00Z", "title": "Last WAL segment archived", "detail": "WAL (write-ahead log) is shipped to object storage every minute. This is the newest recoverable point.", "lane": "backup", "kind": "change" },
+    { "id": "drop", "at": "2026-03-10T14:00:00Z", "title": "Disaster: bad migration drops a table", "detail": "Replicas copy the DROP instantly. Only backups remember the old data.", "lane": "incident", "kind": "alert" },
+    { "id": "detect", "at": "2026-03-10T14:12:00Z", "title": "Detected and declared", "detail": "Alerts fire, on-call confirms data loss and stops writes. Detection is part of RTO.", "lane": "incident", "kind": "alert" },
+    { "id": "restore", "at": "2026-03-10T14:25:00Z", "title": "Start restoring base backup", "detail": "2 TB / 200 MB/s = about 2.8 h of pure copy time.", "lane": "recovery", "kind": "action" },
+    { "id": "replay", "at": "2026-03-10T17:15:00Z", "title": "Replay WAL to 13:59:30", "detail": "PITR: roll forward 12 h of WAL, stopping just before the bad statement.", "lane": "recovery", "kind": "action" },
+    { "id": "back", "at": "2026-03-10T18:00:00Z", "title": "Verified and serving again", "detail": "Row counts and checksums pass; traffic resumes. RTO achieved = 4 h, RPO = about 1 min.", "lane": "recovery", "kind": "recovery" }
+  ],
+  "cards": [
+    { "dot": "amber", "title": "RPO: look back", "items": ["Data lost = disaster time minus newest recoverable point", "With WAL archiving: about 1 min. Snapshot only: 12 h"] },
+    { "dot": "cyan", "title": "RTO: look forward", "items": ["Downtime = detect + decide + restore + replay + verify", "Here 4 h. Need 1 h? Restore will never get there: keep a warm standby"] }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Stage 4 map: queues, logs and push around one order",
+    "output": "stage-map.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "user", "type": "frontend", "label": "User", "sublabel": "places an order",
+      "explanation": "Gets a fast answer (202 Accepted or 201 Created) because slow work no longer happens inside the request." },
+    { "id": "api", "type": "backend", "label": "Order API", "sublabel": "records intent",
+      "explanation": "Writes the order and an outbox event in one local transaction, then returns. Everything else happens asynchronously." },
+    { "id": "db", "type": "database", "label": "DB + outbox", "sublabel": "one transaction",
+      "explanation": "The single place where the fact 'order 81 was placed' is first committed. Relays read from here, so no event is lost or invented." },
+    { "id": "queue", "type": "messagebus", "label": "Work queue", "sublabel": "4.1: lease, ack, DLQ",
+      "explanation": "Topic 4.1. Each job goes to one worker, is hidden while leased, deleted on ack and dead-lettered after repeated failure." },
+    { "id": "workers", "type": "backend", "label": "Email workers", "sublabel": "idempotent",
+      "explanation": "Competing consumers. They dedupe by message ID because delivery is at-least-once." },
+    { "id": "log", "type": "messagebus", "label": "Event log", "sublabel": "4.2: Kafka partitions",
+      "explanation": "Topic 4.2. A retained, partitioned log that many consumer groups read at their own offsets, and can replay." },
+    { "id": "groups", "type": "backend", "label": "Consumer groups", "sublabel": "billing, search, analytics",
+      "explanation": "Independent readers, each tracking one offset per partition. A slow group only grows its own lag." },
+    { "id": "gateway", "type": "backend", "label": "Push gateways", "sublabel": "4.3: WebSocket / SSE",
+      "explanation": "Topic 4.3. Stateful servers holding live connections. A backplane routes each event to the gateways whose users subscribed." }
+  ],
+  "connections": [
+    { "id": "c1", "from": "user", "to": "api", "label": "POST /orders", "variant": "emphasis" },
+    { "id": "c2", "from": "api", "to": "db", "label": "1 txn", "variant": "emphasis" },
+    { "id": "c3", "from": "db", "to": "queue", "label": "relay job", "variant": "dashed" },
+    { "id": "c4", "from": "queue", "to": "workers", "label": "lease" },
+    { "id": "c5", "from": "db", "to": "log", "label": "CDC events", "variant": "dashed" },
+    { "id": "c6", "from": "log", "to": "groups", "label": "offsets" },
+    { "id": "c7", "from": "log", "to": "gateway", "label": "status events" },
+    { "id": "c8", "from": "gateway", "to": "user", "label": "order shipped", "variant": "emphasis" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "One thread through the stage", "items": ["Delivery is at-least-once everywhere", "So every consumer must be idempotent"] }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "One primary, read replicas, a pooler and a failover controller", "output": "replication-topology.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "app", "type": "backend", "label": "App fleet", "sublabel": "200 pods x 10 conns",
+      "explanation": "Hundreds of app processes, each with its own small driver pool. Left alone they would open thousands of database connections." },
+    { "id": "router", "type": "backend", "label": "Read/write router", "sublabel": "app code, driver or SQL proxy",
+      "explanation": "Decides where each query goes: writes and read-your-writes reads to the primary, other reads to a replica that is caught up enough. This is application logic, a smart driver, or a SQL-aware proxy such as ProxySQL. It is not PgBouncer." },
+    { "id": "pooler", "type": "cloud", "label": "Pooler", "sublabel": "PgBouncer, transaction mode",
+      "explanation": "Multiplexes thousands of client connections onto a few dozen real server connections. It does not parse SQL, split reads from writes or track replication position. Transaction mode breaks session state such as SET and advisory locks." },
+    { "id": "primary", "type": "database", "label": "Primary", "sublabel": "all writes, WAL source",
+      "explanation": "The only node that accepts writes. Every write is recorded in its WAL, which streams to the replicas. Its write throughput is the ceiling for the whole cluster: replicas do not raise it." },
+    { "id": "sync", "type": "database", "label": "Sync standby", "sublabel": "same region, other AZ",
+      "explanation": "Commit waits until this standby confirms it has the WAL, so a primary crash loses nothing. If the standby itself dies, the primary must either block writes or fall back to async: decide which in advance." },
+    { "id": "rep1", "type": "database", "label": "Read replica 1", "sublabel": "async, lag ~ms to s",
+      "explanation": "Replays the primary's WAL a little behind. Serves reads that can tolerate slightly stale data. Lag grows during bulk writes, long queries on the replica, or network trouble." },
+    { "id": "rep2", "type": "database", "label": "Read replica 2", "sublabel": "async, lag ~ms to s",
+      "explanation": "A second copy for more read capacity. Every replica replays 100% of the writes, so adding replicas scales reads only." },
+    { "id": "ctl", "type": "security", "label": "Failover controller", "sublabel": "Patroni / orchestrator / RDS",
+      "explanation": "Health-checks the primary. On failure it promotes the most caught-up standby, fences the old primary so it cannot accept writes (avoiding split brain), and repoints clients via DNS, a VIP or the proxy." }
+  ],
+  "connections": [
+    { "id": "a-r", "from": "app", "to": "router", "label": "SQL", "variant": "emphasis" },
+    { "id": "r-p", "from": "router", "to": "pooler", "label": "pick target" },
+    { "id": "p-pr", "from": "pooler", "to": "primary", "label": "writes", "variant": "emphasis" },
+    { "id": "p-r1", "from": "pooler", "to": "rep1", "label": "reads" },
+    { "id": "p-r2", "from": "pooler", "to": "rep2", "label": "reads" },
+    { "id": "pr-s", "from": "primary", "to": "sync", "label": "WAL, wait for ack", "variant": "emphasis" },
+    { "id": "pr-r1", "from": "primary", "to": "rep1", "label": "WAL async", "variant": "dashed" },
+    { "id": "pr-r2", "from": "primary", "to": "rep2", "label": "WAL async", "variant": "dashed" },
+    { "id": "c-pr", "from": "ctl", "to": "primary", "label": "health + fence", "variant": "security" },
+    { "id": "c-s", "from": "ctl", "to": "sync", "label": "promote", "variant": "security" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "What this scales", "items": ["Reads: add replicas", "Connections: the pooler", "Availability: standby + failover"] },
+    { "dot": "rose", "title": "What it does not", "items": ["Writes: still one primary", "Freshness: async replicas lag", "Data size: every node holds everything"] }
+  ]
+}

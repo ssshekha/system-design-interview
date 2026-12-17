@@ -1,0 +1,360 @@
+{
+  "id": "3.2",
+  "stage": 3,
+  "slug": "populating-and-scaling-caches",
+  "title": "Populating and Scaling Caches",
+  "summary": "How data gets into a cache and stays correct: cache-aside vs write-through vs write-behind, invalidation races and their fixes, and sharding, replicas and hot keys.",
+  "readingMinutes": 24,
+  "level": "core",
+  "prerequisites": [
+    "3.1",
+    "2.3"
+  ],
+  "learningGoals": [
+    "Compare cache-aside, read-through, write-through, write-behind, write-around and refresh-ahead on both the read and the write path",
+    "Explain why both \"delete then update\" and \"update then delete\" can leave a stale value, and trace the race step by step",
+    "Choose a fix from the ladder: TTL, leases or versioned fills, change data capture, and measurement",
+    "Scale a cache tier with sharding and replicas, and calculate why sharding does not fix a hot key"
+  ],
+  "hook": "<p>A user changes their display name from \"Ana\" to \"Bea\". The write succeeds, the app deletes the cache key, and the user refreshes the page. It still says \"Ana\". It says \"Ana\" for the next hour, until the TTL runs out. Support gets a ticket; nobody can reproduce it.</p>\n<p>What happened takes 3 milliseconds to describe. A second request had missed the cache a moment earlier, read \"Ana\" from the database, and then paused for a garbage collection. While it was paused, the update committed and the delete ran. Then the paused request woke up and wrote \"Ana\" back into the now-empty cache. The code was correct line by line. The bug is in the timing between two systems that share no transaction.</p>\n<p>Uber has described exactly this kind of failure, a value a year old served for a full one-hour TTL. At 40 million reads per second, a one-in-a-million race happens 40 times a second. This chapter is about how data enters a cache, how to keep it honest, and how to grow the cache tier when one node is not enough.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>The whiteboard menu</strong><p>A café keeps its real menu and prices in the manager's spreadsheet, and copies today's specials onto a whiteboard by the door. Customers read the whiteboard (the cache) because it is right there. When the manager changes a price, someone has to wipe the old one off the board.</p><p>Now picture two staff members. One reads the spreadsheet, gets distracted by a delivery, and walks to the board two minutes later. Meanwhile the manager changed the price and wiped the board. The distracted one now writes the <em>old</em> price on a clean board. Nobody did anything wrong; the board is still wrong. Fixing this means giving the board a way to reject old writes, such as \"only write a price if it is stamped with a newer version than the last wipe.\"</p></div>\n<p>The mental model: a cache is a second copy with no shared transaction with the source. Every population strategy is a choice about <em>when</em> the copy is written and <em>who</em> writes it, and every one has a window where the two copies disagree. Your job is to make that window short, rare, and measured.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Delete the invalidation logic entirely: cache-aside with a TTL and nothing else. Writes go to the database; the cache catches up when the entry expires. For product descriptions with a 5-minute TTL, that is often fine, and it has no race to get wrong.</p>\n<p>What forces more back is a product requirement with a number. \"A user who edits their profile must see the change on the next page load\" means staleness under one second for that user. \"Price changes must be visible within 10 seconds\" rules out a 5-minute TTL. And if you shorten TTLs to meet those targets, the hit ratio falls and database load rises (3.1). Explicit invalidation exists so you can keep long TTLs <em>and</em> fresh data.</p>",
+    "essence": "<p>Two copies of the same data live in two systems with no atomic commit between them. Any update protocol has a window in which they disagree. The design question is <strong>how long that window can last, and who can observe it</strong>.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Write-through gives strong consistency.\" It writes cache and database as two separate, non-transactional steps; either can fail, and concurrent writers can apply them in different orders. On the happy path it gives read-your-writes, not strong consistency.",
+        "\"Update the database, then delete the key, and you are consistent.\" It is the best simple default, but a slow reader can still refill the old value after the delete.",
+        "\"Stale reads are permanent.\" With a TTL, staleness is bounded by the TTL. It is only unbounded if keys have no TTL.",
+        "\"More shards fix any hot spot.\" One key always lives on one shard, so sharding adds capacity but cannot spread a single hot key."
+      ],
+      "kept": [
+        "There is no atomic commit spanning Redis and MySQL.",
+        "Network messages and processes can be delayed or paused for arbitrary amounts of time, so operations from different requests can interleave in any order.",
+        "Deletes are idempotent (doing one twice is harmless); sets are not order-safe (an old set arriving late overwrites a newer state).",
+        "One cache node has finite RAM and network bandwidth."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "Redis Cluster maps keys to 16,384 hash slots with CRC16(key) mod 16384",
+        "why": "Capacity scales by moving slots between nodes, but one key is always in one slot on one primary."
+      },
+      {
+        "fact": "A 25 Gbit/s network card moves about 3 GB/s",
+        "why": "A 100 KB hot value read from one node caps out near 30,000 reads/s, no matter how fast Redis is."
+      },
+      {
+        "fact": "Facebook memcache issues at most one lease token per key every 10 seconds",
+        "why": "One rule fixes both stale sets and thundering herds for herd-prone keys."
+      },
+      {
+        "fact": "Meta measures cache consistency as 10 nines (99.99999999%) of writes consistent within 5 minutes",
+        "why": "At this scale consistency is a measured service level, not an assumption."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: cache-aside with TTL only",
+        "text": "<p>Read the cache; on a miss read the database and fill with TTL = 5 minutes. Writes touch only the database.</p>",
+        "breaks": "After every write, readers see the old value for up to the full TTL. A user editing a profile sees their own edit disappear."
+      },
+      {
+        "title": "v1: write the database, then delete the key",
+        "text": "<p>After committing, the writer deletes the cache key so the next read refills from the database. Deletes, not sets, because deletes are idempotent and cannot apply an older value.</p>",
+        "breaks": "The rare late-fill race (a reader that read before the commit fills after the delete), deletes lost when a cache node is unreachable, and a stampede on hot keys after every delete."
+      },
+      {
+        "title": "v2: leases or versioned fills, plus coalescing",
+        "text": "<p>A fill must prove it is not older than the last invalidation: either a lease token issued on the miss and voided by the delete, or a version number that the cache compares before accepting the write.</p>",
+        "breaks": "Other services, batch jobs and admin scripts that write the database do not run your delete code. Multiple regions and replicas each need the delete."
+      },
+      {
+        "title": "v3: invalidation from change data capture",
+        "text": "<p>Tail the database's replication log (binlog or write-ahead log), turn each committed row change into an event, and have an invalidator delete the derived keys everywhere: every region, every replica, every L1.</p>",
+        "breaks": "Pipeline lag or restarts briefly widen the stale window, and you still do not know how stale the cache really is."
+      },
+      {
+        "title": "v4: measure, then scale",
+        "text": "<p>Sample writes and check the cache after a delay to measure consistency in nines. Only then lengthen TTLs. Scale the tier with shards for capacity, replicas or an L1 for hot keys, and warm-up for new clusters.</p>",
+        "breaks": "What remains is a known, measured staleness budget and capacity plan."
+      }
+    ],
+    "validate": "<ul><li><strong>Reproduce the race on purpose.</strong> In a test, use barriers to pause the reader between its database read and its cache fill, run the writer, then release the reader. Assert that no stale value survives longer than your bound.</li>\n<li><strong>Measure consistency in production.</strong> For a sample of writes, read the cache N seconds later and compare with the database. Report \"X nines of writes consistent within M minutes\", as Meta does.</li>\n<li><strong>Kill a cache node</strong> and watch database load: the surge should match your model (1/N of keys missing for N nodes).</li>\n<li><strong>Hot-key test:</strong> drive one key to 10× normal traffic and check per-node CPU and network.</li></ul>\n<p>What breaks it: a new writer that bypasses both your delete code and CDC (for example, a restore from backup), or CDC lag during a database failover.</p>"
+  },
+  "sections": [
+    {
+      "id": "lazy-vs-eager",
+      "heading": "Lazy vs eager: when does data enter the cache?",
+      "body": "<p>There are only two moments to put data in a cache:</p>\n<ul><li><strong>Lazily, on a read miss.</strong> The cache only ever holds what somebody asked for, so memory is spent on real demand. The price is that the first read of every key is slow, and a burst of first reads (a new cluster, a deploy that changes key names) all go to the database.</li>\n<li><strong>Eagerly, on write or ahead of time.</strong> You put the value in before anyone asks. The first read is fast, but you may fill memory with data nobody reads.</li></ul>\n<p>A classic eager example: a celebrity with 50 million followers publishes a post. Within seconds, millions of feeds will try to read it. Waiting for the first miss would send a stampede to the database at exactly the worst moment. Instead, the write path pushes the new post into the cache as part of publishing. You would never do that for a post by an account with 12 followers.</p>\n<p>Most systems are lazy by default and eager for a few known-hot cases.</p>"
+    },
+    {
+      "id": "patterns",
+      "heading": "The six patterns, read path and write path",
+      "body": "<p>Each pattern answers two questions: <em>who fills the cache on a read</em>, and <em>what happens on a write</em>.</p>\n<ol><li><strong>Cache-aside (look-aside).</strong> Read: the app checks the cache; on a miss it reads the database and fills the cache. Write: the app writes the database, then <strong>deletes</strong> the key. The cache is a passive store; all logic lives in the app. This is the default for Redis and Memcached, and the pattern Facebook's memcache paper describes.</li>\n<li><strong>Read-through.</strong> Same read behavior, but the cache library calls a loader function you register, so app code just calls <code>cache.get(key)</code>. Caffeine's <code>LoadingCache</code> and Shopify's IdentityCache work this way. Easier to use consistently; the logic is identical.</li>\n<li><strong>Write-through.</strong> Write: the app (or cache layer) writes the cache and the database synchronously, and the request completes after both. Reads right after a write hit a fresh value. Costs: write latency is the cache write plus the database write in series, every written value occupies memory even if never read, and if one of the two writes fails you have a partial update to clean up.</li>\n<li><strong>Write-behind (write-back).</strong> Write: update the cache and acknowledge immediately; flush to the database asynchronously, often batched. Very fast writes and good for absorbing bursts like view counters. If the cache node dies before flushing, those writes are lost unless the cache is itself durable and replicated.</li>\n<li><strong>Write-around.</strong> Write: go only to the database; do not touch the cache. The next read misses and fills. Useful for data written once and rarely read soon (logs, bulk imports) so it does not push hot data out.</li>\n<li><strong>Refresh-ahead.</strong> Reload hot keys shortly before their TTL expires, in the background. Readers never see the miss; costs extra loads for keys that might not be read again.</li></ol>\n<div class=\"callout warn\"><strong>Why delete instead of set on write?</strong><p>If two writers each <code>SET</code> the new value after committing, their sets can arrive in the opposite order to their commits, leaving the older value cached. A <code>DEL</code> carries no value, so applying it twice, or in any order, leaves the same result: an empty key that the next reader fills from the database. Facebook chose delete-on-write for this reason.</p></div>"
+    },
+    {
+      "id": "the-race",
+      "heading": "The race nobody sees in code review",
+      "body": "<p>There are two orders for \"update the database\" and \"delete the cache key\". Both can leave a stale value.</p>\n<p><strong>Delete, then update.</strong> The writer deletes the key, then commits. If a reader misses in between, it reads the <em>old</em> row from the database (the commit has not happened yet) and fills the cache with it. This window is as long as the database write, so it is common. Avoid this order.</p>\n<p><strong>Update, then delete.</strong> The writer commits, then deletes. Now consider the sequence in the diagram:</p>\n<ol><li>Reader misses the cache and reads <code>name=Ana</code> (version 1) from the database.</li>\n<li>Reader pauses: a garbage-collection pause, a slow network, a busy thread pool.</li>\n<li>Writer commits <code>name=Bea</code> (version 2) and deletes the key. The cache is empty.</li>\n<li>Reader wakes and fills the cache with <code>Ana</code>. The cache now holds version 1 until the TTL expires.</li></ol>\n<p>This needs the reader's read to happen before the commit and its fill to happen after the delete, so it is much rarer than the first order. Meta's engineering blog describes the same shape in TAO, its graph cache. Rare is not never: at millions of reads per second, rare happens many times a day.</p>\n<p>The fix in the lower half of the diagram is a <strong>lease</strong>, as in Facebook's memcache. On a miss the cache hands the reader a token bound to that key. A delete for the key voids any outstanding token. When the reader later tries to fill with a voided token, the cache rejects the write. The next reader misses again and gets the new value.</p>\n<p>A <strong>versioned fill</strong> achieves the same thing without leases: store the row's version (or commit timestamp) with the value, and let the cache accept a fill only if its version is newer than what it holds or has recorded as deleted. Uber's CacheFront does this with a small Redis Lua script that compares timestamps before writing.</p>",
+      "diagram": "fill-race"
+    },
+    {
+      "id": "fix-ladder",
+      "heading": "The fix ladder: TTL, leases, CDC, measurement",
+      "body": "<p>Consistency fixes form a ladder. Each step closes a gap the previous one leaves open. Climb only as far as your requirements need.</p>\n<ol><li><strong>TTL as the safety net.</strong> Every key gets a TTL, so any bug or lost delete heals itself within that time. Uber uses 5 minutes as a default.</li>\n<li><strong>Leases or versioned fills.</strong> Close the late-fill race described above.</li>\n<li><strong>Invalidation driven by change data capture (CDC).</strong> App-driven deletes only cover writes that go through your code. Batch jobs, migrations, other teams' services and conditional updates bypass them. Every database already keeps a replication log of committed changes in commit order (MySQL's binlog, Postgres's write-ahead log). A CDC process tails that log, like a replica would, and publishes each row change to a stream such as Kafka. An invalidator consumes the stream and deletes every derived key in every region, replica and L1. Facebook's McSqueal and Uber's Flux work this way; Debezium is a common open-source tailer.</li>\n<li><strong>Measure.</strong> Sample writes, read the cache after a delay, compare with the database, and report consistency as a number. Meta's Polaris reports how many writes are consistent within 5 minutes; it moved TAO from 6 nines to 10 nines. Uber's Cache Inspector does the same, and once staleness was proven negligible Uber raised one table's TTL to 24 hours, boosting hit ratio.</li></ol>\n<p>The diagram shows why CDC is attractive at scale: the database log is the single place that sees every write, and one logical change fans out to every copy. The cost is one more pipeline to run, and its lag (usually sub-second, but seconds during failovers) becomes part of your staleness budget.</p>\n<div class=\"callout note\"><strong>Fan-out has a price</strong><p>Every place a copy lives needs its own delete. Atlassian, for example, used SNS and SQS to broadcast invalidations to many nodes and later moved away from that design because of its cost and complexity. Fewer copies means cheaper invalidation.</p></div>",
+      "diagram": "cdc-invalidation"
+    },
+    {
+      "id": "scaling-the-tier",
+      "heading": "Scaling the cache tier: shards, replicas and hot keys",
+      "body": "<p>One Redis node eventually runs out of RAM, CPU (Redis executes commands on one main thread), or network. There are two ways to grow, and they solve different problems.</p>\n<p><strong>Sharding for capacity.</strong> Split keys across N nodes so each holds 1/N of the data and traffic.</p>\n<ul><li><em>Client-side consistent hashing</em> (the classic Memcached approach, for example the ketama algorithm): clients hash each key onto a ring of nodes. Adding a node moves only about 1/N of the keys, instead of nearly all of them as with <code>hash mod N</code>.</li>\n<li><em>Server-side slots</em> (Redis Cluster): every key maps to one of 16,384 slots by <code>CRC16(key) mod 16384</code>, and each primary owns a range of slots. Resharding moves slots between nodes. Multi-key commands work only if all keys share a slot; <code>{hash tags}</code> such as <code>user:{42}:profile</code> and <code>user:{42}:cart</code> force them together.</li></ul>\n<p><strong>Worked sizing example.</strong> The working set is 120 GB and you want each node at no more than about 25 GB of data so failover and resync stay fast. 120 ÷ 25 ≈ 5, so use 6 primaries, each with one replica for failover: 12 nodes. If one primary fails before its replica takes over, about 1/6 of keys (≈ 17%) miss; your database must survive that surge.</p>\n<p><strong>Replicas for read throughput.</strong> Each primary can have replicas that serve reads. They add read capacity and failover, but replication is asynchronous, so a replica can briefly serve an older value than its primary.</p>\n<p><strong>Hot keys need their own fix.</strong> One key always lives on one shard. Suppose a viral product's 100 KB page fragment gets 50,000 reads/s. That is 50,000 × 100 KB = 5 GB/s, more than a 25 Gbit/s network card (≈ 3 GB/s) can send. Adding shards does nothing, because they do not share this key. Options:</p>\n<ul><li><strong>An in-process L1</strong> on each app server with a short TTL (say 1–5 s). With 100 app servers, the shard sees at most about 100 reads per TTL period for that key instead of 50,000 per second.</li>\n<li><strong>Key splitting:</strong> store copies as <code>product:42#1</code> … <code>product:42#8</code>, which hash to different shards, and have readers pick one at random. Writes must update or delete all copies.</li>\n<li><strong>Read replicas</strong> for that shard, spreading reads across more network cards.</li></ul>"
+    },
+    {
+      "id": "cold-start-and-failure",
+      "heading": "Cold starts, warm-up and node failure",
+      "body": "<p>A brand-new cache cluster has a 0% hit ratio. Point full traffic at it and the database receives everything at once: the avalanche from 3.1. Production systems warm caches before trusting them:</p>\n<ul><li><strong>Cold-cluster warm-up</strong> (Facebook): on a miss, clients in a new (cold) cluster read from an existing warm cluster instead of MySQL, until the cold cluster's hit rate stabilizes. The paper reports this brings a cold cluster to full capacity in a few hours instead of a few days.</li>\n<li><strong>Cross-region key replication</strong> (Uber): the keys being cached in one region are streamed to another, and that region fills those keys from its own local database. Only keys travel between regions; values come from the local source of truth.</li>\n<li><strong>Replay</strong>: pre-load the top keys from yesterday's access log.</li></ul>\n<p>When a single node fails, the naive client reroutes its keys to other nodes or straight to the database. Facebook's <strong>Gutter</strong> pool, about 1% of memcached servers, takes over temporarily for failed servers. Entries in Gutter expire quickly, and the paper reports it converts 10–25% of failures into hits each day and reduces client-visible failures by 99%.</p>\n<p>Two more guards apply everywhere: set the cache client timeout close to the cache's own tail latency (Uber uses an adaptive timeout near its P99.99) so a struggling node does not hold requests hostage, and put a circuit breaker on the database path so a mass miss sheds load rather than toppling it.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "fill-race",
+      "type": "sequence",
+      "title": "The cache-aside race, and how a lease closes it",
+      "caption": "Top: the reader read v1 before the update and fills it after the delete, so stale v1 survives until TTL. Bottom: the delete voids the reader's lease, so its late fill is rejected."
+    },
+    {
+      "id": "cdc-invalidation",
+      "type": "architecture",
+      "title": "CDC-driven invalidation reaches every copy",
+      "caption": "The database log sees every write, whoever made it. One change becomes deletes in every region and L1, and a monitor samples the same stream to measure staleness."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Facebook memcache",
+      "scenario": "A look-aside cache in front of sharded MySQL. Many writers, many regions, and herd-prone hot keys.",
+      "how": "<p>Delete-on-write from the web servers, plus <strong>McSqueal</strong>, a daemon that tails the MySQL commit log and broadcasts deletes so every cluster and region is reached. <strong>Leases</strong> (one token per key every 10 seconds) fix both stale sets and thundering herds. New clusters warm from existing ones. The trade-off: a more complex client protocol and an invalidation pipeline to operate.</p>"
+    },
+    {
+      "name": "Meta TAO: \"Cache made consistent\"",
+      "scenario": "TAO serves more than a quadrillion queries a day. A rare fill-versus-invalidation race still left some cache entries stale.",
+      "how": "<p>Meta built <strong>Polaris</strong>, which acts like a client and checks whether cache replicas agree with the database after an invalidation. Measuring the race made it fixable, and consistency improved from 6 nines to 10 nines (99.99999999%) of writes consistent within 5 minutes. The trade-off is investing in measurement infrastructure, which pays for itself by turning anecdotes into a metric.</p>"
+    },
+    {
+      "name": "Uber CacheFront",
+      "scenario": "A Redis cache in front of Docstore serving tens of millions of reads per second, where some writes bypass the request path.",
+      "how": "<p>Cache-aside reads; <strong>Flux</strong> tails the MySQL binlog for invalidation within about a second; fills go through a Lua script that writes only if the row's timestamp is newer, closing the late-fill race. Cache Inspector measures staleness; with it, Uber raised some TTLs to 24 hours. A later version added invalidation directly on the write path using commit timestamps. The trade-off: several mechanisms layered together, each covering a gap.</p>"
+    },
+    {
+      "name": "Shopify IdentityCache",
+      "scenario": "A Rails monolith wanted cheap reads of records by ID without hand-written cache code everywhere.",
+      "how": "<p>An open-source read-through cache: models opt in, reads go through <code>fetch</code>, and cache entries are expired after the database transaction commits, so a rolled-back transaction never invalidates. The trade-off: it caches only simple lookups by ID or index, which keeps invalidation tractable.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Population patterns compared",
+    "headers": [
+      "Pattern",
+      "Read path",
+      "Write path",
+      "Main risk"
+    ],
+    "rows": [
+      [
+        "Cache-aside",
+        "App fills on miss",
+        "Write DB, delete key",
+        "Late-fill race; first read slow"
+      ],
+      [
+        "Read-through",
+        "Cache calls loader on miss",
+        "Usually same as cache-aside",
+        "Same as cache-aside, hidden in a library"
+      ],
+      [
+        "Write-through",
+        "Usually a hit",
+        "Write cache and DB synchronously",
+        "Slower writes; partial failure; caches unread data"
+      ],
+      [
+        "Write-behind",
+        "Usually a hit",
+        "Write cache, flush DB later",
+        "Data loss if cache dies before flush"
+      ],
+      [
+        "Write-around",
+        "Fill on next miss",
+        "Write DB only",
+        "First read after a write is slow"
+      ],
+      [
+        "Refresh-ahead",
+        "Hit (refreshed early)",
+        "Any of the above",
+        "Wasted loads for keys nobody reads"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Redis Cluster hash slots",
+      "value": "16,384",
+      "note": "slot = CRC16(key) mod 16384"
+    },
+    {
+      "label": "Facebook lease rate",
+      "value": "1 token / key / 10 s",
+      "note": "peak DB queries for herd-prone keys: 17K/s → 1.3K/s"
+    },
+    {
+      "label": "Meta TAO consistency",
+      "value": "10 nines in 5 min",
+      "note": "99.99999999% of writes consistent within 5 minutes"
+    },
+    {
+      "label": "Caching pays off at",
+      "value": "≈ 20–100× reads per write",
+      "note": "Uber rule of thumb"
+    },
+    {
+      "label": "Hot key ceiling on one node",
+      "value": "≈ 30k reads/s at 100 KB",
+      "note": "25 Gbit/s NIC ≈ 3 GB/s"
+    },
+    {
+      "label": "Uber cost example",
+      "value": "≈ 3K Redis cores vs ≈ 60K DB cores",
+      "note": "for one 6M reads/s use case"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Deleting the cache key before updating the database",
+      "fix": "Update first, then delete. Delete-first leaves a window as long as the database write for a reader to refill the old value."
+    },
+    {
+      "mistake": "Setting the new value into the cache on every write",
+      "fix": "Delete instead. Concurrent sets can land out of order and leave the older value; deletes are idempotent."
+    },
+    {
+      "mistake": "Calling write-through \"strongly consistent\"",
+      "fix": "Two separate writes can partially fail or interleave. Treat it as read-your-writes on the happy path and still use a TTL."
+    },
+    {
+      "mistake": "Adding shards to fix one overloaded node",
+      "fix": "Check whether a single hot key is the cause. If so, add an L1 with a short TTL, split the key, or add replicas for that shard."
+    },
+    {
+      "mistake": "Pointing full traffic at a new, empty cache cluster",
+      "fix": "Warm it first, from a warm peer, an access-log replay, or a gradual traffic ramp."
+    }
+  ],
+  "interview": "<p>When you add a cache in an interview, the follow-up is almost always \"how do you keep it consistent?\". A strong answer names the pattern (cache-aside with delete-on-write), admits the race (a late fill after the delete), gives the bound (TTL of N minutes), and names a fix for stricter needs (versioned fills, CDC-driven invalidation). For scale, show you know that sharding fixes capacity but not hot keys, and give a hot-key fix.</p>",
+  "quiz": [
+    {
+      "q": "Walk through how \"update the database, then delete the cache key\" can still leave a stale value. What has to be true about timing?",
+      "a": "<p>A reader must <strong>read the database before the writer commits</strong>, and <strong>fill the cache after the writer deletes</strong>. Concretely: (1) reader misses and reads version 1; (2) reader stalls; (3) writer commits version 2 and deletes the key; (4) reader writes version 1 into the empty cache. The stale value then lives until the TTL. It needs the reader's whole read-to-fill span to straddle the writer's commit and delete, which is why it is rare, and why a pause (GC, slow network) makes it more likely.</p>"
+    },
+    {
+      "q": "How does a lease prevent the late fill, and how does the same mechanism help with thundering herds?",
+      "a": "<p>On a miss, the cache gives the reader a token bound to the key. A <code>DEL</code> of that key invalidates outstanding tokens. When the slow reader tries to <code>SET</code> with its now-invalid token, the cache refuses, so the stale value never lands. For herds, the cache issues at most one token per key per interval (10 seconds at Facebook). Other clients that miss during that interval are told to wait briefly and retry instead of querying the database; by then the token holder has usually filled the key. One mechanism both arbitrates concurrent writes and limits concurrent loads.</p>"
+    },
+    {
+      "q": "Your team uses app-driven deletes, but a nightly batch job updates prices directly in SQL. What goes wrong, and what would you change?",
+      "a": "<p>The batch job never runs the app's delete code, so cached prices stay old until their TTL expires; with a long TTL, customers see yesterday's prices for hours. Options: (1) shorten the TTL for prices (costs hit ratio); (2) make the batch job delete affected keys (fragile, every future writer must remember); or (3) best at scale, drive invalidation from <strong>change data capture</strong>: tail the database's replication log, which records every committed change regardless of who made it, and delete derived keys from that stream.</p>"
+    },
+    {
+      "q": "A Redis Cluster of 6 primaries is healthy except one node at 100% CPU. Adding 6 more primaries does not help. Why, and what would?",
+      "a": "<p>The likely cause is a <strong>hot key</strong>. A key maps to exactly one slot (<code>CRC16(key) mod 16384</code>), and that slot lives on one primary, so adding nodes moves other slots around but leaves this key's traffic on one node. Fixes: an in-process L1 cache on the app servers with a short TTL, which turns tens of thousands of reads/s into one read per server per TTL; splitting the key into N copies on different slots and reading a random one; or adding read replicas for that shard. Confirm first with <code>redis-cli --hotkeys</code> (with an LFU policy) or client-side metrics.</p>"
+    },
+    {
+      "q": "When would you choose write-behind, and what must be true for it to be safe?",
+      "a": "<p>Choose write-behind for high-rate, loss-tolerant or mergeable writes, such as view counters or \"last seen\" timestamps, where acknowledging in microseconds and batching thousands of increments into one database write is a big win. It is safe only if losing the unflushed window is acceptable, or the cache itself is durable (replicated with persistence) so a node crash does not lose acknowledged writes. Never use it for money, orders or anything users were told was saved.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Reproduce the cache-aside race, then close it with a versioned fill",
+    "lang": "Python / Go / Node (with Redis and Postgres or SQLite)",
+    "goal": "<p>Make the late-fill race happen deterministically, watch a stale value survive, then fix it with a compare-and-set on a row version. Optionally, build a Redis Cluster slot mapper to see why hot keys do not spread.</p>",
+    "steps": [
+      "Create a <code>users</code> table with <code>id</code>, <code>name</code> and an integer <code>version</code> that increments on every update. Run Redis locally (bound to localhost).",
+      "Write a cache-aside <code>read_user(id)</code>: GET from Redis; on a miss, SELECT the row and SET it with a 300 s TTL. Write <code>update_user(id, name)</code>: UPDATE the row (incrementing version), then DEL the key.",
+      "Add a test hook in <code>read_user</code> between the SELECT and the SET that waits on a barrier (a <code>threading.Event</code>, a channel, or a promise).",
+      "In a test: start a reader thread that blocks at the hook after reading version 1; run <code>update_user</code> to version 2 in the main thread; release the reader. Assert the cache now holds version 1. You have reproduced the bug.",
+      "Fix the fill: store <code>{version, value}</code> and write it with a Lua script that SETs only if the key is absent or its stored version is lower. On update, instead of DEL, write a short-lived tombstone <code>{version: 2, deleted: true}</code> so a late fill with version 1 is rejected.",
+      "Rerun the race test; it should now leave either no entry or version 2. Run it 1,000 times with random sleeps instead of barriers to gain confidence.",
+      "Optional: implement CRC16 (XMODEM variant) and <code>slot = crc16(key) % 16384</code>. Confirm that <code>user:{42}:a</code> and <code>user:{42}:b</code> land on the same slot, and that <code>product:42</code> always maps to one slot however many nodes you assign slots to."
+    ],
+    "checks": [
+      "The unfixed version fails the race test every time when using barriers.",
+      "The versioned version passes 1,000 randomized race runs with no stale value surviving.",
+      "A read immediately after an update returns the new name in the fixed version.",
+      "Your slot mapper agrees with <code>CLUSTER KEYSLOT</code> on a handful of keys if you have Redis Cluster available."
+    ]
+  },
+  "keyTakeaways": [
+    "Population is lazy (fill on miss) or eager (fill on write or ahead of time); most systems are lazy with eager exceptions for known-hot data.",
+    "Cache-aside with \"update the database, then delete the key\" is the best simple default, but a late fill can still leave a stale value until TTL.",
+    "Close the race with leases or versioned fills, reach every writer with CDC-driven invalidation, and measure consistency as a number.",
+    "Write-through is read-your-writes on the happy path, not strong consistency.",
+    "Sharding adds capacity, but a single hot key needs an L1, key splitting or replicas."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "NSDI '13 - Scaling Memcache at Facebook",
+        "channel": "USENIX",
+        "url": "https://www.youtube.com/watch?v=m4_7W4XzRgk",
+        "note": "The original talk: leases, delete-on-write, regions and Gutter."
+      },
+      {
+        "title": "Lecture 16: Cache Consistency: Memcached at Facebook",
+        "channel": "MIT 6.824: Distributed Systems",
+        "url": "https://www.youtube.com/watch?v=Myp8z0ybdzM",
+        "note": "Robert Morris walks through the races and why each fix exists."
+      },
+      {
+        "title": "Cache Invalidation using SNS + SQS at Atlassian and then they moved away!",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=fJNyTNP71MM",
+        "note": "A real fan-out invalidation design and its costs."
+      },
+      {
+        "title": "How PayPal Beat the Thundering Herd Problem and Fixed Their Architecture",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=pFBCgFzS2W8",
+        "note": "Herd behavior on a production system and how it was tamed."
+      }
+    ],
+    "read": [
+      {
+        "title": "Scaling Memcache at Facebook",
+        "source": "USENIX NSDI 2013",
+        "url": "https://www.usenix.org/conference/nsdi13/technical-sessions/presentation/nishtala",
+        "note": "The canonical look-aside cache paper; read section 3.2 on leases."
+      },
+      {
+        "title": "Cache made consistent",
+        "source": "Engineering at Meta",
+        "url": "https://engineering.fb.com/2022/06/08/core-infra/cache-made-consistent/",
+        "note": "The fill/invalidate race explained, and how measuring it got to 10 nines."
+      },
+      {
+        "title": "How Uber Serves Over 40 Million Reads Per Second from Online Storage Using an Integrated Cache",
+        "source": "Uber Engineering",
+        "url": "https://www.uber.com/blog/how-uber-serves-over-40-million-reads-per-second-using-an-integrated-cache/",
+        "note": "Cache-aside plus CDC plus versioned fills, with cost numbers."
+      },
+      {
+        "title": "Redis cluster specification",
+        "source": "Redis docs",
+        "url": "https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/",
+        "note": "Hash slots, hash tags, resharding and replica failover."
+      }
+    ]
+  }
+}

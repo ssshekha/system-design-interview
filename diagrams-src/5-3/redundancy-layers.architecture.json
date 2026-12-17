@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Layers of redundancy: each copy protects against a different failure", "output": "redundancy-layers.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "app", "type": "backend", "label": "App servers", "sublabel": "AZ-a and AZ-b",
+      "explanation": "Writes go to the primary only. Stateless, so the app tier itself is redundant simply by running several copies in several availability zones (AZs: separate data centres with independent power and network)." },
+    { "id": "primary", "type": "database", "label": "Primary DB", "sublabel": "AZ-a",
+      "explanation": "The single writer. Losing it alone should cost seconds of availability, never data." },
+    { "id": "sync", "type": "database", "label": "Sync standby", "sublabel": "AZ-b, RPO = 0",
+      "explanation": "A commit is acknowledged only after this standby has it, so promoting it loses nothing. Protects against disk, host and AZ loss. Costs one cross-AZ round trip (about 1 ms) on every commit. Failover still takes 60 to 120 s (RTO), and it faithfully copies every bad DELETE." },
+    { "id": "async", "type": "database", "label": "Async replica", "sublabel": "DR region, RPO = lag",
+      "explanation": "Hundreds of km away, so replication is asynchronous: a synchronous commit would add tens of ms. If the primary region is lost, you lose whatever had not replicated yet (typically seconds). Protects against a region outage." },
+    { "id": "wal", "type": "cloud", "label": "WAL archive + snapshots", "sublabel": "object storage, PITR",
+      "explanation": "Base backups plus the continuous write-ahead log let you rebuild the database as of any second in the retention window. This is the only layer here that undoes human mistakes such as DROP TABLE, because it remembers the past." },
+    { "id": "vault", "type": "security", "label": "Immutable backup copy", "sublabel": "other account, object lock",
+      "explanation": "A copy that the production account cannot delete or overwrite (object lock / write-once). Protects against ransomware and against an attacker or script with admin credentials. The 3-2-1 rule: 3 copies, 2 media, 1 off-site." }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Primary region", "wraps": ["app", "primary", "sync"] },
+    { "kind": "region", "label": "DR region", "wraps": ["async"] }
+  ],
+  "connections": [
+    { "id": "w", "from": "app", "to": "primary", "label": "writes", "variant": "emphasis" },
+    { "id": "s", "from": "primary", "to": "sync", "label": "sync commit", "variant": "emphasis" },
+    { "id": "a", "from": "primary", "to": "async", "label": "async stream", "variant": "dashed" },
+    { "id": "arch", "from": "primary", "to": "wal", "label": "WAL every minute", "variant": "dashed" },
+    { "id": "copy", "from": "wal", "to": "vault", "label": "nightly copy", "variant": "security" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Hardware / AZ loss", "items": ["Sync standby: RPO 0, RTO about 1 to 2 min"] },
+    { "dot": "violet", "title": "Region loss", "items": ["Async replica: RPO = lag, RTO minutes"] },
+    { "dot": "amber", "title": "Human error", "items": ["WAL + snapshots: rewind to before the mistake"] },
+    { "dot": "rose", "title": "Attacker", "items": ["Immutable off-account copy nobody in prod can delete"] }
+  ]
+}

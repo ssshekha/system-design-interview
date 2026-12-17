@@ -1,0 +1,180 @@
+{
+ "schema_version": 3,
+ "diagram_type": "lifecycle",
+ "meta": {
+  "title": "Life of one notification: decide, queue, send, retry, dead-letter",
+  "output": "notification-life.html",
+  "quality_profile": "showcase"
+ },
+ "mainPath": [
+  "created",
+  "decided",
+  "queued",
+  "sending",
+  "accepted"
+ ],
+ "states": [
+  {
+   "id": "created",
+   "type": "start",
+   "label": "Created",
+   "sublabel": "has notification_id",
+   "step": "01",
+   "explanation": "A producer publishes 'Bob liked your photo'. The notification gets a deterministic ID (for example hash of type, actor, target, recipient) so every retry refers to the same notification."
+  },
+  {
+   "id": "decided",
+   "type": "decision",
+   "label": "Decide",
+   "sublabel": "prefs, caps, dedup",
+   "step": "02",
+   "explanation": "The decision layer checks opt-outs, quiet hours, frequency caps and whether this notification_id was already handled. It may also fold it into an aggregate like '5 people liked your photo'."
+  },
+  {
+   "id": "dropped",
+   "type": "neutral",
+   "label": "Dropped",
+   "sublabel": "opt-out, dup, cap",
+   "explanation": "Deliberately not sent. Recording why (opted out, duplicate, over cap) matters for debugging 'why didn't I get it?' tickets."
+  },
+  {
+   "id": "scheduled",
+   "type": "waiting",
+   "label": "Scheduled",
+   "sublabel": "quiet hours",
+   "explanation": "Held until a better time, for example 8 am in the user's time zone. A security code is never scheduled; a weekly digest usually is."
+  },
+  {
+   "id": "queued",
+   "type": "waiting",
+   "label": "Queued",
+   "sublabel": "P0 / P1 / P2",
+   "step": "03",
+   "explanation": "Placed on the queue for its priority and channel. OTP and security messages have their own lane and workers, so a marketing backlog cannot delay them."
+  },
+  {
+   "id": "sending",
+   "type": "active",
+   "label": "Sending",
+   "sublabel": "APNs / FCM / SES",
+   "step": "04",
+   "explanation": "A channel worker records 'dispatching notification_id' in the idempotency store, then calls the provider. If the worker crashes here, the queue redelivers the message, and the store tells the next worker whether a send already happened."
+  },
+  {
+   "id": "retry",
+   "type": "decision",
+   "label": "Retry?",
+   "sublabel": "attempts left?",
+   "explanation": "On a timeout, 5xx or 429, wait with exponential backoff plus jitter (and honor Retry-After). Stop after a fixed number of attempts or when the message's TTL has passed."
+  },
+  {
+   "id": "dlq",
+   "type": "failure",
+   "label": "Dead-lettered",
+   "sublabel": "DLQ + alarm",
+   "explanation": "Gave up after the last attempt. It sits in the dead-letter queue for inspection and possible redrive, and a rising DLQ rate pages someone."
+  },
+  {
+   "id": "expired",
+   "type": "neutral",
+   "label": "Expired",
+   "sublabel": "TTL passed",
+   "explanation": "'Your driver is here' is useless 10 minutes later. Dropping it is better than delivering it late."
+  },
+  {
+   "id": "accepted",
+   "type": "success",
+   "label": "Accepted",
+   "sublabel": "provider 2xx",
+   "step": "05",
+   "explanation": "The provider accepted the message. That is not proof the phone showed it: the device may be offline, and APNs or FCM stores and forwards it later or drops it at its own TTL."
+  },
+  {
+   "id": "opened",
+   "type": "success",
+   "label": "Opened",
+   "sublabel": "client callback",
+   "explanation": "The app reports delivery and open events. These feed back into ranking and per-user budgets, so the system learns which notifications people value."
+  }
+ ],
+ "transitions": [
+  {
+   "id": "t1",
+   "from": "created",
+   "to": "decided",
+   "label": "consume"
+  },
+  {
+   "id": "t2",
+   "from": "decided",
+   "to": "queued",
+   "label": "send",
+   "variant": "emphasis"
+  },
+  {
+   "id": "t3",
+   "from": "decided",
+   "to": "dropped",
+   "label": "filter out",
+   "variant": "dashed"
+  },
+  {
+   "id": "t4",
+   "from": "decided",
+   "to": "scheduled",
+   "label": "quiet hours"
+  },
+  {
+   "id": "t5",
+   "from": "scheduled",
+   "to": "queued",
+   "label": "window opens"
+  },
+  {
+   "id": "t6",
+   "from": "queued",
+   "to": "sending",
+   "label": "lease"
+  },
+  {
+   "id": "t7",
+   "from": "sending",
+   "to": "accepted",
+   "label": "2xx",
+   "variant": "emphasis"
+  },
+  {
+   "id": "t8",
+   "from": "sending",
+   "to": "retry",
+   "label": "timeout / 429 / 5xx",
+   "variant": "dashed"
+  },
+  {
+   "id": "t9",
+   "from": "retry",
+   "to": "queued",
+   "label": "yes: backoff"
+  },
+  {
+   "id": "t10",
+   "from": "retry",
+   "to": "dlq",
+   "label": "no attempts left",
+   "variant": "security"
+  },
+  {
+   "id": "t11",
+   "from": "retry",
+   "to": "expired",
+   "label": "TTL passed",
+   "variant": "dashed"
+  },
+  {
+   "id": "t12",
+   "from": "accepted",
+   "to": "opened",
+   "label": "tap"
+  }
+ ]
+}

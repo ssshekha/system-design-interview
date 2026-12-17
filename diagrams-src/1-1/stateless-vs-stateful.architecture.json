@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Stateless compute, externalised state",
+    "output": "stateless-vs-stateful.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "client", "type": "external", "label": "Client", "sublabel": "browser / mobile app",
+      "explanation": "The user's device. It talks to two front doors: the CDN for static files and images, and the load balancer for dynamic API calls." },
+    { "id": "cdn", "type": "cloud", "label": "CDN edge", "sublabel": "static files + images",
+      "explanation": "A content delivery network caches files at servers near the user. On a miss it fetches from the object store (the origin). Users are steered to a nearby edge by DNS (GeoDNS) or by anycast routing." },
+    { "id": "lb", "type": "cloud", "label": "Load balancer", "sublabel": "health checks",
+      "explanation": "Spreads requests across identical app servers and stops sending traffic to any server that fails its health check. This only works because any app server can handle any request." },
+    { "id": "app1", "type": "backend", "label": "App server 1", "sublabel": "stateless: clone me",
+      "explanation": "Keeps nothing between requests that another server could not rebuild. Sessions, files and data live elsewhere, so you can add, remove or restart app servers freely." },
+    { "id": "app2", "type": "backend", "label": "App server 2", "sublabel": "stateless: clone me",
+      "explanation": "Identical to App server 1. If either dies, the load balancer routes around it and users only notice a retry." },
+    { "id": "sessions", "type": "database", "label": "Session store", "sublabel": "Redis or the DB",
+      "explanation": "Login sessions moved out of app memory into a shared store, so any app server can look up who the user is." },
+    { "id": "db", "type": "database", "label": "Primary DB", "sublabel": "system of record",
+      "explanation": "The durable source of truth for users, orders and metadata. It is stateful, which makes it the hardest part to scale and the usual single point of failure. Stage 2 is about this box." },
+    { "id": "blob", "type": "database", "label": "Object store", "sublabel": "S3-style blobs",
+      "explanation": "Holds large files such as photos and videos. The app (or the client, via a pre-signed URL) uploads the blob here and stores only its key in the DB. The DB does not write blobs to the object store." }
+  ],
+  "connections": [
+    { "id": "c-cdn", "from": "client", "to": "cdn", "label": "GET image" },
+    { "id": "c-lb", "from": "client", "to": "lb", "label": "API call", "variant": "emphasis" },
+    { "id": "lb-a1", "from": "lb", "to": "app1", "label": "any server", "variant": "emphasis" },
+    { "id": "lb-a2", "from": "lb", "to": "app2", "label": "any server" },
+    { "id": "a1-sess", "from": "app1", "to": "sessions", "label": "who is this?" },
+    { "id": "a2-sess", "from": "app2", "to": "sessions" },
+    { "id": "a1-db", "from": "app1", "to": "db", "label": "SQL" },
+    { "id": "a2-db", "from": "app2", "to": "db" },
+    { "id": "a2-blob", "from": "app2", "to": "blob", "label": "upload blob", "variant": "dashed" },
+    { "id": "cdn-blob", "from": "cdn", "to": "blob", "label": "miss: fetch origin", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Stateless tier", "items": ["Any app server can serve any request", "Scale by adding clones; deploy by rolling restarts"] },
+    { "dot": "amber", "title": "Stateful tier", "items": ["Sessions, rows and blobs live in purpose-built stores", "These are the hard parts: Stages 2 to 4"] }
+  ]
+}

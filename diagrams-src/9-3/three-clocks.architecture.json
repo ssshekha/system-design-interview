@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Offline, nearline and online: three clocks of a recommender",
+    "output": "three-clocks.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "app", "type": "frontend", "label": "App", "sublabel": "feed request",
+      "explanation": "Asks for recommendations and later reports what the user saw, clicked, watched or skipped." },
+    { "id": "serve", "type": "backend", "label": "Online serving", "sublabel": "retrieve, rank, re-rank",
+      "explanation": "Runs the funnel within roughly 100 to 200 ms. It only reads precomputed things: an index, a model, features. Nothing heavy is computed here." },
+    { "id": "fallback", "type": "database", "label": "Popular cache", "sublabel": "timeout fallback",
+      "explanation": "If ranking misses its deadline, serve a cached popular list for the user's region instead of an error. A weaker feed beats an empty screen." },
+    { "id": "events", "type": "messagebus", "label": "Event stream", "sublabel": "impressions, clicks",
+      "explanation": "Every impression and engagement is appended to a log. It feeds both the nearline updater (seconds) and the offline lake (hours)." },
+    { "id": "near", "type": "backend", "label": "Nearline updater", "sublabel": "seconds to minutes",
+      "explanation": "Consumes events and updates user state: recent items, short-term interests, the seen-items filter. This is how a feed reacts within the same session." },
+    { "id": "fs", "type": "database", "label": "Online features", "sublabel": "user + item state",
+      "explanation": "Key-value store read by online serving. Written by both the nearline updater and offline batch jobs." },
+    { "id": "lake", "type": "database", "label": "Event lake", "sublabel": "full history",
+      "explanation": "Durable history of impressions and outcomes. Training joins each impression with the features that were true at that moment." },
+    { "id": "train", "type": "backend", "label": "Offline training", "sublabel": "hours to a day",
+      "explanation": "Trains the two-tower retrieval model and the heavy ranker, recomputes item embeddings and builds the ANN index. Some companies fine-tune hourly." },
+    { "id": "index", "type": "database", "label": "Models + ANN index", "sublabel": "versioned artifacts",
+      "explanation": "The trained ranker, the user tower, and an approximate nearest neighbour index over item vectors. Loaded by serving; new versions roll out behind an A/B test." }
+  ],
+  "connections": [
+    { "id": "a-s", "from": "app", "to": "serve", "label": "get feed", "variant": "emphasis" },
+    { "id": "s-fb", "from": "serve", "to": "fallback", "label": "on timeout", "variant": "dashed" },
+    { "id": "s-fs", "from": "serve", "to": "fs", "label": "read features" },
+    { "id": "s-ix", "from": "serve", "to": "index", "label": "query + score" },
+    { "id": "a-e", "from": "app", "to": "events", "label": "engagement", "variant": "dashed" },
+    { "id": "e-n", "from": "events", "to": "near", "label": "consume" },
+    { "id": "n-fs", "from": "near", "to": "fs", "label": "update state" },
+    { "id": "e-l", "from": "events", "to": "lake", "label": "archive" },
+    { "id": "l-t", "from": "lake", "to": "train", "label": "training data" },
+    { "id": "t-ix", "from": "train", "to": "index", "label": "publish", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Online (ms)", "items": ["Read-only: index lookups, feature reads, model inference"] },
+    { "dot": "violet", "title": "Nearline (seconds)", "items": ["Keeps user state and seen-filters fresh within a session"] },
+    { "dot": "amber", "title": "Offline (hours)", "items": ["Training, embeddings and index builds"] }
+  ]
+}

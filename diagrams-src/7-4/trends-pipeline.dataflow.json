@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": { "title": "Trend detection: count per minute, compare to the topic's own baseline", "output": "trends-pipeline.html", "quality_profile": "showcase" },
+  "stages": [ { "label": "Ingest" }, { "label": "Clean" }, { "label": "Count" }, { "label": "Score" }, { "label": "Serve" } ],
+  "nodes": [
+    { "id": "kafka", "type": "messagebus", "label": "Post stream", "sublabel": "~6k posts/s avg", "stage": 0, "row": 1,
+      "explanation": "Every new post lands on a Kafka topic. Average load is a few thousand per second; real-world spikes are several times that, so the pipeline is sized for the spike." },
+    { "id": "extract", "type": "backend", "label": "Extract + normalize", "sublabel": "tags, phrases, entities", "stage": 1, "row": 1,
+      "explanation": "Pulls out hashtags, short phrases and named entities, lowercases and Unicode-normalizes them, and merges variants (#WorldCup, #worldcup2026) into one topic key." },
+    { "id": "abuse", "type": "security", "label": "Abuse filter", "sublabel": "weight by account trust", "stage": 1, "row": 2,
+      "explanation": "Drops known spam and gives new or low-reputation accounts little or no weight. Each user can contribute at most one count per topic per window." },
+    { "id": "counter", "type": "backend", "label": "Window counter", "sublabel": "per location, per minute", "tag": "CMS + top-K", "stage": 2, "row": 1,
+      "explanation": "Keeps one small Count-Min Sketch plus a top-K candidate heap per location and minute bucket, and a HyperLogLog of unique users for each candidate. The last 60 minute buckets are merged to get a sliding hour." },
+    { "id": "baseline", "type": "database", "label": "Baseline store", "sublabel": "7-day rate per hour", "stage": 2, "row": 2,
+      "explanation": "For each candidate topic, the expected count at this hour of the week, learned from history. Only candidates need a baseline, so this store is small." },
+    { "id": "scorer", "type": "backend", "label": "Scorer", "sublabel": "smoothed ratio + min support", "stage": 3, "row": 1,
+      "explanation": "Score = (observed + k) / (expected + k), kept only if at least 50 unique users posted it. That stops a tag going from 1 to 4 posts from looking like a 400% surge." },
+    { "id": "cache", "type": "database", "label": "Trends cache", "sublabel": "top 30 per location", "stage": 4, "row": 1,
+      "explanation": "Recomputed every 30 to 60 seconds and written as a small list per location. Reads never touch the stream, so a viral moment of reads does not slow counting." },
+    { "id": "review", "type": "external", "label": "Policy review", "sublabel": "ML + humans", "stage": 4, "row": 2,
+      "explanation": "Final checks before a topic is shown: safety policy, coordinated manipulation, and duplicates of an already-trending story." }
+  ],
+  "flows": [
+    { "id": "f1", "from": "kafka", "to": "extract", "label": "posts", "variant": "emphasis" },
+    { "id": "f2", "from": "extract", "to": "abuse", "label": "topic, user" },
+    { "id": "f3", "from": "abuse", "to": "counter", "label": "weighted count", "variant": "emphasis" },
+    { "id": "f4", "from": "counter", "to": "scorer", "label": "top candidates", "variant": "emphasis" },
+    { "id": "f5", "from": "baseline", "to": "scorer", "label": "expected count" },
+    { "id": "f6", "from": "scorer", "to": "cache", "label": "ranked list", "variant": "emphasis" },
+    { "id": "f7", "from": "scorer", "to": "review", "label": "new entrants", "variant": "dashed" },
+    { "id": "f8", "from": "counter", "to": "baseline", "label": "hourly rollup", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Two stages", "items": ["Sketch finds candidates cheaply", "Baseline is looked up only for them"] },
+    { "dot": "amber", "title": "Guards", "items": ["Count unique users, not posts", "Smooth small baselines, require support"] }
+  ]
+}

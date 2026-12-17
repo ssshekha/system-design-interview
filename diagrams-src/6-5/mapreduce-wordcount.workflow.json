@@ -1,0 +1,60 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "MapReduce word count: map locally, shuffle by key, reduce",
+    "output": "mapreduce-wordcount.html",
+    "quality_profile": "showcase",
+    "legend": { "mode": "hidden" }
+  },
+  "lanes": [
+    { "id": "w1", "label": "Worker 1" },
+    { "id": "w2", "label": "Worker 2" },
+    { "id": "net", "label": "Network" },
+    { "id": "w3", "label": "Worker 3 (slow disk)", "variant": "exception" },
+    { "id": "w4", "label": "Worker 4 (idle)" }
+  ],
+  "phases": [
+    { "id": "ph-map", "label": "Map: next to the data", "fromCol": 0, "toCol": 1 },
+    { "id": "ph-shuffle", "label": "Shuffle: all-to-all", "fromCol": 2, "toCol": 2, "variant": "emphasis" },
+    { "id": "ph-reduce", "label": "Reduce + write", "fromCol": 3, "toCol": 4 }
+  ],
+  "mainPath": ["s1", "m1", "shuffle", "r1", "o1"],
+  "nodes": [
+    { "id": "s1", "lane": "w1", "col": 0, "type": "database", "label": "Split 1", "sublabel": "128 MB, local",
+      "explanation": "A block of the input file stored on Worker 1's own disk. The scheduler runs the map task here so the 128 MB never crosses the network." },
+    { "id": "m1", "lane": "w1", "col": 1, "type": "backend", "label": "Map 1", "sublabel": "emit (word, 1)", "tag": "+ combiner",
+      "explanation": "Reads the split and emits a pair for every word. A combiner adds pairs locally first, so ('ride', 912) leaves the machine once instead of 912 times." },
+    { "id": "s2", "lane": "w2", "col": 0, "type": "database", "label": "Split 2", "sublabel": "128 MB, local" },
+    { "id": "m2", "lane": "w2", "col": 1, "type": "backend", "label": "Map 2", "sublabel": "emit (word, 1)", "tag": "+ combiner" },
+    { "id": "shuffle", "lane": "net", "col": 2, "type": "messagebus", "label": "Shuffle + sort", "sublabel": "hash(word) mod 2", "tag": "often the costliest step",
+      "explanation": "Every map output is partitioned by hash(key) mod R and sent to the reducer that owns that partition, then sorted by key. Every mapper talks to every reducer, so this is where network bandwidth and skewed keys hurt." },
+    { "id": "r1", "lane": "w1", "col": 3, "type": "backend", "label": "Reduce A", "sublabel": "sum per word",
+      "explanation": "Receives all counts for the words in its partition, grouped by word, and adds them: ('ride', 18402)." },
+    { "id": "o1", "lane": "w1", "col": 4, "type": "database", "label": "Output part 0", "sublabel": "replicated DFS" },
+    { "id": "r2", "lane": "w2", "col": 3, "type": "backend", "label": "Reduce B", "sublabel": "sum per word" },
+    { "id": "o2", "lane": "w2", "col": 4, "type": "database", "label": "Output part 1", "sublabel": "replicated DFS" },
+    { "id": "s3", "lane": "w3", "col": 0, "type": "database", "label": "Split 3", "sublabel": "128 MB, replica" },
+    { "id": "m3", "lane": "w3", "col": 1, "type": "security", "label": "Map 3", "sublabel": "straggler, 10x slow",
+      "explanation": "A healthy but slow machine (bad disk, noisy neighbour). Without help, the whole job waits for it." },
+    { "id": "m3b", "lane": "w4", "col": 1, "type": "backend", "label": "Backup map 3", "sublabel": "same input, same code",
+      "explanation": "Near the end of the map phase the scheduler starts a duplicate of the slow task on an idle worker, reading another replica of the split. Whichever copy finishes first wins; the other is killed. This is safe only because tasks are deterministic and side-effect-free." }
+  ],
+  "edges": [
+    { "id": "e-s1", "from": "s1", "to": "m1", "variant": "default" },
+    { "id": "e-s2", "from": "s2", "to": "m2", "variant": "default" },
+    { "id": "e-s3", "from": "s3", "to": "m3", "variant": "default" },
+    { "id": "e-s3b", "from": "s3", "to": "m3b", "label": "backup copy", "variant": "dashed", "role": "branch" },
+    { "id": "e-m1", "from": "m1", "to": "shuffle", "label": "pairs", "variant": "emphasis" },
+    { "id": "e-m2", "from": "m2", "to": "shuffle", "label": "pairs", "variant": "emphasis" },
+    { "id": "e-m3b", "from": "m3b", "to": "shuffle", "label": "wins first", "variant": "emphasis" },
+    { "id": "e-r1", "from": "shuffle", "to": "r1", "label": "keys A", "variant": "emphasis" },
+    { "id": "e-r2", "from": "shuffle", "to": "r2", "label": "keys B", "variant": "emphasis" },
+    { "id": "e-o1", "from": "r1", "to": "o1", "variant": "default" },
+    { "id": "e-o2", "from": "r2", "to": "o2", "variant": "default" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Move compute to data", "items": ["Maps run where splits are stored", "Only small (word, count) pairs travel"] },
+    { "dot": "rose", "title": "Failures are routine", "items": ["Re-run lost tasks from durable input", "Back up stragglers; first copy wins"] }
+  ]
+}

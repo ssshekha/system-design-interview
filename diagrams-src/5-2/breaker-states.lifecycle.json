@@ -1,0 +1,25 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": { "title": "Circuit breaker states", "output": "breaker-states.html", "quality_profile": "showcase" },
+  "mainPath": ["closed", "open", "half_open"],
+  "states": [
+    { "id": "closed", "type": "start", "label": "CLOSED", "sublabel": "calls flow, outcomes counted", "tag": "normal", "step": "01",
+      "explanation": "Every call goes through. The breaker records success, failure and slow calls in a rolling window (for example the last 100 calls or the last 10 s). Nothing trips until at least a minimum number of calls has been seen, so one failure at 3 a.m. does not open it." },
+    { "id": "open", "type": "failure", "label": "OPEN", "sublabel": "fail fast, no network call", "tag": "protecting", "step": "02",
+      "explanation": "Calls are rejected immediately, in microseconds, without touching the network. Threads are not held, so the caller stays healthy, and the struggling dependency gets breathing room. The caller returns an error, a cached value, or a degraded response. Stays open for a cool-down (error_timeout / waitDurationInOpenState)." },
+    { "id": "half_open", "type": "decision", "label": "HALF-OPEN", "sublabel": "a few trial calls", "tag": "probing", "step": "03",
+      "explanation": "After the cool-down, a small number of real calls are allowed through, and the rest are still rejected. If they all succeed (success_threshold), the breaker closes. If any fails or is slow, it re-opens for another cool-down. Keep trial calls on a short timeout so a still-broken dependency cannot hang them." }
+  ],
+  "transitions": [
+    { "id": "trip", "from": "closed", "to": "open", "label": "failure or slow rate > 50%", "note": "over >= min calls", "variant": "security" },
+    { "id": "cool", "from": "open", "to": "half_open", "label": "cool-down elapsed", "variant": "dashed" },
+    { "id": "recover", "from": "half_open", "to": "closed", "label": "trial calls succeed", "variant": "emphasis" },
+    { "id": "reopen", "from": "half_open", "to": "open", "label": "any trial fails", "variant": "security" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "CLOSED", "items": ["Normal traffic, counting outcomes"] },
+    { "dot": "rose", "title": "OPEN", "items": ["Reject instantly; protect caller threads and the dependency"] },
+    { "dot": "amber", "title": "HALF-OPEN", "items": ["Let a few calls test recovery before reopening the floodgates"] }
+  ]
+}

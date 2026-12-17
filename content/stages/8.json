@@ -1,0 +1,22 @@
+{
+  "n": 8,
+  "slug": "common-utilities",
+  "badge": "Stage 8 · Infrastructure Utilities",
+  "title": "Common Utilities",
+  "question": "How do we build sharp, reusable tools for uniqueness, fairness, safety and polite discovery that sit on every request's hot path?",
+  "summary": "Four utilities that run on every request: URL shorteners, rate limiters, inline abuse maskers and web crawlers, and the pattern they share.",
+  "overview": "<p>Stages 1 to 7 gave you the parts: databases, caches, queues, resiliency patterns and the essentials such as Bloom filters and consistent hashing. This stage uses those parts to build four small but sharp utilities that large platforms run everywhere: a <strong>URL shortener</strong> (uniqueness), an <strong>API rate limiter</strong> (fairness), a <strong>realtime abuse masker</strong> (safety) and a <strong>web crawler</strong> (polite discovery). Each one is a full case study: requirements, capacity math, a naive first version and its evolution under real failures.</p><p>They share one pattern, and it is the main lesson of the stage. Each utility sits on a <em>hot path</em> that runs for every redirect, every API call, every chat message or every fetch, so each needs a decision that costs O(1) or O(length) with no coordination on that path. The trick is always the same: <strong>do the expensive work off the hot path, and keep the hot path a lookup.</strong> The shortener pre-allocates ID blocks. The rate limiter keeps an approximately correct counter. The masker compiles its dictionary into an automaton ahead of time and swaps it atomically. The crawler keeps a heap of per-host next-allowed times.</p><div class=\"callout note\"><strong>The recurring trade-off: exactness costs coordination</strong><p>Every utility here buys speed by accepting a small, bounded error. The shortener wastes ID blocks when servers crash. The rate limiter misjudges about 0.003% (Cloudflare) to 5% (Databricks' overshoot target) of requests. The masker lets some abuse through inline and catches it asynchronously. The crawler's Bloom filter skips about 1% of new URLs. Learn to name the error you accept and why it is safe.</p></div><p>After this stage you can design each of these from scratch, size it with back-of-envelope numbers, and explain the trade-offs to an interviewer or a design review. The utilities also connect: the crawler reuses the rate limiter as its per-host politeness gate, and the shortener uses it to stop link-spam.</p>",
+  "diagram": {
+    "id": "stage-map",
+    "type": "architecture",
+    "title": "Four utilities, one pattern",
+    "caption": "Each utility keeps its hot path a lookup by moving the expensive work earlier: pre-allocating, approximating, precompiling or scheduling."
+  },
+  "topics": [
+    "8.1",
+    "8.2",
+    "8.3",
+    "8.4"
+  ],
+  "bridge": "<p>These utilities are building blocks. They each own one narrow guarantee, and they are allowed to be slightly wrong in a bounded, well-understood way. <strong>Stage 9: Critical Systems</strong> combines them inside full products where being wrong is expensive: storing users' code durably (GitHub Gists), deciding in milliseconds whether a payment is fraud, and ranking what millions of people see next. There, the question changes from “how do we keep the hot path fast?” to “how do we stay correct, safe and auditable when money, data or trust is on the line?”</p>"
+}

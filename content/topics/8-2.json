@@ -1,0 +1,349 @@
+{
+  "id": "8.2",
+  "stage": 8,
+  "slug": "designing-api-rate-limiter",
+  "title": "Designing API Rate Limiter",
+  "summary": "Enforce per-client budgets on every request: five algorithms compared, atomic counting with Redis + Lua, local counting at scale, and the 429 contract.",
+  "readingMinutes": 25,
+  "level": "case-study",
+  "prerequisites": [
+    "3.1",
+    "5.1",
+    "6.2"
+  ],
+  "learningGoals": [
+    "Explain the difference between rate limiting and load shedding, and pick a good identity key",
+    "Compare token bucket, leaky bucket, fixed window, sliding log and sliding window counter on bursts, memory and accuracy",
+    "Calculate refill, Retry-After and boundary-burst numbers for a given policy",
+    "Implement an atomic distributed limiter with a Redis Lua script and explain why atomicity matters",
+    "Design a limiter for millions of requests per second using local counting with batched sync, and choose fail-open or fail-closed"
+  ],
+  "hook": "<p>At 2:14 a.m. one customer's script enters an infinite retry loop and starts calling your API 9,000 times per second. Your whole fleet is sized for 20,000 requests per second across all 4,000 customers. Within a minute, database connections are exhausted, every other customer sees timeouts, and the on-call engineer is paged for a full outage caused by one tenant.</p><p>A rate limiter would have answered that script with <code>429 Too Many Requests</code> after its first few hundred calls, in under a millisecond, without touching the database. That sounds simple until you notice the hard parts: you have 50 API servers, so who keeps the count? The check runs on <em>every</em> request, so it cannot add 10 ms. And if the counter store goes down, should the API go down with it?</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>Analogy: a token dispenser at a car wash</strong><p>Each customer has a cup that holds at most 20 tokens, and a machine drops one token into every cup each second. A wash costs a token. A regular who has been away for a while arrives with a full cup and can wash 20 cars back to back (a burst). After that they can only wash one car per second, as fast as tokens drip in. Nobody can hoard more than 20.</p></div><p>That is the <strong>token bucket</strong>, the default algorithm in industry. Every other algorithm in this chapter is a different way to answer the same question: “has this caller used more than their share recently?” They differ in how they define “recently,” how much burst they forgive and how much memory they need per caller.</p><p>The distributed part is like running the car wash at 50 locations with one shared cup per customer. Either every location phones the cup (slow, and the phone line can fail), or each location keeps a local estimate and they compare notes every 100 ms (fast, slightly inaccurate).</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Delete the distributed limiter. If you run one gateway instance, an in-process token bucket per API key is a hash map and a few lines of code, and it costs about 100 ns per check. If you only need coarse protection against floods, your CDN or web application firewall already limits by IP at the edge. Many internal services need neither: a concurrency cap (a bounded worker pool) protects them better than a rate.</p><p>It comes back when per-customer quotas must hold across a fleet (50 servers each allowing 100/s means the customer really gets 5,000/s), when quotas are part of a paid plan, or when one noisy tenant can starve everyone else.</p>",
+    "essence": "<p>A shared, finite resource needs a per-tenant budget, enforced at request time across many servers, without making each request noticeably slower or less available.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Fixed one-minute windows enforce one minute's limit\": a client can send the full limit at 0:59 and again at 1:00, doubling it.",
+        "\"The limiter must be exactly right\": Cloudflare's approximate sliding counter misjudged only 0.003% of requests, and Databricks accepts about 5% overshoot to remove a network hop.",
+        "\"IP address is a good identity\": thousands of phones can share one carrier NAT address, while one botnet uses thousands of IPs."
+      ],
+      "kept": [
+        "Read-modify-write on a shared counter races unless it runs as one atomic step.",
+        "Every request pays the limiter's latency, so its budget is about a millisecond, not tens.",
+        "Clocks on different machines disagree; use one clock source for one counter."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "An in-process counter update takes about 100 ns; a Redis round trip in the same data center about 0.2 to 1 ms",
+        "why": "A central check costs thousands of times more than a local one, on every request."
+      },
+      {
+        "fact": "A fixed window can admit 2× its limit within a few seconds around a boundary",
+        "why": "Fixed windows are only safe when a short double burst is harmless."
+      },
+      {
+        "fact": "A sliding log stores one timestamp per request: 10,000 users × 500 requests/day ≈ 5 million entries ≈ 20 MB (Figma's estimate)",
+        "why": "Exactness costs memory proportional to traffic."
+      },
+      {
+        "fact": "A token bucket or GCRA limiter needs only 1 or 2 numbers per key",
+        "why": "Constant memory per key is what lets one Redis node hold millions of limits."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0 — in-memory fixed-window counter in one process",
+        "text": "<p>A hash map from <code>(api_key, minute)</code> to a count. Allow while the count is under the limit.</p>",
+        "breaks": "Add a second app instance and each keeps its own map: the effective limit doubles, then scales with the fleet. Boundary bursts admit 2× the limit."
+      },
+      {
+        "title": "v1 — central Redis with INCR + EXPIRE",
+        "text": "<p>All servers run <code>INCR rl:{key}:{minute}</code> and set <code>EXPIRE</code> on the first increment. INCR is atomic, so the count is correct across the fleet.</p>",
+        "breaks": "Boundary bursts remain. Every request now pays a Redis round trip, and if Redis is down the API must choose between no limits and no service."
+      },
+      {
+        "title": "v2 — token bucket (or sliding-window counter) in a Lua script, sharded Redis",
+        "text": "<p>Refill, check and spend in one atomic script using the Redis server clock. Shard keys across several Redis primaries with replicas, and fail open on timeouts for ordinary endpoints.</p>",
+        "breaks": "At millions of requests per second, the extra hop dominates tail latency, a single hot tenant overloads one shard, and reading from lagging replicas returns stale “remaining” values."
+      },
+      {
+        "title": "v3 — local enforcement, batched sync, shadow mode",
+        "text": "<p>Each gateway decides from local buckets, reports usage to an owner shard every 100 ms, and receives reject instructions for keys that are over budget globally. Edges count per point of presence. New rules run in shadow mode first, and alerts fire on unusual 429 rates.</p>",
+        "breaks": "Overshoot between syncs is bounded but not zero, so contractual quotas (monthly billing) are reconciled separately from per-second protection."
+      }
+    ],
+    "validate": "<p>Replay a day of production traffic through the limiter in shadow mode and compare its decisions with an exact offline count: measure overshoot (allowed beyond policy) and false rejections. Measure the p99 latency the limiter adds (target well under 1 ms local, about 1 ms with Redis). Chaos-test: kill a Redis primary, partition the limit service, skew a server clock, and confirm the configured fail-open or fail-closed behaviour. It breaks if a hot key overloads one shard, if keys lack TTLs and memory fills, or if clients ignore Retry-After and retry in lockstep.</p>"
+  },
+  "sections": [
+    {
+      "id": "why-and-who",
+      "heading": "Why limit, and whom you are counting",
+      "body": "<p>A rate limiter has four jobs: protect shared capacity, keep tenants from starving each other (the <em>noisy neighbour</em> problem), contain runaway clients such as retry loops, and enforce paid quotas. Do not confuse it with <strong>load shedding</strong>. A rate limiter is a <em>per-client policy</em> (“this key gets 100/s”). A load shedder is the server protecting itself <em>whatever the caller</em> (“I am at 90% CPU, drop low-priority work”). Stripe runs both: request-rate and concurrent-request limiters per user, plus fleet-wide shedders that reserve capacity for critical calls such as charges.</p><p>Next, decide the <strong>identity key</strong>: the thing you count. In order of preference: API key or tenant ID, then authenticated user ID, then IP address. IP is the weakest because of carrier-grade NAT (thousands of mobile users behind one address get punished together) and botnets (one attacker spread across many addresses). Many systems combine keys, for example a per-tenant limit plus a per-IP limit on the unauthenticated login endpoint.</p><p>Finally, decide <strong>where</strong> to enforce. In order from the client inward: in the client SDK (polite clients slow themselves), at the CDN edge (cheap rejection of floods), at the API gateway or a sidecar proxy such as Envoy (one place for all services), or in application middleware (where you know the cost of the specific operation). Large systems layer several of these.</p>"
+    },
+    {
+      "id": "bucket-algorithms",
+      "heading": "Token bucket, leaky bucket and GCRA",
+      "body": "<p><strong>Token bucket.</strong> Two parameters: refill rate <em>r</em> tokens per second and capacity <em>b</em>. Store two numbers per key: current tokens and the time of the last refill. On each request, add <code>(now − last) × r</code> tokens (capped at <em>b</em>), then spend the request's cost <em>c</em> if enough tokens are left. It allows bursts up to <em>b</em> and a long-run average of <em>r</em>. Stripe, AWS API Gateway and most public APIs use it.</p><div class=\"callout note\"><strong>Worked example</strong><p>Policy: r = 10/s, b = 20. A client idle for a minute has 20 tokens and sends 25 requests at once: 20 pass, 5 get 429. The response should say <code>Retry-After</code> = (cost − tokens) ÷ r = (1 − 0) ÷ 10 = 0.1 s. Sustained, the client gets 10/s, or 864,000 per day.</p></div><p><strong>Leaky bucket</strong> has two forms, and it matters which you mean.</p><ul><li><em>Queue form:</em> requests join a FIFO queue of size <em>b</em>, and a worker drains it at exactly <em>r</em> per second. Output is perfectly smooth, which protects a fragile downstream, but requests wait in line (added latency) and memory is O(b) per key.</li><li><em>Meter form:</em> no queue; a request is rejected if it would overflow the bucket. This is mathematically the same as a token bucket and needs O(1) memory.</li></ul><p><strong>GCRA</strong> (generic cell rate algorithm) is the meter form written with a single timestamp. Define the emission interval T = 1/r and a burst tolerance τ = (b − 1) × T. Store the <em>theoretical arrival time</em> TAT per key. On a request at time <code>now</code>: let <code>tat = max(TAT, now)</code>; if <code>tat − now &gt; τ</code> reject, otherwise allow and set <code>TAT = tat + T</code>. One number per key, no refill loop, and Retry-After falls out as <code>tat − now − τ</code>. Redis modules such as redis-cell implement it.</p>"
+    },
+    {
+      "id": "window-algorithms",
+      "heading": "Fixed window, sliding log and sliding window counter",
+      "body": "<p><strong>Fixed window.</strong> One counter per key per window, for example <code>rl:{key}:{minute}</code>, incremented with <code>INCR</code> and expired with <code>EXPIRE</code>. Cheap and simple, and it is the pattern shown in the Redis INCR documentation. The flaw: with a limit of 100 per minute, a client can send 100 at 0:59 and 100 at 1:00, which is 200 requests in two seconds.</p><p><strong>Sliding log.</strong> Store a timestamp for each request (a Redis sorted set works). On each request, remove entries older than the window, count the rest, and allow if under the limit. It is exact, but memory grows with traffic: Figma estimated 20 MB for 10,000 users at 500 requests per day, and a busy API key at 1,000/s keeps 60,000 entries per minute.</p><p><strong>Sliding window counter.</strong> Keep only the counts for the current and previous fixed windows, and estimate the rolling count by assuming the previous window's requests were spread evenly:</p><pre><code>estimate = prev_count × (1 − elapsed_in_current / window) + curr_count</code></pre><div class=\"callout note\"><strong>Worked example</strong><p>Limit 100 per minute. Last minute had 84 requests; this minute has 36 so far; we are 15 s into it. Estimate = 84 × (1 − 15/60) + 36 = 63 + 36 = 99, so the next request is allowed and the one after is not. Two integers per key.</p></div><p>Cloudflare measured this approximation over 400 million requests from 270,000 sources: only 0.003% of requests were wrongly allowed or limited. Figma uses a variant: an hourly limit stored as 60 one-minute counters in a Redis hash, summed on each request. It is accurate to about a minute's granularity, errs on the strict side, and needs about a tenth of the memory of a log.</p>"
+    },
+    {
+      "id": "redis-lua",
+      "heading": "Distributed counting with Redis and Lua",
+      "body": "<p>With many servers, the counter must live somewhere shared, and updating it must be <strong>atomic</strong>. A token bucket is read-modify-write: read tokens, compute, write back. If two servers read “1 token left” at the same moment, both allow a request. Redis offers three ways out:</p><ul><li>Use an algorithm that only needs atomic primitives: <code>INCR</code> for fixed windows, <code>HINCRBY</code> for Figma-style minute buckets. No script needed.</li><li>Run the whole read-modify-write as a <strong>Lua script</strong> with <code>EVAL</code> (or <code>EVALSHA</code> to avoid resending it). Redis executes a script without interleaving other commands, so it is atomic, and it costs one round trip instead of several.</li><li>Give each key one owner process that holds its state in memory (covered next).</li></ul><p>A complete token-bucket script:</p><pre><code>-- KEYS[1] = bucket key, e.g. rl:{api_key}\n-- ARGV = rate (tokens/s), burst (capacity), cost\nlocal rate  = tonumber(ARGV[1])\nlocal burst = tonumber(ARGV[2])\nlocal cost  = tonumber(ARGV[3])\nlocal t     = redis.call('TIME')          -- Redis clock, not the app's\nlocal now   = tonumber(t[1]) + tonumber(t[2]) / 1e6\n\nlocal s      = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\nlocal tokens = tonumber(s[1]) or burst      -- new key starts full\nlocal ts     = tonumber(s[2]) or now\n\ntokens = math.min(burst, tokens + (now - ts) * rate)   -- refill\nlocal allowed = 0\nif tokens >= cost then\n  tokens  = tokens - cost\n  allowed = 1\nend\nredis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)\nredis.call('EXPIRE', KEYS[1], math.ceil(burst / rate) + 1)\nreturn { allowed, tostring(tokens) }</code></pre><p>Three details matter. It reads the clock with <code>redis.call('TIME')</code>, so every app server uses the same clock; GitHub found that mixing app-server time with Redis TTLs made their reset header wobble by a second. It sets a TTL so idle keys disappear (a bucket that has been idle for <code>b/r</code> seconds is full anyway, so forgetting it loses nothing). And the key holds all state in one hash, so with Redis Cluster the whole operation stays on one shard.</p><p><strong>Capacity math.</strong> Suppose 200,000 requests per second across 2 million active keys. Each bucket is a small hash of roughly 100 bytes including overhead, so 2 M × 100 B ≈ 200 MB: memory is easy. Throughput is the limit: a single Redis instance handles on the order of 100,000 simple operations per second (benchmark your own hardware and script), so plan for at least 4 primaries plus headroom, sharded by key with consistent hashing, each with a replica for failover. Always read decisions from the primary; GitHub saw clients rejected while a stale replica reported <code>Remaining: 5000</code>.</p>",
+      "diagram": "limit-decision"
+    },
+    {
+      "id": "at-scale",
+      "heading": "Beyond one round trip: local counting and batched sync",
+      "body": "<p>At a few million requests per second, even 0.5 ms per request to Redis becomes the dominant cost, and the counter store becomes a dependency every request shares. The fix is to stop asking on every request.</p><p><strong>Local buckets with batched sync.</strong> Each gateway enforces from in-memory buckets (about 100 ns) and, every ~100 ms, reports how much each key used to an owner shard chosen by consistent hashing. The owner sums global usage and replies with instructions such as “reject key K until 12:00:05.” Databricks moved from Envoy calling a Redis-backed service to this design and saw about 10 times lower tail latency, targeting no more than about 5% overshoot.</p><p>Where does the overshoot come from? Between syncs, each of N gateways can admit up to its local share. If a client suddenly spreads a burst across 50 gateways, it can exceed the global budget for up to one sync interval. Making the interval shorter reduces overshoot and increases sync traffic; that is the dial.</p><p><strong>Per-location counting.</strong> Cloudflare counts per point of presence because anycast routing sends a given client to the same nearby PoP. Once a key crosses its threshold, the PoP caches a <em>mitigation flag</em> locally and blocks the key until the flag expires, with no further counter traffic during an attack. Counters live in a memcache-style store and are updated with plain GET, SET and INCR.</p><p><strong>Failure policy.</strong> Decide it up front and per endpoint. <em>Fail open</em> (allow traffic when the limiter times out) is the right default for most APIs, and it is Stripe's advice: a broken limiter should not cause an outage. <em>Fail closed</em> is right for login, password-reset and one-time-code endpoints, where an attacker benefiting from your outage is worse than the outage.</p>",
+      "diagram": "distributed-limiter"
+    },
+    {
+      "id": "client-contract",
+      "heading": "The client contract: 429, headers and cost",
+      "body": "<p>A limiter is also an API. When you reject, answer <strong>429 Too Many Requests</strong> (RFC 6585) with a <code>Retry-After</code> header in seconds. Tell clients their budget before they hit it: the de facto <code>X-RateLimit-Limit</code>, <code>X-RateLimit-Remaining</code> and <code>X-RateLimit-Reset</code> headers are widely used, and the IETF HTTP API working group is standardizing <code>RateLimit-Policy</code> and <code>RateLimit</code> header fields. Use 503 for load shedding (the server is overloaded) rather than 429 (you, the client, are over your limit), so clients can tell the difference.</p><p>Clients must back off with <strong>jitter</strong>: if 1,000 clients are told “retry after 1 s” and all retry exactly 1 s later, you have built a synchronized wave. Add randomness (for example, wait a random time between 0 and the suggested delay times a growing factor).</p><p>Not all requests cost the same. Shopify's GraphQL API gives each app a bucket of 1,000 points restored at 50 points per second and charges each query by its computed complexity (one point per object, more for connections, 10 for a mutation). Your token bucket supports this for free: pass <code>cost</code> to the script. Finally, Stripe's operational advice is worth copying: launch new limits in shadow mode, logging what they would reject, before turning them on.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "limit-decision",
+      "type": "workflow",
+      "title": "One request through a token-bucket limiter",
+      "caption": "Identify the caller, look up the policy, then refill and spend in one atomic Lua call. Empty buckets get 429 with Retry-After; a slow Redis triggers the failure policy."
+    },
+    {
+      "id": "distributed-limiter",
+      "type": "architecture",
+      "title": "Count locally, settle centrally",
+      "caption": "Gateways decide from local memory and report usage every 100 ms to an owner shard, trading a small bounded overshoot for no network hop per request."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Stripe's four limiters",
+      "scenario": "Stripe needed to protect its API from both individual runaway clients and fleet-wide overload while keeping critical payment traffic flowing.",
+      "how": "<p>A request-rate limiter (token bucket in Redis) and a concurrent-requests limiter (for example, at most 20 requests in flight) act per user. Two load shedders act on the fleet: one reserves about 20% of capacity for critical requests such as creating charges, the other sheds lower-priority traffic first when workers are saturated. Their rules: dark-launch new limits, fail open if the limiter breaks, and return clear 429 or 503 messages.</p>"
+    },
+    {
+      "name": "Cloudflare's sliding-window counter",
+      "scenario": "Cloudflare enforces customer-defined rate limits for millions of domains across hundreds of points of presence, often during attacks.",
+      "how": "<p>Each PoP estimates the rate with the two-counter sliding window (previous window weighted by overlap, plus current). Counters live in a memcache tier sharded with consistent hashing and are updated asynchronously with simple GET/SET/INCR; once a client is over the limit, a local mitigation flag blocks it until expiry. Measured error: 0.003% of requests wrongly allowed or limited, with an average rate error of about 6%. They accepted approximation and per-PoP scope for speed.</p>"
+    },
+    {
+      "name": "GitHub's sharded Redis limiter",
+      "scenario": "GitHub's API limiter lived in shared Memcached, where memory pressure could evict live counters and reset users' limits.",
+      "how": "<p>They moved to Redis with client-side sharding, a primary plus replicas per shard, TTLs and Lua scripts for atomic updates. Two bugs they published are worth remembering: mixing the app server's clock with Redis's TTL made the reset time jump by a second, and reading from lagging replicas reported a full quota to clients that were being rejected. Fix: one clock (Redis), and read decisions from the primary.</p>"
+    },
+    {
+      "name": "Figma's limiter without Lua",
+      "scenario": "Figma wanted rolling-window accuracy without the memory of a sliding log or the operational cost of scripts.",
+      "how": "<p>An hourly limit becomes 60 one-minute counters in a Redis hash, updated with <code>HINCRBY</code> and summed over the last hour. Memory dropped about tenfold compared with a log (about 2.4 MB vs 20 MB in their example), at the cost of minute-level granularity that errs strict.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "The five algorithms compared (n = requests in the window)",
+    "headers": [
+      "Algorithm",
+      "Bursts",
+      "Memory per key",
+      "Accuracy",
+      "Best for"
+    ],
+    "rows": [
+      [
+        "Token bucket",
+        "Allows up to b, then rate r",
+        "O(1): tokens + timestamp",
+        "Exact for its model",
+        "Public APIs (Stripe, AWS API Gateway)"
+      ],
+      [
+        "Leaky bucket (queue / meter = GCRA)",
+        "Queue: smooths output; meter: like token bucket",
+        "Queue O(b); meter O(1), one timestamp",
+        "Exact",
+        "Shaping traffic to a fragile backend; compact limiters"
+      ],
+      [
+        "Fixed window",
+        "Up to 2× limit across a boundary",
+        "O(1): one counter",
+        "Poor at boundaries",
+        "Simple internal limits, daily quotas"
+      ],
+      [
+        "Sliding log",
+        "None beyond the limit",
+        "O(n): one entry per request",
+        "Exact rolling window",
+        "Low-volume, high-value endpoints (login)"
+      ],
+      [
+        "Sliding window counter",
+        "Smoothed",
+        "O(1): two counters (or ~60 buckets)",
+        "Approximate; 0.003% misjudged at Cloudflare",
+        "High-volume gateways and edges"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Local vs Redis check",
+      "value": "≈ 100 ns vs 0.2–1 ms",
+      "note": "per request, in the same data center"
+    },
+    {
+      "label": "Fixed-window worst case",
+      "value": "2× the limit",
+      "note": "full limit just before and just after a boundary"
+    },
+    {
+      "label": "Cloudflare sliding-counter error",
+      "value": "0.003% of requests misjudged",
+      "note": "over 400 M requests"
+    },
+    {
+      "label": "Stripe critical capacity reservation",
+      "value": "≈ 20%",
+      "note": "for requests such as charges"
+    },
+    {
+      "label": "Databricks batched sync",
+      "value": "≈ 100 ms reports, ≤ ≈ 5% overshoot",
+      "note": "about 10× lower tail latency"
+    },
+    {
+      "label": "Shopify GraphQL bucket",
+      "value": "1,000 points, +50/s",
+      "note": "cost by query complexity"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Check-then-increment in two separate Redis calls",
+      "fix": "Two servers both see the last token. Use INCR, HINCRBY or a Lua script so the read-modify-write is atomic."
+    },
+    {
+      "mistake": "Using each app server's clock for refill math",
+      "fix": "Clock skew makes refills and reset headers jump. Read time inside the script with redis.call('TIME')."
+    },
+    {
+      "mistake": "Keys without TTLs",
+      "fix": "Every one-time IP or key leaves a bucket behind and Redis fills up. Expire keys after the bucket would be full again."
+    },
+    {
+      "mistake": "Reading limit decisions from replicas",
+      "fix": "Replication lag reports stale remaining quota. Decide on the primary; use replicas for failover."
+    },
+    {
+      "mistake": "Failing closed everywhere",
+      "fix": "A Redis outage becomes a full API outage. Fail open by default; fail closed only for security-sensitive endpoints."
+    }
+  ],
+  "interview": "<p>A strong answer clarifies who is limited (key, user or IP) and on what (requests or cost), picks token bucket or sliding-window counter and explains the fixed-window 2× burst, shows the atomic Redis + Lua update, and then addresses scale: shard by key, use the Redis clock, and at very high QPS move to local counting with batched sync and a stated overshoot. Close with the failure policy (fail open vs closed) and the client contract (429, Retry-After, jitter).</p>",
+  "quiz": [
+    {
+      "q": "Policy: token bucket with r = 5 tokens/s and b = 10. A client has been idle, then sends 14 requests at once. How many pass, and what Retry-After should the 11th request get?",
+      "a": "<p>The idle client has a full bucket of 10 tokens, so the first 10 requests pass and 4 are rejected. For the 11th request, tokens = 0 and cost = 1, so Retry-After = (1 − 0) ÷ 5 = 0.2 s. HTTP's Retry-After takes whole seconds, so you would round up to 1 (or expose the precise value in a RateLimit header). After that, the client can sustain 5 requests per second.</p>"
+    },
+    {
+      "q": "With a fixed window limit of 100 per minute, what is the maximum number of requests a client can get through in any 60-second period, and how does the sliding window counter fix it?",
+      "a": "<p>Up to 200: 100 in the last second of one window and 100 in the first second of the next, all within about two seconds. The sliding window counter estimates the rolling count as previous × (fraction of the previous window still inside the last 60 s) + current. One second into the new window, the estimate is 100 × 59/60 + current ≈ 98 + current, so only about 2 more requests are allowed instead of 100.</p>"
+    },
+    {
+      "q": "Two API servers run this code against Redis: <code>t = GET tokens; if t &gt; 0: SET tokens t-1; allow</code>. The bucket has 1 token. What can go wrong, and name two ways to fix it.",
+      "a": "<p>Both servers can GET 1 before either SETs, so both allow a request and both write 0: the limit is exceeded (a time-of-check to time-of-use race). Fixes: (1) move the whole read-refill-spend-write into a Lua script, which Redis runs atomically; (2) use an algorithm built on atomic primitives, such as <code>INCR</code> on a fixed or sliding-window counter and comparing the returned value with the limit; or (3) route each key to a single owner process that holds its state in memory.</p>"
+    },
+    {
+      "q": "Why might a team deliberately accept about 5% overshoot in its rate limiter? What do they gain and what do they lose?",
+      "a": "<p>To remove a network round trip from every request. With local buckets plus batched sync every ~100 ms, each check is an in-memory operation (about 100 ns instead of about 1 ms), and the request path no longer depends on the counter store being up. They lose exactness: between syncs a client spread across many gateways can exceed its global budget by up to one interval's worth. For protection limits this is fine; for billing quotas you reconcile exact usage separately.</p>"
+    },
+    {
+      "q": "Your Redis limiter cluster is unreachable. Which endpoints should fail open and which fail closed, and why?",
+      "a": "<p>Ordinary API endpoints (reads, most writes) should fail open: the limiter exists to protect availability, so letting it cause an outage defeats its purpose, and a short period without limits is usually survivable, especially with load shedding as a backstop. Security-sensitive endpoints (login, password reset, one-time-password verification, signup) should fail closed or fall back to a strict local limit, because an outage of the limiter would otherwise give attackers unlimited guesses.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build and break five rate limiters",
+    "lang": "Python / Go / Node + Redis",
+    "goal": "<p>Implement all five algorithms, watch the fixed-window boundary burst happen, then build the atomic Redis + Lua token bucket and test it under concurrency and failure.</p>",
+    "steps": [
+      "Write an in-memory fixed-window limiter (100 per minute). Send 100 requests at second 59 and 100 at second 60 (use an injectable clock) and record that all 200 pass.",
+      "Write a sliding log (a sorted list of timestamps) and a sliding window counter (two counters plus the weighted formula). Run the same boundary test and compare how many pass.",
+      "Write an in-memory token bucket and a GCRA limiter with the same r and b. Generate a random request trace and confirm they make identical decisions.",
+      "Load the Lua token-bucket script into Redis with <code>SCRIPT LOAD</code> and call it with <code>EVALSHA</code>. Run 20 concurrent workers hammering one key and check the number of allowed requests matches r × duration + b.",
+      "Replace the script with a naive GET-then-SET version and rerun the concurrency test to see overshoot appear.",
+      "Wrap the limiter in an HTTP middleware that returns 429 with Retry-After and RateLimit-style headers, and support a per-route <code>cost</code>.",
+      "Stop Redis mid-test. Implement a 5 ms timeout with fail-open for <code>/search</code> and fail-closed for <code>/login</code>, and verify both behaviours."
+    ],
+    "checks": [
+      "Fixed window admits about 200 requests across the boundary; sliding window counter admits about 100.",
+      "The Lua version never exceeds r × duration + b under concurrency; the naive version does.",
+      "Token bucket and GCRA decisions match on the same trace.",
+      "With Redis stopped, /search keeps serving and /login returns 429 or 503."
+    ]
+  },
+  "keyTakeaways": [
+    "Rate limiting is per-client policy; load shedding is the server protecting itself. Large APIs need both.",
+    "Token bucket is the default: bursts up to b, average r, two numbers per key. GCRA is the same idea in one timestamp.",
+    "Fixed windows admit 2× at boundaries; sliding logs are exact but memory-hungry; sliding window counters are cheap and accurate enough.",
+    "Shared counters must be updated atomically: INCR, HINCRBY or a Lua script using the Redis clock.",
+    "At very high scale, count locally and sync in batches, accept a bounded overshoot, and choose fail-open or fail-closed per endpoint."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "Inside Stripe's Rate Limiter Architecture",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=Oxy-6MAiYPw",
+        "note": "Walks through Stripe's four limiters and why each exists."
+      },
+      {
+        "title": "Rate Limiter System Design: Token Bucket, Leaky Bucket, Scaling",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=YXkOdWBwqaA",
+        "note": "Visual comparison of the algorithms."
+      },
+      {
+        "title": "A bug in the GitHub's Rate Limiter",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=LAdUhenKDJ8",
+        "note": "The clock-skew bug, explained; pairs with GitHub's post."
+      }
+    ],
+    "read": [
+      {
+        "title": "Scaling your API with rate limiters",
+        "source": "Stripe",
+        "url": "https://stripe.com/blog/rate-limiters",
+        "note": "Four limiters plus the operational rules: dark launch, fail open."
+      },
+      {
+        "title": "How we built rate limiting capable of scaling to millions of domains",
+        "source": "Cloudflare",
+        "url": "https://blog.cloudflare.com/counting-things-a-lot-of-different-things/",
+        "note": "Sliding-window counter math with measured error."
+      },
+      {
+        "title": "How we scaled the GitHub API with a sharded, replicated rate limiter in Redis",
+        "source": "GitHub",
+        "url": "https://github.blog/engineering/infrastructure/how-we-scaled-github-api-sharded-replicated-rate-limiter-redis/",
+        "note": "Real clock and replica bugs in a distributed limiter."
+      },
+      {
+        "title": "Rate Limiting, Cells, and GCRA",
+        "source": "brandur.org",
+        "url": "https://brandur.org/rate-limiting",
+        "note": "The clearest explanation of GCRA."
+      }
+    ]
+  }
+}

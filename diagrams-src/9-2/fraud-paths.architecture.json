@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Fraud detection: synchronous decision path, asynchronous feature path",
+    "output": "fraud-paths.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "checkout", "type": "external", "label": "Checkout", "sublabel": "payment request",
+      "explanation": "A customer presses Pay. The payment API must answer within a few hundred milliseconds in total, so the fraud decision gets a budget of tens of milliseconds." },
+    { "id": "fraud", "type": "backend", "label": "Fraud service", "sublabel": "p99 under 100 ms",
+      "explanation": "Orchestrates one decision: fetch precomputed features, run the rules, call the model, apply the policy. On timeout it falls back to rules only. Decisions are stored by payment id so a retry gets the same answer." },
+    { "id": "rules", "type": "security", "label": "Rules engine", "sublabel": "in memory, sub-ms",
+      "explanation": "Hand-written or mined rules such as 'more than 5 declines on this card in 10 minutes'. Instant, explainable and editable by analysts without a model retrain." },
+    { "id": "online", "type": "database", "label": "Online features", "sublabel": "key-value, 1 read",
+      "explanation": "Precomputed values keyed by card, device, IP and account: counts over 5 minutes, 1 hour and 24 hours, distinct cards per device, account age. One lookup instead of scanning history." },
+    { "id": "model", "type": "backend", "label": "Model server", "sublabel": "P(fraud)",
+      "explanation": "Scores the feature vector with the current trained model and returns a probability. A newer model can run in shadow mode next to it, scoring without acting." },
+    { "id": "policy", "type": "security", "label": "Policy", "sublabel": "allow, step-up, block",
+      "explanation": "Turns the score and rule hits into an action. Thresholds are business choices: block above one score, ask for 3-D Secure or a one-time code in the middle band, queue some for human review." },
+    { "id": "events", "type": "messagebus", "label": "Event log", "sublabel": "payments, logins",
+      "explanation": "Every payment attempt, decision and login is appended to a durable log such as Kafka. Both the streaming job and the offline data lake read from it." },
+    { "id": "stream", "type": "backend", "label": "Stream job", "sublabel": "sliding windows",
+      "explanation": "A stream processor such as Flink keeps per-key windowed counts fresh within seconds and writes them to the online store." },
+    { "id": "lake", "type": "database", "label": "Offline lake", "sublabel": "history + labels",
+      "explanation": "Full history of events, decisions and later labels (disputes, chargebacks, analyst verdicts). Training reads it with point-in-time joins." },
+    { "id": "train", "type": "backend", "label": "Training", "sublabel": "same feature defs",
+      "explanation": "Rebuilds each feature as it was at decision time, trains a new model and publishes it to the model server after shadow testing." },
+    { "id": "labels", "type": "external", "label": "Disputes", "sublabel": "weeks to months later",
+      "explanation": "Card networks and issuers report fraud disputes long after the payment. Customers usually have up to about 120 days to dispute, so labels mature slowly." }
+  ],
+  "connections": [
+    { "id": "c-f", "from": "checkout", "to": "fraud", "label": "score payment", "variant": "emphasis" },
+    { "id": "f-o", "from": "fraud", "to": "online", "label": "get features" },
+    { "id": "f-r", "from": "fraud", "to": "rules", "label": "check rules" },
+    { "id": "f-m", "from": "fraud", "to": "model", "label": "score" },
+    { "id": "f-p", "from": "fraud", "to": "policy", "label": "decide", "variant": "emphasis" },
+    { "id": "f-e", "from": "fraud", "to": "events", "label": "log attempt", "variant": "dashed" },
+    { "id": "e-s", "from": "events", "to": "stream", "label": "consume" },
+    { "id": "s-o", "from": "stream", "to": "online", "label": "update counts", "variant": "dashed" },
+    { "id": "e-l", "from": "events", "to": "lake", "label": "archive" },
+    { "id": "lab-l", "from": "labels", "to": "lake", "label": "late labels", "variant": "dashed" },
+    { "id": "l-t", "from": "lake", "to": "train", "label": "point-in-time" },
+    { "id": "t-m", "from": "train", "to": "model", "label": "new model", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Synchronous path", "items": ["Only cheap work: one feature read, in-memory rules, one model call", "Timeout falls back to rules only"] },
+    { "dot": "violet", "title": "Asynchronous path", "items": ["Streaming keeps velocity counts fresh within seconds", "Training reuses the same feature definitions to avoid skew"] }
+  ]
+}

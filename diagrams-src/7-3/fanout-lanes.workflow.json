@@ -1,0 +1,42 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": { "title": "One celebrity post, 10M recipients, without delaying anyone's login code", "output": "fanout-lanes.html", "quality_profile": "showcase", "legend": { "mode": "hidden" } },
+  "lanes": [
+    { "id": "fan", "label": "Fan-out" },
+    { "id": "p0", "label": "P0 lane: OTP" },
+    { "id": "p2", "label": "P2 lane: social / bulk" },
+    { "id": "fail", "label": "Failure path", "variant": "exception" }
+  ],
+  "mainPath": ["post", "split", "decide", "bulkq", "bulkw", "fcm"],
+  "nodes": [
+    { "id": "post", "lane": "fan", "col": 0, "type": "external", "label": "Post event", "sublabel": "10M followers",
+      "explanation": "One event, not 10 million requests. The producer publishes a single 'celebrity X posted' event and returns immediately." },
+    { "id": "split", "lane": "fan", "col": 1, "type": "backend", "label": "Batch splitter", "sublabel": "10k-user chunks",
+      "explanation": "Pages through the follower list and emits 1,000 jobs of 10,000 recipients each. A failed chunk retries on its own instead of restarting the whole send." },
+    { "id": "decide", "lane": "fan", "col": 2, "type": "backend", "label": "Decide", "sublabel": "prefs, caps, aggregate",
+      "explanation": "Per recipient: opted in? over today's cap? already notified about this post? Many recipients are filtered here, which is the cheapest place to save provider quota." },
+    { "id": "bulkq", "lane": "p2", "col": 3, "type": "messagebus", "label": "P2 queue", "sublabel": "deep backlog OK",
+      "explanation": "Social and marketing work can wait minutes. Its backlog is allowed to grow because nothing urgent shares this queue." },
+    { "id": "bulkw", "lane": "p2", "col": 4, "type": "backend", "label": "P2 workers", "sublabel": "token bucket",
+      "explanation": "A rate limiter sized below the provider quota (FCM's default is 600k messages per minute per project) keeps the bulk lane from triggering 429s for everyone." },
+    { "id": "fcm", "lane": "p2", "col": 5, "type": "external", "label": "FCM / APNs", "sublabel": "provider",
+      "explanation": "Third-party gateways you do not control. They throttle, time out and occasionally go down." },
+    { "id": "otp", "lane": "p0", "col": 3, "type": "messagebus", "label": "P0 queue", "sublabel": "always near empty",
+      "explanation": "Login codes and security alerts. Its own queue and its own worker pool mean a 10M-message backlog elsewhere adds zero delay here." },
+    { "id": "otpw", "lane": "p0", "col": 4, "type": "backend", "label": "P0 workers", "sublabel": "reserved capacity",
+      "explanation": "Reserved capacity and, for SMS, a second vendor to fail over to when the first one degrades." },
+    { "id": "backoff", "lane": "fail", "col": 5, "type": "security", "label": "Backoff + jitter", "sublabel": "honor Retry-After",
+      "explanation": "Retries spread out over time so a recovering provider is not hit by a synchronized wave. After the last attempt the message goes to the dead-letter queue." }
+  ],
+  "edges": [
+    { "id": "e1", "from": "post", "to": "split", "label": "1 event", "variant": "emphasis" },
+    { "id": "e2", "from": "split", "to": "decide", "label": "1,000 jobs" },
+    { "id": "e3", "from": "decide", "to": "bulkq", "label": "kept", "variant": "emphasis" },
+    { "id": "e4", "from": "bulkq", "to": "bulkw" },
+    { "id": "e5", "from": "bulkw", "to": "fcm", "label": "rate-limited", "variant": "emphasis" },
+    { "id": "e6", "from": "otp", "to": "otpw" },
+    { "id": "e7", "from": "otpw", "to": "fcm", "label": "send now" },
+    { "id": "e8", "from": "fcm", "to": "backoff", "label": "429 / 5xx", "variant": "security", "role": "error" }
+  ]
+}

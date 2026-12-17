@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "acks=all with min.insync.replicas=2: when is a write safe?",
+    "output": "acks-all-write.html",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    {
+      "id": "prod",
+      "type": "backend",
+      "label": "Producer",
+      "sublabel": "acks=all, idempotent",
+      "explanation": "Sends a batch for partition P0. Since Kafka 3.0 the producer defaults to acks=all with idempotence on, so retries carry the same producer ID and sequence number and the broker drops duplicates."
+    },
+    {
+      "id": "leader",
+      "type": "messagebus",
+      "label": "Broker 1",
+      "sublabel": "P0 leader",
+      "explanation": "Appends the batch to its log (page cache, not yet fsynced) and waits until every replica in the in-sync replica set (ISR) has fetched it."
+    },
+    {
+      "id": "f1",
+      "type": "messagebus",
+      "label": "Broker 2",
+      "sublabel": "P0 follower",
+      "explanation": "Followers pull from the leader, exactly like consumers do. A follower that falls too far behind (replica.lag.time.max.ms, 30 s by default) is dropped from the ISR."
+    },
+    {
+      "id": "f2",
+      "type": "messagebus",
+      "label": "Broker 3",
+      "sublabel": "P0 follower",
+      "explanation": "Third copy. With RF=3 and min.insync.replicas=2, the partition keeps accepting acks=all writes while one broker is down."
+    },
+    {
+      "id": "cons",
+      "type": "backend",
+      "label": "Consumer",
+      "sublabel": "group billing",
+      "explanation": "Can only read up to the high-watermark, the last offset every in-sync replica has. It never sees a record that could vanish in a leader failover."
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 322,
+      "label": "Replicate"
+    },
+    {
+      "from": 330,
+      "to": 442,
+      "label": "Commit, ack, read"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "prod",
+      "to": "leader",
+      "y": 165,
+      "label": "produce batch (pid 7, seq 42)",
+      "variant": "emphasis",
+      "note": "leader appends at offset 1000"
+    },
+    {
+      "id": "m2",
+      "from": "f1",
+      "to": "leader",
+      "y": 225,
+      "label": "fetch from 1000"
+    },
+    {
+      "id": "m3",
+      "from": "f2",
+      "to": "leader",
+      "y": 253,
+      "label": "fetch from 1000"
+    },
+    {
+      "id": "m4a",
+      "from": "leader",
+      "to": "f1",
+      "y": 281,
+      "label": "records 1000..1009",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "leader",
+      "to": "f2",
+      "y": 309,
+      "label": "records 1000..1009",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "leader",
+      "to": "prod",
+      "y": 345,
+      "label": "ack: ISR has it",
+      "variant": "return",
+      "note": "high-watermark moves to 1010; fails if ISR < 2"
+    },
+    {
+      "id": "m6",
+      "from": "cons",
+      "to": "leader",
+      "y": 400,
+      "label": "fetch (up to HW)"
+    },
+    {
+      "id": "m7",
+      "from": "leader",
+      "to": "cons",
+      "y": 428,
+      "label": "1000..1009",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "leader",
+      "from": 165,
+      "to": 432,
+      "type": "messagebus"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "The trap",
+      "items": [
+        "min.insync.replicas defaults to 1",
+        "Then acks=all can mean one copy"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Safe default",
+      "items": [
+        "RF=3, min.insync.replicas=2",
+        "unclean.leader.election.enable=false"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,355 @@
+{
+ "id": "mod-1",
+ "badge": "Stage 1 · Foundations",
+ "title": "Introduction to System Design",
+ "sub": "Core question: Why does a single server break, how do we reason from hardware physics, and how do we prove a system is actually good?",
+ "chainQ": "Why does a single machine collapse, and how do we measure health?",
+ "storyCaption": "Stage 1: Every architecture starts by decomposing a single overloaded box into failure-isolated tiers guided by hardware physics and SLOs.",
+ "diagram": {
+  "title": "Reference Multi-Tier Decomposition",
+  "viewBox": "0 0 680 280",
+  "nodes": [
+   {
+    "id": "client",
+    "x": 20,
+    "y": 112,
+    "w": 92,
+    "h": 56,
+    "label": "Client",
+    "sub": "Web / Mobile",
+    "color": "accent",
+    "desc": "Issues HTTPS requests; uses browser cache (ETag/Cache-Control) to avoid unnecessary origin round trips."
+   },
+   {
+    "id": "cdn",
+    "x": 148,
+    "y": 34,
+    "w": 100,
+    "h": 52,
+    "label": "DNS + CDN",
+    "sub": "Edge PoP",
+    "color": "teal",
+    "desc": "GeoDNS routes users to nearest edge PoP. Serves static assets and cached GET responses globally."
+   },
+   {
+    "id": "lb",
+    "x": 148,
+    "y": 114,
+    "w": 100,
+    "h": 52,
+    "label": "L4 / L7 LB",
+    "sub": "TLS & Routing",
+    "color": "accent",
+    "desc": "Terminates TLS, performs health checks, and spreads traffic across stateless app servers."
+   },
+   {
+    "id": "app",
+    "x": 288,
+    "y": 114,
+    "w": 110,
+    "h": 52,
+    "label": "Stateless App",
+    "sub": "API Fleet",
+    "color": "accent",
+    "desc": "Business logic tier. Horizontally scalable because session/state lives externally in Redis or DB."
+   },
+   {
+    "id": "cache",
+    "x": 444,
+    "y": 34,
+    "w": 104,
+    "h": 52,
+    "label": "Redis Cache",
+    "sub": "RAM Fast Path",
+    "color": "amber",
+    "desc": "Serves hot reads (80/20 rule) from memory, shielding the relational database from read spikes."
+   },
+   {
+    "id": "db",
+    "x": 444,
+    "y": 114,
+    "w": 104,
+    "h": 52,
+    "label": "Primary DB",
+    "sub": "WAL + ACID",
+    "color": "teal",
+    "desc": "Durable system of record for transactional entities, backed by read replicas for scale."
+   },
+   {
+    "id": "queue",
+    "x": 444,
+    "y": 196,
+    "w": 104,
+    "h": 52,
+    "label": "Queue / Kafka",
+    "sub": "Async Events",
+    "color": "violet",
+    "desc": "Decouples slow or bursty background work (emails, analytics, transcoding) from the user path."
+   },
+   {
+    "id": "s3",
+    "x": 576,
+    "y": 114,
+    "w": 88,
+    "h": 52,
+    "label": "Object Store",
+    "sub": "S3 Blobs",
+    "color": "teal",
+    "desc": "11-nines durable storage for images, videos, backups, and cold archives off the DB."
+   }
+  ],
+  "edges": [
+   [
+    "client",
+    "cdn"
+   ],
+   [
+    "client",
+    "lb"
+   ],
+   [
+    "lb",
+    "app"
+   ],
+   [
+    "app",
+    "cache"
+   ],
+   [
+    "app",
+    "db"
+   ],
+   [
+    "app",
+    "queue"
+   ],
+   [
+    "db",
+    "s3"
+   ],
+   [
+    "cdn",
+    "s3"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "Edge Ingress & DNS",
+    "text": "Client resolves GeoDNS and fetches static media directly from the CDN edge.",
+    "highlight": [
+     "client",
+     "cdn"
+    ]
+   },
+   {
+    "title": "Load Balancing",
+    "text": "Dynamic API calls hit L4/L7 load balancers for TLS termination and health-aware routing.",
+    "highlight": [
+     "client",
+     "lb",
+     "app"
+    ]
+   },
+   {
+    "title": "Hot Read Fast Path",
+    "text": "Stateless app checks RAM cache first to shield disk-backed storage.",
+    "highlight": [
+     "app",
+     "cache"
+    ]
+   },
+   {
+    "title": "Durable Write Path",
+    "text": "Cache misses and mutations execute against the ACID primary DB and link blobs in S3.",
+    "highlight": [
+     "app",
+     "db",
+     "s3"
+    ]
+   },
+   {
+    "title": "Async Decoupling",
+    "text": "Non-critical side effects publish to Queue/Kafka so user responses return fast.",
+    "highlight": [
+     "app",
+     "queue"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "1.1",
+   "title": "What is system design?",
+   "deleteFirst": "Try deleting multi-tier architecture: can one beefy vertical server (e.g., 64 vCPU, 256 GB RAM, NVMe) serve your traffic with acceptable downtime? If yes, <strong>delete distributed tiers</strong>—a monolith on one box has zero network hops. Add tiers back only when single-node failure or I/O saturation breaks your SLA.",
+   "assumptions": "<strong>Dropped:</strong> \"Microservices and Kubernetes are required for production\" (Analogy Trap). <strong>Kept:</strong> A single machine has a finite failure domain and fixed CPU/RAM/IOPS ceilings.",
+   "groundTruths": "Hardware fails unpredictably (MTBF &gt; 0); network hops (~0.5 ms) cost 10,000× more than RAM (~100 ns); stateless processes can be cloned linearly while stateful disks cannot.",
+   "validate": "Every tier traces to a distinct bottleneck (edge latency → CDN; compute CPU → stateless fleet; hot reads → cache; durability → DB). <strong>What breaks it:</strong> Hidden in-memory session state on app servers breaks horizontal scaling.",
+   "problem": "A single VM running web server, business logic, and database hits CPU, RAM, disk I/O, and network walls—and creates a single point of failure (SPOF) where one crash takes down every user.",
+   "solution": "<strong>Multi-tier decomposition:</strong> Separate responsibilities into independently scalable layers—GeoDNS/CDN edge, L4/L7 load balancers, stateless compute fleets, in-memory caches, async brokers, durable databases, and object storage. Distinguish <strong>HLD</strong> (topology, protocols, storage boundaries) from <strong>LLD</strong> (schemas, classes, concurrency).",
+   "principle": "<strong>Isolate by bottleneck & statefulness:</strong> Keep compute stateless so you can clone it horizontally; push state into specialized stores with explicit durability and scaling semantics.",
+   "labLang": "Python / Node / Go",
+   "lab": "Build a minimal 3-tier demo locally: spin up 1 reverse proxy (simple round-robin HTTP forwarder) in front of 2 stateless worker processes sharing a single SQLite/JSON store.",
+   "labChecks": [
+    "Verify requests alternate evenly across both worker instances via response headers.",
+    "Kill one worker mid-traffic and confirm the proxy stops routing to it after health checks fail.",
+    "Document 3 new distributed failure modes that did not exist in the single-process version."
+   ],
+   "watch": [
+    {
+     "title": "System Design Primer: How to Start with Distributed Systems",
+     "channel": "Gaurav Sen",
+     "note": "Scaling, LBs, decoupling, observability",
+     "url": "https://www.youtube.com/watch?v=SqcXvc3ZmRU"
+    },
+    {
+     "title": "System Design Concepts Course",
+     "channel": "freeCodeCamp",
+     "note": "Computer Arch & Production App Arch",
+     "url": "https://www.youtube.com/watch?v=F2FmTdLtb_4"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub — donnemartin",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "1.2",
+   "title": "How to approach System Design?",
+   "deleteFirst": "Try deleting formal capacity math: if you are building an internal tool for 50 users, skip back-of-the-envelope sizing and build the simplest CRUD app. Keep sizing only when traffic, storage, or tail latency can invalidate an architectural choice.",
+   "assumptions": "<strong>Dropped:</strong> \"Average QPS is what we should provision for\" (peaks are 3–10× average). <strong>Kept:</strong> Order-of-magnitude numbers determine whether a problem fits in RAM, one SSD, or requires distributed storage.",
+   "groundTruths": "RAM access (~100 ns) vs NVMe (~100 µs) vs HDD seek (~10 ms) vs cross-DC RTT (~50–150 ms); 1 day ≈ 86,400 s (≈ 10<sup>5</sup> s); bandwidth = QPS × payload size.",
+   "validate": "Every component in the final diagram must trace to a calculated number (QPS, GB/day, or ms budget). <strong>What breaks it:</strong> Ignoring write amplification or 99th-percentile payload sizes underestimates disk and network saturation.",
+   "problem": "Jumping straight into drawing databases and caches before quantifying constraints creates over-engineered systems for tiny problems—or systems that collapse under real read/write skew.",
+   "solution": "<strong>First-principles 4-step workflow:</strong> (1) Clarify functional scope, out-of-scope boundaries, and NFRs (availability, consistency, read/write ratio). (2) Run back-of-the-envelope capacity math (avg/peak QPS, bandwidth, RAM for 80/20 cache, persistent storage). (3) Sketch minimal end-to-end APIs + data model. (4) Deep dive on the true bottleneck and failure modes.",
+   "principle": "<strong>Let physics pick the box:</strong> Every architectural component must be justified by a number (QPS, bytes, latency, or failure domain)—never by buzzwords.",
+   "table": {
+    "headers": [
+     "Hardware / Network Operation",
+     "Typical Latency",
+     "Human Scale"
+    ],
+    "rows": [
+     [
+      "L1 / L2 CPU Cache Reference",
+      "0.5–5 ns",
+      "1–6 sec"
+     ],
+     [
+      "Main Memory (RAM) Access",
+      "50–100 ns",
+      "~1.5 min"
+     ],
+     [
+      "NVMe SSD Sequential Read (1 MB)",
+      "50–100 µs",
+      "~1–2 days"
+     ],
+     [
+      "Rotational Disk Seek",
+      "4–10 ms",
+      "~4–8 months"
+     ],
+     [
+      "Same-DC Round Trip (RTT)",
+      "0.5 ms",
+      "~10 days"
+     ],
+     [
+      "Cross-Country RTT (NY ↔ SF)",
+      "40–60 ms",
+      "~3–4 years"
+     ],
+     [
+      "Transatlantic RTT (US ↔ EU)",
+      "100–150 ms",
+      "~7–10 years"
+     ]
+    ]
+   },
+   "labLang": "Python CLI Tool",
+   "lab": "Write a reusable <code>capacity_estimator.py</code> CLI that takes DAU, reads/user, writes/user, avg payload KB, peak multiplier, and retention years.",
+   "labChecks": [
+    "Output avg QPS, peak QPS, read/write MB/s, 80/20 hot-cache RAM, and total persistent TB.",
+    "Run it on a photo-sharing app (50M DAU, 2 uploads @ 2 MB, 100 feed reads @ 1 KB) and print the bottleneck (write storage vs read QPS).",
+    "Add assertions verifying zero divide-by-zero and clear unit conversions (GiB vs GB)."
+   ],
+   "watch": [
+    {
+     "title": "System Design Interview: A Step-By-Step Guide",
+     "channel": "ByteByteGo",
+     "note": "Structured roadmap for architecture reviews",
+     "url": "https://www.youtube.com/watch?v=i7twT3x5yv8"
+    },
+    {
+     "title": "How to Answer System Design Interview Questions",
+     "channel": "Aced / Exponent",
+     "note": "Live walkthrough of the framework",
+     "url": "https://www.youtube.com/watch?v=L9TfZdODuFQ"
+    },
+    {
+     "title": "5 Tips for System Design Interviews",
+     "channel": "Gaurav Sen",
+     "note": "Trade-offs and scope discipline",
+     "url": "https://www.youtube.com/watch?v=CtmBGH8MkX4"
+    }
+   ],
+   "read": [
+    {
+     "title": "System Design Primer — Step-by-Step Guide",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "1.3",
+   "title": "How to understand that you have built a good system?",
+   "deleteFirst": "Try deleting SLIs, SLOs, and error budgets: if nobody cares whether the system is down for a day (e.g., a batch script you run manually), you don't need 99.99% engineering. Add reliability budgets only when downtime directly costs users or revenue.",
+   "assumptions": "<strong>Dropped:</strong> \"100% uptime is the goal\" and \"Average latency reflects user experience\" (tails hide outages). <strong>Kept:</strong> Reliability has exponential cost per additional nine; error budgets govern release velocity.",
+   "groundTruths": "Little's Law (<code>L = λW</code>); serial dependency availability multiplies (0.99<sup>5</sup> ≈ 0.951); tail latency amplifies across fan-out calls (1 − (1 − p)<sup>N</sup>).",
+   "validate": "SLOs trace directly to user-perceptible failure (p99 latency, error rate) rather than raw CPU %. <strong>What breaks it:</strong> Optimizing mean latency while ignoring p99 fan-out stalls causes cascading timeouts.",
+   "problem": "Average latency and \"it seems up\" hide real user pain. In a fan-out of 100 RPCs where each has a 1% chance of stalling, <strong>63.4% of users (1 − 0.99<sup>100</sup>)</strong> experience a slow request.",
+   "solution": "<strong>Quantitative reliability contracts:</strong> Track <strong>SLIs</strong> (p50/p95/p99 latency, 2xx ratio), enforce <strong>SLOs</strong> (e.g. 99.9% = 8.76 h/yr, 99.99% = 52.56 m/yr), gate releases with <strong>Error Budgets</strong> (<code>100% − SLO</code>), evaluate <strong>CAP/PACELC</strong> trade-offs explicitly, and wire the observability triad (Metrics, Structured Logs, W3C Distributed Traces).",
+   "principle": "<strong>Optimize tail latency & blast radius, not averages:</strong> If you cannot measure error budget burn or trace a slow hop, you cannot operate the system.",
+   "labLang": "Python / Go Middleware",
+   "lab": "Implement an HTTP metrics & tracing middleware that records per-endpoint status counts, computes rolling p50/p95/p99 latency via a histogram/reservoir, and propagates a <code>trace_id</code> header across two services.",
+   "labChecks": [
+    "Inject 1% artificial slow responses on service B and confirm mean looks fine while p99 spikes.",
+    "Compute live error budget remaining against a 99.9% SLO target.",
+    "Verify structured JSON logs emitted by service A and B share the exact same <code>trace_id</code>."
+   ],
+   "watch": [
+    {
+     "title": "System Design Concepts Course",
+     "channel": "freeCodeCamp",
+     "note": "CAP, Throughput, Latency, SLOs/SLAs",
+     "url": "https://www.youtube.com/watch?v=F2FmTdLtb_4"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "Availability nines & Tail Latency",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    },
+    {
+     "title": "System Design Interview Cheat Sheet",
+     "channel": "Big Tech Engineer",
+     "note": "Core operational trade-offs",
+     "url": "https://www.youtube.com/watch?v=yuf8AF9CrfU"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,342 @@
+{
+ "id": "9.1",
+ "stage": 9,
+ "slug": "designing-github-gists",
+ "title": "Designing GitHub Gists",
+ "summary": "Design a gist service: metadata in SQL, content as content-addressed Git objects, cheap forks, 2-of-3 replication, unguessable IDs and safe rendering.",
+ "readingMinutes": 22,
+ "level": "case-study",
+ "prerequisites": [
+  "6.4",
+  "5.3",
+  "8.1"
+ ],
+ "learningGoals": [
+  "Explain why gist metadata and gist content belong in different stores, and what each store is good at",
+  "Describe Git's object model (blob, tree, commit) and show how content addressing gives deduplication and cheap forks",
+  "Calculate storage, request rates and ID-guessing odds for a gist service from first principles",
+  "Design a replicated write path with a 2-of-3 quorum and read-your-writes routing",
+  "Serve user-written content safely with a sandbox domain and an immutable render cache"
+ ],
+ "hook": "<p>A developer pastes a 40-line shell script into a gist, clicks <em>Create secret gist</em> and sends the link to a teammate. Over the next year they edit it 30 times, and 200 people fork it. A naive design stores 30 full copies of the script, then 200 more copies for the forks: 6,000 near-identical rows for one tiny file. Multiply by tens of millions of gists (GitHub reported over 36 million gists as far back as 2016) and you are paying, backing up and replicating terabytes of duplicates.</p>\n<p>The same script contains <code>AWS_SECRET_ACCESS_KEY=…</code> on line 12, and the \"secret\" link is only as safe as its ID is hard to guess. Somebody also pastes an HTML file with a <code>&lt;script&gt;</code> tag in it, hoping your site will run it. This chapter designs a gist service that makes revisions and forks almost free, keeps secret links unguessable, and never lets user content attack your users.</p>",
+ "intuition": "<div class=\"callout analogy\"><strong>A library that files books by fingerprint</strong><p>Imagine a library where every page is filed under a fingerprint of its exact text. If two books contain an identical page, the library keeps one physical copy and both books point to it. A \"new edition\" is a new table of contents that reuses every unchanged page and adds only the changed ones. Lending someone a copy to annotate costs one new table of contents, not a new book.</p></div>\n<p>That is exactly how Git stores files, and a gist is a small Git repository. The library catalogue (who owns which book, is it public, how many stars) is a separate card index that is small and searched constantly. Keeping the card index (a relational database) apart from the shelves of immutable pages (Git objects on file servers) is the core idea of this design.</p>",
+ "firstPrinciples": {
+  "deleteFirst": "<p>Try deleting everything clever: one table <code>pastes(id, body TEXT, created_at)</code> on one Postgres server. For a Pastebin-style tool with no history, no multi-file support and a few thousand pastes a day, this is genuinely enough. Do not build Git replication for that.</p>\n<p>What forces the complexity back is the gist feature list. Users expect <strong>full revision history</strong> (every save is kept), <strong>several files per gist</strong>, <strong>forks</strong>, and <strong><code>git clone</code>/<code>git push</code></strong>. Each revision as a full TEXT row multiplies storage by the number of edits, forks multiply it again, and nothing in a SQL row speaks the Git protocol. Sequential IDs also make \"secret\" pastes enumerable.</p>",
+  "essence": "<p>Store a huge number of small, versioned, mostly immutable text bundles so that revisions and forks cost almost nothing, reads are fast and safe to render, and secret links cannot be guessed.</p>",
+  "assumptions": {
+   "dropped": [
+    "\"File contents belong in the database row.\" Multi-MB TEXT values pollute the buffer pool (the RAM cache of hot pages), slow backups and replication, and cannot be deduplicated.",
+    "\"A secret gist is private.\" It is only unlisted: anyone holding the URL can read it, so its safety is the unguessability of its ID.",
+    "\"Each revision stores a diff.\" Git commits are snapshots; diffs are computed on demand, and deltas only appear as a compression trick inside packfiles.",
+    "\"A fork must copy the content.\" Forks can share one object pool and add only what they change."
+   ],
+   "kept": [
+    "Disks and servers fail, so every byte must live on more than one machine before we say \"saved\".",
+    "Committed content never changes, so its hash is a permanent name.",
+    "User-supplied HTML and JavaScript are hostile until proven otherwise."
+   ]
+  },
+  "groundTruths": [
+   {
+    "fact": "Git names every object by a cryptographic hash of its content: SHA-1 (160 bits, 40 hex characters) on GitHub today, with collision detection since 2017.",
+    "why": "Identical bytes get the identical name, so deduplication and forever-caching are automatic."
+   },
+   {
+    "fact": "Modern GitHub gist IDs are 32 hex characters, which is 128 random bits (about 3.4 × 10^38 possibilities).",
+    "why": "Even 10^9 guesses per second against 10^9 gists would take on the order of 10^13 years to hit any one."
+   },
+   {
+    "fact": "GitHub's file-server tier (Spokes) keeps at least 3 copies of each repository and refuses writes it cannot commit synchronously to at least 2.",
+    "why": "A concrete quorum: one replica can be slow or dead and saves still succeed safely."
+   },
+   {
+    "fact": "The gists REST API returns at most 1 MB of each file (marking it truncated) and lists at most 300 files; files over 10 MB need a clone.",
+    "why": "The API is a metadata and preview layer; Git is the source of truth. The size tail is real."
+   },
+   {
+    "fact": "A browser treats any page on your main domain as trusted with that domain's cookies.",
+    "why": "Serving raw user HTML from the main origin would be stored cross-site scripting (XSS)."
+   }
+  ],
+  "reasonUpward": [
+   {
+    "title": "v0: one pastes table",
+    "text": "<p><code>pastes(id SERIAL, body TEXT)</code>. Create is an INSERT, view is a SELECT by primary key. Simple, transactional, easy to back up while small.</p>",
+    "breaks": "No history or multiple files. Rows of several MB bloat the buffer pool and backups. Sequential IDs let anyone walk <code>/1</code>, <code>/2</code>, <code>/3</code> and read every \"secret\" paste."
+   },
+   {
+    "title": "v1: metadata DB plus a hash-keyed blob store",
+    "text": "<p>Split storage. A <code>gists</code> table holds owner, visibility and timestamps; a <code>revisions</code> table maps each revision to a list of <code>(filename → blob hash)</code>. File bytes go into an object store keyed by their hash, so unchanged files are stored once across revisions. IDs become 128-bit random hex. This is a valid S3-style design.</p>",
+    "breaks": "Forks copy every revision list, there is no branching or merging, and you are reinventing Git badly while users still cannot <code>git clone</code>."
+   },
+   {
+    "title": "v2: every gist is a real Git repository",
+    "text": "<p>Store each gist as a bare Git repo on a file server. Blobs, trees and commits give history, diffs on demand and clone/push for free. Forks become tiny repos that borrow objects from a shared per-network pool through Git <em>alternates</em>.</p>",
+    "breaks": "One file server is a single point of failure: a dead disk loses thousands of gists, and a busy server slows them all."
+   },
+   {
+    "title": "v3: replicated repositories and a sharded metadata DB",
+    "text": "<p>Each repo lives on 3 file servers. A router fans writes to all three and acknowledges once 2 have committed; reads go to a healthy, up-to-date replica. The metadata database is replicated and, when it outgrows one primary, sharded by owner or gist ID.</p>",
+    "breaks": "Rendering (syntax highlighting, Markdown) burns CPU on every view, a viral gist hammers one replica set, and user HTML is still dangerous to show."
+   },
+   {
+    "title": "vN: cache, sandbox, scan, limit",
+    "text": "<p>Cache rendered HTML by blob SHA forever, serve raw bytes through a CDN on a separate cookie-less domain, scan new content for leaked credentials (asynchronously for gists, synchronously where you can block a push), and rate-limit creation and 404s to stop spam and enumeration.</p>",
+    "breaks": "What remains is operational: garbage collection across fork networks, replica repair, and abuse. Those are tuned, not redesigned."
+   }
+  ],
+  "validate": "<p>Prove the design with numbers you can measure:</p>\n<ul><li><strong>Dedup ratio:</strong> bytes written by users divided by bytes stored. Edits and forks should push it well above 1.</li>\n<li><strong>Save-then-view p99:</strong> the author must see the new revision on the very next page load (read-your-writes).</li>\n<li><strong>Replica health:</strong> how long a lagging replica takes to be repaired, and that no write was acknowledged with fewer than 2 copies.</li>\n<li><strong>Enumeration test:</strong> hammer random IDs and confirm you get rate-limited long before finding anything.</li>\n<li><strong>Sandbox test:</strong> upload HTML that tries to read <code>document.cookie</code>; it must get nothing from the main domain.</li></ul>\n<p>What would break it: storing content in rows again \"just for search\", reusing the main domain for raw files, or acknowledging saves after one replica.</p>"
+ },
+ "sections": [
+  {
+   "id": "requirements-and-math",
+   "heading": "Requirements and back-of-the-envelope math",
+   "body": "<p>Start with what users do. <strong>Functional:</strong> create a gist with one or more files; edit it (every save is a new revision); view any revision and diffs between them; star, fork and comment; choose public (listed, searchable) or secret (unlisted); clone and push with Git; fetch raw files. <strong>Non-functional:</strong> a save is never lost once acknowledged, the author sees their save immediately, views are fast, secret IDs are unguessable, and nothing a user uploads can run in another user's session.</p>\n<p>Now size it with round, assumed numbers (state assumptions out loud in an interview):</p>\n<ul><li>50 million gists exist; 100,000 new gists and 300,000 new revisions per day.</li>\n<li>A typical gist is 2 files totalling about 5 KB. A typical edit changes one file.</li>\n<li>Reads outnumber writes about 100 to 1.</li></ul>\n<p><strong>Write rate:</strong> 400,000 writes/day ÷ 86,400 s ≈ 4.6 writes/s on average. With a 10× peak that is about 50 writes/s. That is tiny for a database, so the hard part is not write throughput.</p>\n<p><strong>Read rate:</strong> 40 million views/day ≈ 460 views/s average, perhaps 2,000/s at peak, with a long tail of viral gists.</p>\n<p><strong>Metadata size:</strong> 50 M rows × ~500 bytes ≈ 25 GB. One well-tuned relational primary with replicas holds that comfortably for years.</p>\n<p><strong>Content size:</strong> if each gist carries about 3 revisions' worth of unique bytes, 50 M × 5 KB × 3 ≈ 750 GB of unique objects, or about 2.25 TB with 3 replicas. Daily growth: 400,000 × ~5 KB of new objects ≈ 2 GB, so about 6 GB/day replicated. Without deduplication, every revision would store both files again and every fork would copy everything, multiplying that several times over.</p>\n<div class=\"callout note\"><strong>What the math tells you</strong><p>Throughput is modest; the design is driven by <em>storage shape</em> (many small immutable files with lots of sharing), <em>durability</em>, and <em>safety</em>, not raw QPS.</p></div>"
+  },
+  {
+   "id": "split-storage",
+   "heading": "Split storage: metadata in SQL, content as Git objects",
+   "diagram": "gist-paths",
+   "body": "<p>Two kinds of data with opposite personalities live in a gist. <strong>Metadata</strong> (owner, description, public or secret, created and updated times, star and fork counts, which repository holds the files) is small, changes often, and is queried in many ways: \"my gists\", \"recent public gists\", \"how many stars\". That is exactly what a relational database is good at.</p>\n<p><strong>Content</strong> (the file bytes and their history) is larger, never changes once written, and is read by exact key. Putting it in TEXT columns hurts the database three ways: big rows evict hot index pages from the buffer pool, every backup and replica must copy all of it, and the database has no idea that 200 rows contain the same script. So content lives as Git objects on dedicated file servers, and the metadata row just records where.</p>\n<p>The diagram shows both paths. On save, the API writes a small row to the metadata DB and asks the Git router to commit the files to three replicas. On view, the page comes through a render cache keyed by blob hash, and raw bytes come from a separate sandbox domain. A secret scanner watches new commits off the critical path.</p>\n<p>A sensible metadata schema:</p>\n<pre><code>gists(id CHAR(32) PRIMARY KEY,   -- 128-bit random hex\n      owner_id BIGINT, description TEXT,\n      public BOOLEAN, repo_route TEXT,  -- which replica set\n      fork_of CHAR(32), stars INT, forks INT,\n      created_at, updated_at)\nINDEX (owner_id, updated_at)       -- \"my gists\"\nINDEX (public, created_at)         -- \"discover\" feed</code></pre>\n<p>Notice what is <em>not</em> there: no file bodies, no revision diffs. Revision history is Git's job.</p>"
+  },
+  {
+   "id": "git-object-model",
+   "heading": "Content addressing: blobs, trees and commits",
+   "body": "<p>Git has three object types you need. A <strong>blob</strong> is the bytes of one file. A <strong>tree</strong> is a directory listing: names mapped to blob (or sub-tree) IDs. A <strong>commit</strong> points to one tree (the full snapshot), its parent commit(s), an author and a message. Every object's ID is the hash of its content, so the ID <em>is</em> a fingerprint. This is called <em>content addressing</em>.</p>\n<p>Walk through an edit. Revision 1 of a gist has <code>deploy.sh</code> (blob A) and <code>README.md</code> (blob B); tree T1 lists both; commit C1 points to T1. You change one line of <code>deploy.sh</code>. Git writes blob A′, a new tree T2 listing A′ and the <em>same</em> blob B, and commit C2 pointing to T2 with parent C1. Only one file's new bytes were stored. README.md is shared by both revisions automatically, because same bytes give the same hash.</p>\n<p>Two consequences power the rest of the design:</p>\n<ul><li><strong>Deduplication is free.</strong> You never need to compare files; equal hashes mean equal content.</li>\n<li><strong>Caching is trivial.</strong> An object named <code>a1b2…</code> can never change. Anything derived from it (highlighted HTML, a rendered Markdown page) can be cached forever under that name, with no invalidation problem at all.</li></ul>\n<div class=\"callout warn\"><strong>Snapshots, not diffs</strong><p>Commits store full snapshots (cheaply, via shared objects). When Git packs objects into a <em>packfile</em> for storage or transfer, it compresses similar objects as deltas, but that is a storage detail. Diffs you see in the UI are computed on demand from two snapshots.</p></div>\n<p>Which hash? Git and GitHub use SHA-1 object IDs today, hardened since 2017 with collision detection that rejects the known attack patterns. Git has a SHA-256 object format, but it is not what GitHub gists use. For the design, all you need is \"a cryptographic hash\"; deduplication works with either.</p>"
+  },
+  {
+   "id": "forks",
+   "heading": "Forks without copying",
+   "body": "<p>A fork is a new gist that starts with the same history. Copying the repository would cost the full size per fork. Instead, give every <em>fork network</em> (an original and all its forks) one shared object store. Each fork is a nearly empty repository whose Git <em>alternates</em> file says \"if you cannot find an object here, look in the shared pool\". A new fork costs one metadata row plus a few kilobytes of references. When a forker edits a file, only the new blob, tree and commit are added.</p>\n<p>GitHub uses this pattern for repositories: its \"Counting Objects\" post describes almost 11,000 forks of Rails sharing one <code>network.git</code> instead of 11,000 copies. The same file-server tier stores gists.</p>\n<p>The price is <strong>garbage collection</strong>. You may only delete an object when no repository in the network can reach it from any branch. If the original author deletes their gist, the shared objects must stay as long as a fork still references them. So GC walks reachability across the whole network rather than counting references per object.</p>\n<div class=\"callout tip\"><strong>If you build on S3 instead</strong><p>In a simpler v1 design (metadata DB plus a hash-keyed object store), forks just copy the revision list, and you can delete a blob when a reference count reaches zero. That is a reasonable alternative design, but it is not how GitHub does it, and it gives up <code>git clone</code>.</p></div>"
+  },
+  {
+   "id": "replication",
+   "heading": "Durability: three replicas, two must agree",
+   "diagram": "save-quorum",
+   "body": "<p>A dead disk must never lose a gist, so each repository lives on three file servers in different racks. The question is <em>when</em> to tell the user \"saved\". Waiting for all three makes one slow server block every save. Waiting for one risks losing a save if that server dies before copying it.</p>\n<p>The middle answer is a <strong>quorum</strong>: acknowledge when 2 of 3 replicas have the commit on disk. GitHub's Spokes \"will refuse to accept writes that it cannot commit, synchronously, to at least two replicas\". Two out of three is a majority, and any two majorities overlap, so at least one surviving replica always has the latest acknowledged write. The cost is availability under partition: if two replicas are unreachable, writes fail rather than risk divergence. That is choosing consistency over availability in CAP terms (the CAP theorem says a system cut off by a network partition must choose between the two).</p>\n<p>The sequence diagram also shows <strong>read-your-writes</strong>: after saving, the author's next page load must show the new revision. The router knows which replicas acknowledged the new commit and sends the author's read there, never to the lagging replica. Meanwhile a repair job notices replica C is behind (its branch points to an older commit) and copies the missing objects from a healthy peer. Because objects are immutable and content-addressed, repair is simple: copy what is missing, verify the hashes, move the pointer.</p>\n<p><strong>Ordering matters:</strong> commit content first, then update the metadata row. If the API crashed in between, the worst case is a commit that the metadata does not mention yet (harmless, fixable), never metadata pointing at a revision that does not exist.</p>"
+  },
+  {
+   "id": "ids-and-safety",
+   "heading": "Unguessable IDs, a sandbox domain and secret scanning",
+   "body": "<p><strong>IDs.</strong> A secret gist is unlisted, not private: GitHub's docs say anyone with the URL can see it. So the ID is the only lock. Compare the options with real numbers. A 6-character Base62 ID has 62^6 ≈ 5.7 × 10^10 values; with 10^9 gists stored, about 1 in 57 random guesses hits <em>something</em>. A scraper finds secret gists almost instantly. A 128-bit random ID has about 3.4 × 10^38 values; with 10^9 gists, each guess succeeds with probability about 3 × 10^-30. At a wildly generous 10^9 guesses per second, the expected time to the first hit is about 3.4 × 10^20 seconds, roughly 10^13 years. Generate IDs with a cryptographic random source (for example <code>secrets.token_hex(16)</code>), never a counter or timestamp, and still rate-limit 404s per client.</p>\n<p>Short IDs for <em>public</em> gists are a defensible design option (they are listed anyway), but GitHub uses 32-hex IDs for both kinds today.</p>\n<p><strong>Rendering safely.</strong> Users upload HTML, SVG and JavaScript. If your main domain served that content, a script inside it would run with your site's cookies: stored XSS and account takeover. So raw bytes are served from a separate, cookie-less domain (GitHub uses <code>gist.githubusercontent.com</code>) with <code>Content-Type: text/plain</code> and <code>X-Content-Type-Options: nosniff</code> so browsers will not reinterpret them as HTML. GitHub moved Pages to <code>github.io</code> in 2013 for the same reason, and Google hosts user content on <code>googleusercontent.com</code>.</p>\n<p><strong>Render cache.</strong> Syntax highlighting a 2,000-line file can take tens of milliseconds of CPU. Since a blob hash always means the same bytes, cache the highlighted HTML under <code>(blob SHA, renderer version)</code>. At 2,000 views/s with a 95% hit rate, only 100 renders/s reach CPU; at 20 ms each that is about 2 CPU cores instead of 40.</p>\n<p><strong>Secret scanning.</strong> Researchers found secrets leaked in over 100,000 public repositories, with thousands of new unique secrets every day (NDSS 2019). GitHub scans gists for known token formats and notifies the issuing provider through its partner program, which happens <em>after</em> the commit, so it never slows a save. For repositories, push protection does the opposite and checks <em>synchronously</em>, blocking the push. The trade-off is classic: synchronous checks can prevent the leak but add latency and false-positive friction to every write; asynchronous checks are invisible to users but only limit the damage after exposure.</p>"
+  }
+ ],
+ "diagrams": [
+  {
+   "id": "gist-paths",
+   "type": "architecture",
+   "title": "Gist write and read paths",
+   "caption": "Metadata goes to a small SQL row; file bytes become Git objects on three replicas. Reads come through a render cache keyed by blob SHA, and raw files come from a separate cookie-less domain."
+  },
+  {
+   "id": "save-quorum",
+   "type": "sequence",
+   "title": "Saving a revision with a 2-of-3 quorum",
+   "caption": "The save is acknowledged once two replicas have committed, even though the third is slow. The author's next read is routed to a replica that has the new commit."
+  }
+ ],
+ "useCases": [
+  {
+   "name": "GitHub Spokes (formerly DGit)",
+   "scenario": "GitHub needed every repository and gist to survive disk and server failures without the cost and fragility of block-level disk replication.",
+   "how": "<p>Spokes replicates at the Git application level: each repository has at least three copies on different servers, and a write must be committed synchronously to at least two. In 2016 it stored over 38 million repositories and over 36 million gists. The trade-off accepted: writes fail if a majority is unreachable, in exchange for never losing an acknowledged write.</p>"
+  },
+  {
+   "name": "GitHub fork networks and alternates",
+   "scenario": "Popular projects have thousands of forks, and copying each would multiply storage.",
+   "how": "<p>All forks in a network share one object pool (<code>network.git</code>); each fork's repository borrows objects through Git alternates. Almost 11,000 forks of Rails share one store. The trade-off: garbage collection and object counting must reason about the whole network, which GitHub had to optimise heavily.</p>"
+  },
+  {
+   "name": "Sandbox domains: github.io and googleusercontent.com",
+   "scenario": "Hosting user-written HTML on the main domain exposed users to cookie theft, session fixation and cross-site request forgery.",
+   "how": "<p>GitHub moved Pages to <code>github.io</code> in 2013, and Google serves user content from <code>googleusercontent.com</code>. Gist raw files use <code>gist.githubusercontent.com</code>. The trade-off: one more domain to run and certificates to manage, in exchange for the browser's same-origin rules doing the isolation for you.</p>"
+  },
+  {
+   "name": "Pastebin-style services",
+   "scenario": "A simple paste site with no history or forks needs cheap storage of text by ID.",
+   "how": "<p>The System Design Primer's Pastebin solution keeps metadata in SQL and paste bodies in an object store. That is our v1, and it is the right answer when you do not need Git semantics. The trade-off: no clone, no cheap forks, no history beyond what you build yourself.</p>"
+  }
+ ],
+ "tradeoffs": {
+  "caption": "Where to put gist content",
+  "headers": [
+   "Option",
+   "Great for",
+   "Hurts when",
+   "Example"
+  ],
+  "rows": [
+   [
+    "TEXT column in SQL",
+    "Tiny scale, one file, no history",
+    "Rows grow to MB; backups and buffer pool suffer; no dedup",
+    "v0 paste table"
+   ],
+   [
+    "Hash-keyed object store (S3-style)",
+    "Dedup and cheap storage without running Git",
+    "You need clone/push, branching or network-wide forks",
+    "Pastebin-style designs"
+   ],
+   [
+    "Bare Git repos on replicated file servers",
+    "History, diffs, clone/push, forks via shared pools",
+    "You must run replication, repair and network GC yourself",
+    "GitHub gists on Spokes"
+   ]
+  ]
+ },
+ "numbers": [
+  {
+   "label": "Gist ID entropy",
+   "value": "128 bits (32 hex chars)",
+   "note": "about 3.4 × 10^38 values; unguessable at any realistic guess rate"
+  },
+  {
+   "label": "Git object ID",
+   "value": "SHA-1, 160 bits (40 hex)",
+   "note": "with collision detection on GitHub since 2017"
+  },
+  {
+   "label": "Spokes replication",
+   "value": "≥ 3 copies, ≥ 2 synchronous",
+   "note": "writes refused if 2 replicas cannot commit"
+  },
+  {
+   "label": "Gists REST API limits",
+   "value": "1 MB per file, 300 files",
+   "note": "larger content is truncated; over 10 MB you must clone"
+  },
+  {
+   "label": "Scale reported in 2016",
+   "value": "36M+ gists, 38M+ repos",
+   "note": "all on the same replicated Git tier"
+  },
+  {
+   "label": "Render cache payoff (worked)",
+   "value": "40 cores → 2 cores",
+   "note": "2,000 views/s, 20 ms render, 95% hit rate"
+  }
+ ],
+ "pitfalls": [
+  {
+   "mistake": "Calling secret gists private and protecting them with short or sequential IDs.",
+   "fix": "Treat them as \"anyone with the link\". Use 128-bit IDs from a cryptographic random source and rate-limit 404s per client."
+  },
+  {
+   "mistake": "Serving raw user files from the main application domain.",
+   "fix": "Serve them from a separate cookie-less domain as text/plain with nosniff; render HTML only after sanitising."
+  },
+  {
+   "mistake": "Updating the metadata row before the content commit is durable.",
+   "fix": "Commit to a 2-of-3 quorum first, then update metadata, so metadata never points at a missing revision."
+  },
+  {
+   "mistake": "Deleting a forked gist's objects when the original is deleted.",
+   "fix": "Objects in a shared pool may only be collected when nothing in the network can reach them; run reachability-based GC."
+  },
+  {
+   "mistake": "Saying Git stores diffs or that it uses SHA-256.",
+   "fix": "Git stores snapshots made of shared objects; deltas are only a packfile compression detail. GitHub uses SHA-1 object IDs today."
+  }
+ ],
+ "interview": "<p>Interviewers use this question to see whether you separate <em>metadata</em> from <em>content</em> and whether you exploit immutability. A strong answer states the requirements (history, forks, secret links, raw view), does quick math to show write QPS is small, then spends its time on storage shape: content addressing, forks via shared pools, a 2-of-3 replicated write, read-your-writes, 128-bit IDs with the guessing math, and a sandbox domain for raw content. Mention secret scanning and the sync vs async trade-off as a closing touch.</p>",
+ "quiz": [
+  {
+   "q": "A user edits one of the three files in their gist. Exactly which new Git objects are written, and why are the other two files not stored again?",
+   "a": "<p>Three new objects: a new <strong>blob</strong> for the edited file's bytes, a new <strong>tree</strong> listing all three filenames (two pointing to the old, unchanged blob IDs and one to the new blob), and a new <strong>commit</strong> pointing to the new tree with the previous commit as parent. The unchanged files have the same bytes and therefore the same hash, so the new tree simply references the existing blobs. Content addressing makes this deduplication automatic.</p>"
+  },
+  {
+   "q": "Why is a 6-character Base62 ID unsafe for secret gists even though 62^6 is about 57 billion?",
+   "a": "<p>Safety depends on the ratio of stored IDs to possible IDs, not the raw count. With 10^9 gists in a space of 5.7 × 10^10, about 1 in 57 random guesses hits an existing gist, so a scraper making a few hundred requests finds many secret gists. A 128-bit space (3.4 × 10^38) makes the hit probability per guess about 3 × 10^-30, which is effectively zero.</p>"
+  },
+  {
+   "q": "With 3 replicas and a 2-of-3 write quorum, what happens if one replica dies? If two die? Why is that the right behaviour?",
+   "a": "<p>With one replica down, writes still succeed (two can acknowledge) and reads go to the healthy pair; the dead one is rebuilt later. With two down, writes are <strong>refused</strong>, because a single replica could not guarantee the save survives another failure, and accepting it could let replicas diverge. For a code-hosting service, losing an acknowledged save is worse than a brief write outage, so choosing consistency over availability is correct. Reads may still be served from the surviving replica.</p>"
+  },
+  {
+   "q": "Why can the rendered HTML of a file be cached forever without any invalidation logic?",
+   "a": "<p>The cache key is the blob's content hash (plus the renderer version). A given hash always names exactly the same bytes, so the rendered output for that key can never become stale. When the user edits the file, the new content has a new hash and therefore a new cache key; the old entry is simply no longer requested and ages out. Bumping the renderer version invalidates everything deliberately when the highlighter changes.</p>"
+  },
+  {
+   "q": "Secret scanning for gists runs asynchronously, but push protection for repositories blocks pushes synchronously. Give one advantage and one cost of each.",
+   "a": "<p><strong>Asynchronous</strong> (after commit): it adds no latency and never blocks a save, and it can run heavier checks; the cost is that the secret is exposed for a short window before the provider revokes it. <strong>Synchronous</strong> (before accepting): it can prevent the leak entirely; the cost is extra latency on every write and friction when a pattern is a false positive, so it needs a clear bypass path for users.</p>"
+  }
+ ],
+ "lab": {
+  "title": "Build a mini gist engine with content-addressed storage",
+  "lang": "Python (standard library + SQLite)",
+  "goal": "<p>Build a tiny gist service that stores file bytes as SHA-1-named objects on disk, keeps metadata in SQLite, supports revisions and zero-copy forks, issues unguessable IDs and flags leaked keys. You will see deduplication and immutability pay off directly.</p>",
+  "steps": [
+   "Write <code>put_object(data) -&gt; sha</code>: compute <code>hashlib.sha1(data).hexdigest()</code>, write to <code>objects/ab/cdef…</code> only if the file does not exist, and return the hash. Write <code>get_object(sha)</code> that verifies the hash on read.",
+   "Represent a tree as JSON <code>{filename: blob_sha}</code> and a commit as JSON <code>{tree, parent, message, ts}</code>; store both with <code>put_object</code> so they are content-addressed too.",
+   "Create SQLite tables <code>gists(id TEXT PRIMARY KEY, owner, public, head_commit, fork_of, created_at)</code>. Generate IDs with <code>secrets.token_hex(16)</code>.",
+   "Implement <code>create</code>, <code>edit(gist_id, files)</code> (new blobs only for changed files, new tree, new commit, then update <code>head_commit</code>) and <code>history(gist_id)</code> walking parent pointers.",
+   "Implement <code>fork(gist_id)</code> as a new row that points at the same <code>head_commit</code>. Then a <code>diff(rev_a, rev_b)</code> using <code>difflib.unified_diff</code> over the two trees.",
+   "Add a render cache: a dict keyed by <code>(blob_sha, 'v1')</code> storing fake \"highlighted\" HTML, and count hits and misses.",
+   "Add a scanner that runs after each commit (a background thread reading a queue) and flags lines matching <code>AKIA[0-9A-Z]{16}</code>.",
+   "Write a small benchmark: create 100 gists of 5 files, make 10 single-file edits each, fork each 5 times, then print bytes written by users versus bytes in <code>objects/</code>."
+  ],
+  "checks": [
+   "Forking a 5-file gist creates zero new files in <code>objects/</code>.",
+   "Editing one file of a 5-file gist adds exactly 3 objects (blob, tree, commit).",
+   "The dedup ratio printed by the benchmark is well above 5×.",
+   "A commit containing a fake <code>AKIA…</code> key is flagged by the background scanner without slowing the edit call."
+  ]
+ },
+ "keyTakeaways": [
+  "Split by personality: small, mutable, queryable metadata goes in SQL; large, immutable content goes in a content-addressed store.",
+  "Content addressing turns deduplication, cheap forks and forever-caching into free consequences of naming bytes by their hash.",
+  "Acknowledge a save only after a majority of replicas (2 of 3) commits, and route the author's next read to a fresh replica.",
+  "A secret link is only as safe as its ID: use 128 random bits and do the guessing math.",
+  "Never serve user content from your main origin; a cookie-less sandbox domain lets the browser enforce isolation."
+ ],
+ "resources": {
+  "watch": [
+   {
+    "title": "Building Reliability with Spokes - GitHub Universe 2016",
+    "channel": "GitHub",
+    "url": "https://www.youtube.com/watch?v=DY0yNRNkYb0",
+    "note": "The engineers behind the replicated Git tier that stores gists explain quorums and repair."
+   },
+   {
+    "title": "Git Internals by John Britton of GitHub - CS50 Tech Talk",
+    "channel": "CS50",
+    "url": "https://www.youtube.com/watch?v=lG90LZotrpo",
+    "note": "Blobs, trees, commits and SHA addressing, built up live."
+   },
+   {
+    "title": "How GitHub Sharded Their Databases Without Downtime and Broke Their Monolith",
+    "channel": "Arpit Bhayani",
+    "url": "https://www.youtube.com/watch?v=Tq1fif3rcnQ",
+    "note": "The metadata side: how GitHub's relational data outgrew one cluster."
+   }
+  ],
+  "read": [
+   {
+    "title": "Building resilience in Spokes",
+    "source": "GitHub Blog",
+    "url": "https://github.blog/2016-09-07-building-resilience-in-spokes/",
+    "note": "Three replicas, two synchronous, and why Spokes favours consistency."
+   },
+   {
+    "title": "Commits are snapshots, not diffs",
+    "source": "GitHub Blog",
+    "url": "https://github.blog/2020-12-17-commits-are-snapshots-not-diffs/",
+    "note": "The clearest explanation of Git's object model."
+   },
+   {
+    "title": "Counting Objects",
+    "source": "GitHub Blog",
+    "url": "https://github.blog/2015-09-22-counting-objects/",
+    "note": "Fork networks, alternates and the shared network.git pool."
+   },
+   {
+    "title": "Creating gists",
+    "source": "GitHub Docs",
+    "url": "https://docs.github.com/en/get-started/writing-on-github/editing-and-sharing-content-with-gists/creating-gists",
+    "note": "Public vs secret gists, and why secret is not private."
+   }
+  ]
+ }
+}

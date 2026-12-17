@@ -1,0 +1,169 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Health-check ejection, then a graceful drain",
+  "output": "eject-and-drain.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "client",
+   "type": "external",
+   "label": "Clients",
+   "sublabel": "steady traffic"
+  },
+  {
+   "id": "lb",
+   "type": "cloud",
+   "label": "Load balancer",
+   "sublabel": "probe every 10 s",
+   "explanation": "Keeps a health state per backend. A backend is marked down after 3 failed probes in a row and up again after 2 good ones. Detection time is therefore up to interval x threshold = 30 s, which is why passive ejection on real errors also matters."
+  },
+  {
+   "id": "b1",
+   "type": "backend",
+   "label": "B1",
+   "sublabel": "healthy"
+  },
+  {
+   "id": "b2",
+   "type": "backend",
+   "label": "B2",
+   "sublabel": "crashes",
+   "explanation": "Its process hangs. Until the LB notices, roughly a third of requests reach it and time out."
+  },
+  {
+   "id": "b3",
+   "type": "backend",
+   "label": "B3",
+   "sublabel": "being deployed",
+   "explanation": "A planned removal. Draining lets in-flight requests finish (AWS ALB waits up to 300 s by default) so a deploy causes zero errors."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 325,
+   "label": "Unplanned: B2 dies"
+  },
+  {
+   "from": 335,
+   "to": 530,
+   "label": "Planned: drain B3 for a deploy"
+  }
+ ],
+ "messages": [
+  {
+   "id": "p1",
+   "from": "lb",
+   "to": "b2",
+   "y": 170,
+   "label": "GET /healthz",
+   "note": "no reply: 1, 2, 3 failures"
+  },
+  {
+   "id": "mark",
+   "from": "lb",
+   "to": "client",
+   "y": 225,
+   "label": "B2 marked DOWN",
+   "variant": "security",
+   "note": "up to 30 s of errors before this"
+  },
+  {
+   "id": "r1",
+   "from": "client",
+   "to": "lb",
+   "y": 280,
+   "label": "request",
+   "variant": "emphasis"
+  },
+  {
+   "id": "r1f",
+   "from": "lb",
+   "to": "b1",
+   "y": 310,
+   "label": "only B1 / B3",
+   "variant": "emphasis"
+  },
+  {
+   "id": "drain",
+   "from": "lb",
+   "to": "b3",
+   "y": 350,
+   "label": "set DRAINING",
+   "variant": "dashed",
+   "note": "no new requests; in-flight ones continue"
+  },
+  {
+   "id": "inflight",
+   "from": "b3",
+   "to": "lb",
+   "y": 405,
+   "label": "last responses",
+   "variant": "return"
+  },
+  {
+   "id": "dereg",
+   "from": "lb",
+   "to": "b3",
+   "y": 440,
+   "label": "deregister, deploy v2",
+   "variant": "dashed"
+  },
+  {
+   "id": "back",
+   "from": "b3",
+   "to": "lb",
+   "y": 475,
+   "label": "healthy x2",
+   "variant": "return"
+  },
+  {
+   "id": "slow",
+   "from": "lb",
+   "to": "b3",
+   "y": 510,
+   "label": "slow start: ramp share",
+   "variant": "emphasis"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "lb",
+   "from": 165,
+   "to": 520,
+   "type": "cloud"
+  },
+  {
+   "participant": "b3",
+   "from": 350,
+   "to": 410,
+   "type": "backend"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Unplanned",
+   "items": [
+    "Active probes detect slowly; passive outlier ejection reacts to real 5xx"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Planned",
+   "items": [
+    "Drain, deregister, deploy, re-probe, slow start: zero failed requests"
+   ]
+  }
+ ]
+}

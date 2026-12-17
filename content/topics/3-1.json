@@ -1,0 +1,362 @@
+{
+  "id": "3.1",
+  "stage": 3,
+  "slug": "understanding-caching",
+  "title": "Understanding Caching",
+  "summary": "Why a small, fast copy of hot data absorbs most reads: hit-ratio math, sizing the working set, eviction vs TTL, and defending the miss path.",
+  "readingMinutes": 22,
+  "level": "core",
+  "prerequisites": [
+    "2.1"
+  ],
+  "learningGoals": [
+    "Explain why caches work at all, using locality and popularity skew",
+    "Calculate effective latency and database load from a hit ratio, using L_cache + (1 − h) × L_db",
+    "Size a cache from the working set rather than the dataset",
+    "Distinguish eviction (space) from expiration (freshness) and pick a policy",
+    "Defend the miss path against stampede, penetration and avalanche"
+  ],
+  "hook": "<p>Your shop is having a flash sale. The product page for one pair of headphones is getting <strong>50,000 reads per second</strong>. Each page view runs the same three queries: product row, price, and stock. Your Postgres primary handles about <strong>5,000 reads per second</strong> comfortably before CPU hits 80% and p99 latency climbs from 5 ms to 800 ms.</p>\n<p>The data barely changes. The price was set this morning, and the description has not changed in a month. Yet the database parses, plans and executes the same query 50,000 times a second and returns the same bytes every time. Buying a database ten times bigger is one option. The other is to remember the answer.</p>\n<p>That is all a cache is. This chapter is about why remembering works so well, how to calculate how well it works, and the three ways it can fail and take the database down with it.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>The sticky note on your monitor</strong><p>You look up the office Wi-Fi password in a shared document every time a visitor asks. After the third time you write it on a sticky note. Looking at the note takes one second instead of thirty. That note is a cache: a small, close, cheap copy of something expensive to fetch.</p><p>The note also shows the two problems every cache has. It has limited room, so you cannot copy the whole document onto it; you pick what gets asked most (eviction). And when IT changes the password, the note is wrong until you notice (staleness). Every caching decision in this stage is about one of those two problems.</p></div>\n<p>The mental model: a cache sits in front of a slow <em>source of truth</em> and answers the questions it has seen before. It is only worth having if the same questions come back often (a high <em>hit ratio</em>, the fraction of requests the cache answers), and only safe if you can bound how old an answer may be.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Start by deleting the cache. Every database already has one: its <em>buffer pool</em> (the RAM where it keeps recently used disk pages) means a hot row is often read from memory anyway. If your database serves peak traffic within its p99 target, with CPU headroom, a separate cache only adds a second system to run, a second copy that can be wrong, and invalidation bugs.</p>\n<p>What forces the cache back is a number. In the hook, 50,000 reads/s against a 5,000 reads/s database means the database is 10× short. The buffer pool cannot help, because the bottleneck is not disk; it is CPU spent parsing, planning and executing identical queries, plus connections. Another trigger is latency: when a page makes 30 database calls in sequence, 5 ms each costs 150 ms before any rendering. Add a cache when one of these is measured, not before.</p>",
+    "essence": "<p>The same expensive answer is being produced over and over, while a cheaper, closer copy could serve it, as long as you accept that the copy can be briefly out of date. Caching trades <strong>bounded staleness</strong> for <strong>latency and load</strong>.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"A cache makes every read faster.\" A miss costs the cache lookup plus the database call, so a low hit ratio makes reads slower than no cache.",
+        "\"RAM is 1,000× faster than disk, so Redis is 1,000× faster than Postgres.\" A remote cache read is dominated by the network round trip (about 0.5 ms); the win is skipping query work, not RAM speed.",
+        "\"LRU is always the right eviction policy.\" Twitter's study of 153 production clusters found FIFO often did as well as LRU, and many clusters were write-heavy.",
+        "\"A cache is an optional optimization you can lose safely.\" Once the database is sized for a 95% hit ratio, a cold cache is an outage."
+      ],
+      "kept": [
+        "Memory is finite and volatile: a cache must evict, and it can lose everything on restart.",
+        "Popularity is skewed: a small set of keys receives most reads. Without skew, a small cache cannot hit often.",
+        "There is no free freshness: any copy can disagree with the source, so staleness must be bounded explicitly."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "Main memory reference ≈ 100 ns; in-process hash-map lookup is in this range",
+        "why": "An in-process (L1) cache is where the \"1,000× faster\" claim actually holds."
+      },
+      {
+        "fact": "Round trip inside one datacenter ≈ 500 µs (0.5 ms)",
+        "why": "Sets the floor for any remote cache like Redis or Memcached, regardless of how fast its RAM is."
+      },
+      {
+        "fact": "A simple indexed database query ≈ 1–10 ms under load",
+        "why": "Parsing, planning, locking and occasional disk reads are the cost a cache avoids."
+      },
+      {
+        "fact": "Cutting miss rate from 10% to 1% cuts backend load 10×",
+        "why": "Each extra \"nine\" of hit ratio matters more than the previous one, so small hit-ratio gains are large capacity gains."
+      },
+      {
+        "fact": "Facebook photos: browsers alone served 65.5% of requests (SOSP 2013)",
+        "why": "Real popularity is so skewed that small caches near the user absorb most traffic."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: no cache",
+        "text": "<p>Every read goes to the database. Its buffer pool already keeps hot pages in RAM, so this is fine at low traffic and is the right starting point.</p>",
+        "breaks": "At 50k reads/s against a 5k reads/s database, CPU saturates on identical queries and p99 jumps from 5 ms to hundreds of ms."
+      },
+      {
+        "title": "v1: an unbounded in-process map",
+        "text": "<p>Each app server keeps a <code>dict</code> of results keyed by product ID. Hits cost about 100 ns.</p>",
+        "breaks": "Memory grows until the process is killed (out of memory), and entries are never refreshed, so a price change is never seen."
+      },
+      {
+        "title": "v2: bounded LRU with TTL",
+        "text": "<p>Cap the map at, say, 100,000 entries and evict the least recently used. Give each entry a <em>time to live</em> (TTL) of 60 s so staleness is bounded.</p>",
+        "breaks": "With 100 app servers there are 100 separate copies: each server misses independently (100× the fill load), servers disagree with each other for up to 60 s, and every deploy starts all of them cold."
+      },
+      {
+        "title": "v3: shared remote cache",
+        "text": "<p>Put Redis or Memcached between the app tier and the database. One shared copy per key, which survives app deploys. A hit costs about 0.5 ms.</p>",
+        "breaks": "When a hot key expires, hundreds of concurrent misses hit the database together (stampede); requests for IDs that do not exist always miss (penetration); keys written together expire together (avalanche); and the database is now sized assuming the cache is up."
+      },
+      {
+        "title": "v4: defend the miss path",
+        "text": "<p>Coalesce concurrent misses so one request per key loads; cache \"not found\" briefly; add random jitter to TTLs; serve slightly stale data while one refresh runs; put a timeout and concurrency limit on database calls; alarm on hit ratio.</p>",
+        "breaks": "Remaining risks are measured rather than hidden: you know the database QPS with the cache flushed and have tested it."
+      }
+    ],
+    "validate": "<p>Prove the cache with numbers, not hope:</p>\n<ul><li><strong>Hit ratio per key family</strong> (product, price, stock), graphed and alarmed. A drop from 99% to 95% is a 5× rise in database load.</li>\n<li><strong>Flush test (game day):</strong> empty the cache in staging at peak-like load and watch database QPS and p99. If the database falls over, your miss-path defenses are not enough.</li>\n<li><strong>Stampede test:</strong> fire 100 concurrent requests at one expired key; the database must see exactly 1 query.</li>\n<li><strong>Staleness budget:</strong> measure the age of served values against the TTL you promised.</li></ul>\n<p>What breaks it: a workload change that flattens popularity (a crawler walking every product), a deploy that changes key formats (instant 0% hit ratio), or a cache node failure that the database was never sized to absorb.</p>"
+  },
+  "sections": [
+    {
+      "id": "what-and-why",
+      "heading": "What a cache is, and why it works at all",
+      "body": "<p>A cache is <strong>anything that saves you an expensive operation</strong> by keeping a result you already computed or fetched. That is broader than \"Redis\". A CDN (content delivery network) server holding a video on SSD is a cache. So is a <code>total_posts</code> column in the users table that saves a <code>COUNT(*)</code> on every profile view. The expensive operation might be a disk read, a network hop, or a computation.</p>\n<p>Caches only pay off because real access patterns are lopsided in three ways:</p>\n<ul><li><strong>Temporal locality:</strong> something used recently is likely to be used again soon. The product you just viewed is likely to be viewed by the next shopper too.</li>\n<li><strong>Spatial locality:</strong> things near each other tend to be used together. A database reads a whole 8 KB page because the next row you want is probably on it.</li>\n<li><strong>Popularity skew:</strong> a few keys get most of the traffic. This often follows a <em>Zipf distribution</em>, where the k-th most popular item gets traffic proportional to 1/k. Under Zipf, the top 1% of items can receive a large share of all requests.</li></ul>\n<p>Skew is the one that matters most for system design. If every one of 10 million products were equally popular, a cache holding 1 million of them would hit only 10% of the time. Because popularity is skewed, the same cache can hit 90% or more. Before adding a cache, check the skew in your access logs: count requests per key and see what fraction the top 1% and top 10% receive.</p>\n<div class=\"callout note\"><strong>Where the speed actually comes from</strong><p>An in-process cache is a hash-map lookup in local RAM: about 100 ns. A remote cache like Redis costs a network round trip, about 0.2–1 ms inside one datacenter. So Redis is not \"RAM-fast\" from your app's point of view. It beats the database because it skips query parsing, planning, locking and disk, and because one Redis node can serve over 100,000 simple GETs per second while a database node serves a few thousand queries.</p></div>"
+    },
+    {
+      "id": "hit-ratio-math",
+      "heading": "Hit ratio, effective latency and database load",
+      "body": "<p>Two formulas tell you whether a cache is worth it. Let <em>h</em> be the hit ratio (hits ÷ total requests), <em>L<sub>cache</sub></em> the cost of a cache lookup, and <em>L<sub>db</sub></em> the cost of a database read.</p>\n<p>In the usual <em>look-aside</em> setup the app asks the cache first and goes to the database only on a miss. Every request pays for the cache lookup; misses also pay for the database:</p>\n<pre><code>E[latency] = L_cache + (1 − h) × L_db\nDB load    = total reads × (1 − h)</code></pre>\n<p>A common mistake writes <code>h × L_cache + (1 − h) × L_db</code>, which forgets that a miss also paid for the failed lookup.</p>\n<p><strong>Worked example (the flash sale).</strong> L<sub>cache</sub> = 0.5 ms (Redis), L<sub>db</sub> = 5 ms, 50,000 reads/s.</p>\n<table><tr><th>Hit ratio h</th><th>Effective latency</th><th>Database reads/s</th><th>Verdict</th></tr>\n<tr><td>0% (cold)</td><td>0.5 + 5 = 5.5 ms</td><td>50,000</td><td>Worse than no cache; database melts</td></tr>\n<tr><td>80%</td><td>0.5 + 1.0 = 1.5 ms</td><td>10,000</td><td>Still 2× over budget</td></tr>\n<tr><td>90%</td><td>0.5 + 0.5 = 1.0 ms</td><td>5,000</td><td>Exactly at budget, no headroom</td></tr>\n<tr><td>99%</td><td>0.5 + 0.05 = 0.55 ms</td><td>500</td><td>Comfortable, 10× headroom</td></tr></table>\n<p>Two lessons fall out. First, latency improves gently but <strong>load is governed by the miss rate</strong> (1 − h). Going from 90% to 99% barely changes latency (1.0 → 0.55 ms) but cuts database load 10×. Second, the database is now sized for a hit ratio. If you planned for 99% and a bad deploy drops you to 90%, database load jumps 10× in seconds. That is why hit ratio deserves an alarm, not just a dashboard.</p>\n<div class=\"callout tip\"><strong>Think in miss rate</strong><p>\"99% vs 99.9% hit ratio\" sounds like a rounding error. As miss rate it is 1% vs 0.1%: a 10× difference in database traffic.</p></div>"
+    },
+    {
+      "id": "sizing",
+      "heading": "Sizing a cache: the working set, not the dataset",
+      "body": "<p>The <strong>working set</strong> is the set of keys actually touched in some window, say an hour. You size the cache to hold the working set (or the part of it that gives your target hit ratio), not the whole dataset.</p>\n<p><strong>Worked example.</strong> The shop has 10 million products. Each cached product (JSON for name, price, stock, image URLs) is about 2 KB. The whole dataset is 10M × 2 KB = <strong>20 GB</strong>. Access logs show the top 1 million products receive 95% of reads in a typical hour.</p>\n<ul><li>Payload: 1M × 2 KB = 2 GB.</li>\n<li>Per-key overhead: Redis spends roughly 50–100 bytes per key on its dictionary entry, key string and expiry metadata (rule of thumb; measure with <code>MEMORY USAGE</code>). 1M × ~100 B ≈ 0.1 GB.</li>\n<li>Headroom: memory fragmentation, replication buffers and growth. Multiply by about 1.5.</li>\n<li>Total: (2 + 0.1) × 1.5 ≈ <strong>3.2 GB</strong> for a 95% hit ratio, versus 30 GB to cache everything.</li></ul>\n<p>The last 5% of hits would cost nearly 10× the memory, because they are spread across 9 million rarely read products. This curve of hit ratio against cache size is called a <em>miss-ratio curve</em>, and it flattens quickly under skew. You find yours by replaying a day of real keys through a simulated cache at several sizes, which is exactly what the lab does.</p>\n<p>Also watch the <em>TTL</em>. Twitter's analysis of its production caches found that TTLs, not memory, often determine the working set: if entries expire after 5 minutes, the cache never holds more than 5 minutes' worth of distinct keys, however much RAM you give it.</p>"
+    },
+    {
+      "id": "eviction-vs-ttl",
+      "heading": "Eviction and expiration are different jobs",
+      "body": "<p>Two mechanisms remove entries, and beginners often mix them up:</p>\n<ul><li><strong>Eviction</strong> is about <em>space</em>. When the cache is full and a new entry arrives, something must go. The policy decides what.</li>\n<li><strong>Expiration (TTL)</strong> is about <em>freshness</em>. An entry older than its TTL is no longer served, even if there is plenty of room. TTL is your upper bound on staleness when invalidation fails.</li></ul>\n<p>Common eviction policies, and why you would pick each:</p>\n<ul><li><strong>FIFO</strong> (first in, first out): evict the oldest inserted entry. Cheap and lock-friendly, and in Twitter's production study often as good as LRU.</li>\n<li><strong>LRU</strong> (least recently used): evict whatever was touched longest ago. Implemented in O(1) with a hash map plus a doubly linked list: move an entry to the front on every hit, evict from the back. Weakness: one big scan (a report reading every product once) flushes all the genuinely hot entries.</li>\n<li><strong>LFU</strong> (least frequently used): evict the entry with the fewest hits. Resists scans, but needs counters that decay, or yesterday's hot item lingers forever.</li>\n<li><strong>Segmented LRU / 2Q:</strong> new entries enter a probation area and are promoted to the protected area only on a second hit, so one-time scans cannot push out hot data. MySQL's buffer pool uses a similar midpoint-insertion idea.</li>\n<li><strong>W-TinyLFU</strong> (used by Java's Caffeine library): adds an <em>admission</em> step. A new entry is let in only if a compact frequency sketch says it is more popular than the entry it would evict.</li></ul>\n<p>Redis does not keep an exact LRU list for millions of keys, because that costs memory and lock time. Its <code>allkeys-lru</code> policy samples a few random keys (<code>maxmemory-samples</code>, default 5) and evicts the oldest among them. Its LFU mode stores an approximate frequency in 8 bits using a probabilistic (Morris) counter. Both are \"good enough\" approximations that keep the hot path fast.</p>\n<div class=\"callout warn\"><strong>Default eviction can be \"none\"</strong><p>Redis's default <code>maxmemory-policy</code> is <code>noeviction</code>: when memory is full, writes fail with an error. For a pure cache, set an eviction policy explicitly.</p></div>\n<p>Which policy matters most when the cache is small relative to the working set. Once the cache holds the working set comfortably, the policies converge, and choosing a sensible TTL matters more than choosing an algorithm.</p>"
+    },
+    {
+      "id": "stampede",
+      "heading": "Failure mode 1: the stampede",
+      "body": "<p>A <strong>stampede</strong> (also called a thundering herd or dog-pile) happens when a hot key expires or is deleted, and every request that arrives before it is refilled misses at the same moment. Each miss goes to the database for the same row.</p>\n<p><strong>Worked example.</strong> One product key gets 10,000 reads/s. Refilling it takes 50 ms (query plus serialize plus SET). During those 50 ms about 10,000 × 0.05 = <strong>500 requests</strong> miss and each starts its own identical query. If the database is already busy, the queries slow down, the window widens, and even more requests pile in. One expiry can take the database down.</p>\n<p>The diagram shows the difference. In the middle segment, two readers miss and send two identical queries; scale that to 500. In the bottom segment, the second reader joins the first reader's in-flight load and the database sees one query.</p>\n<p>Fixes, from simplest to most robust:</p>\n<ul><li><strong>Request coalescing (singleflight):</strong> inside one process, keep a map of keys currently being loaded. The first miss becomes the leader; the rest wait on its result. Go's <code>singleflight</code> package does exactly this. With 100 app servers you still get up to 100 queries per key, which is usually fine.</li>\n<li><strong>Leases or distributed locks:</strong> across processes, the cache itself grants one caller the right to refill. Facebook's memcache returns a lease token only once every 10 seconds per key; other clients are told to wait briefly and retry, by which time the value is usually there. For a set of keys prone to herds, this cut peak database queries from 17K/s to 1.3K/s.</li>\n<li><strong>Serve stale while refreshing:</strong> give entries a <em>soft TTL</em> (refresh after this) and a <em>hard TTL</em> (never serve after this). Between the two, return the stale value immediately and let one background task refresh it. Users never wait, and there is no herd.</li>\n<li><strong>Probabilistic early refresh (XFetch):</strong> each request refreshes slightly early with a probability that rises as expiry approaches, so typically one request refreshes before anyone sees a miss. No locks needed.</li></ul>",
+      "diagram": "stampede-vs-coalescing"
+    },
+    {
+      "id": "penetration-avalanche",
+      "heading": "Failure modes 2 and 3: penetration and avalanche",
+      "body": "<p><strong>Penetration</strong> is a stream of requests for keys that do not exist: a scraper trying sequential IDs, a bug requesting <code>product/undefined</code>, or an attacker. The cache never stores anything for them, so every one goes to the database. At 5,000 bogus IDs per second, your cache is irrelevant.</p>\n<ul><li><strong>Negative caching:</strong> store \"not found\" for that key with a short TTL (say 30–60 s). Keep it short, because the key might be created soon.</li>\n<li><strong>Bloom filter:</strong> a compact bit array that answers \"definitely not in the set\" or \"maybe in the set\". 10 million IDs at a 1% false-positive rate need about 12 MB. Check it before the database; \"definitely not\" returns 404 immediately. False positives still reach the database, so it reduces load rather than eliminating it. A plain Bloom filter cannot delete entries, so rebuild it periodically or use a counting Bloom filter or cuckoo filter.</li></ul>\n<p><strong>Avalanche</strong> is many keys missing at once. Either they were written together with the same TTL (a nightly job loads 1M prices with TTL = 3600 s, and at 01:00 every one expires in the same second), or the cache fleet restarted and is empty.</p>\n<ul><li><strong>TTL jitter:</strong> use TTL = 3600 s ± random 10%. Expiries spread over 12 minutes instead of one second.</li>\n<li><strong>Warm-up:</strong> before sending traffic to a new or restarted cache, pre-load the hottest keys from a recent access log or a warm peer.</li>\n<li><strong>Protect the database anyway:</strong> a timeout and a concurrency limit on database calls, and a circuit breaker that sheds or serves stale when the database is overloaded.</li></ul>\n<p>The workflow diagram puts all the guards on one miss path. Notice that hits never touch the guards; all the defensive logic lives where the database is at risk.</p>",
+      "diagram": "miss-path-defenses"
+    },
+    {
+      "id": "cache-as-dependency",
+      "heading": "The cache becomes a dependency, and when not to cache",
+      "body": "<p>AWS's Builders' Library calls out a subtle danger: <strong>modal behavior</strong>. A system with a cache has two modes, \"cache warm\" and \"cache cold\", and they behave very differently. Teams size the database for the warm mode because that is what they see every day. Then a cache node fails, or a deploy changes the key format, and the system flips to cold mode at full traffic. The cache was supposed to be an optimization; it has quietly become a hard dependency.</p>\n<p>Defenses: load-test with the cache disabled so you know the cold-mode limit; keep the database able to survive a realistic miss surge (for example, one cache node of ten failing means 10% more misses); use timeouts on cache calls so a slow cache does not hang requests; and roll out key-format changes gradually.</p>\n<p><strong>When not to cache:</strong></p>\n<ul><li><strong>Low read:write ratio.</strong> If a key is written about as often as it is read, you spend most effort invalidating. Uber's guidance puts the payoff around 20× to 100× more reads than writes.</li>\n<li><strong>Flat popularity.</strong> Without skew, a cache smaller than the dataset hits rarely.</li>\n<li><strong>Exact freshness required.</strong> Account balances checked before a withdrawal, or stock checks at checkout, should read the source of truth.</li>\n<li><strong>The database already meets its target.</strong> Then the cache is only cost and risk.</li></ul>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "stampede-vs-coalescing",
+      "type": "sequence",
+      "title": "A hit, a stampede, and a coalesced miss",
+      "caption": "The middle segment sends one database query per concurrent miss. The bottom segment lets the second reader share the first reader's load, so the database sees one query however many readers arrive."
+    },
+    {
+      "id": "miss-path-defenses",
+      "type": "workflow",
+      "title": "Defending the miss path",
+      "caption": "Hits return straight away. Misses pass a penetration check, then a coalescing step, then a guarded database call, and refill with a jittered TTL. Each guard handles one failure mode."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Facebook memcache",
+      "scenario": "A look-aside cache in front of MySQL serving billions of requests per second. Hot keys that were read and written heavily caused thundering herds and stale sets.",
+      "how": "<p>On a miss, memcached hands the client a <strong>lease</strong> (a 64-bit token) and issues at most one per key every 10 seconds; other clients are told to wait briefly. The paper reports that for herd-prone keys, peak database queries fell from 17K/s to 1.3K/s. A small <em>Gutter</em> pool (about 1% of memcached servers) temporarily takes over for failed servers so their misses do not all hit the database. The trade-off: clients sometimes wait a few milliseconds, and the protocol is more complex than plain GET/SET.</p>"
+    },
+    {
+      "name": "Uber CacheFront",
+      "scenario": "Docstore, Uber's database, needed to serve more than 40 million reads per second at low latency.",
+      "how": "<p>An integrated Redis cache with cache-aside reads and negative caching. Uber estimated one 6M reads/s use case would have needed about 60K database CPU cores, versus about 3K Redis cores with the cache. Reported results include P75 latency down 75% and P99.9 down 67%. The trade-off is a second system whose consistency they had to engineer and measure (see 3.2).</p>"
+    },
+    {
+      "name": "Discord data services",
+      "scenario": "Popular channels caused many users to request the same messages at the same moment, overloading the message database.",
+      "how": "<p>A Rust service between the API and the database <strong>coalesces</strong> concurrent requests for the same data: the first request queries the database and later identical requests subscribe to its result. Routing by channel ID sends all requests for one channel to the same service instance, which makes coalescing effective. This is the stampede fix in production; the trade-off is an extra hop and routing logic.</p>"
+    },
+    {
+      "name": "Cloudflare revalidation",
+      "scenario": "An object requested 10 times per second, an origin that can handle about 1 request per second, and a one-day TTL: at expiry, the revalidation burst overloads the origin.",
+      "how": "<p>Cloudflare compared cache locks (one request revalidates, others wait) with lock-free probabilistic early revalidation, where each request revalidates early with a small, rising probability. The probabilistic approach avoids both the herd and lock coordination, at the cost of occasionally refreshing slightly early.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Choosing an eviction policy",
+    "headers": [
+      "Policy",
+      "Great for",
+      "Hurts when",
+      "Example"
+    ],
+    "rows": [
+      [
+        "FIFO",
+        "Simple, low-overhead caches; many real workloads",
+        "A hot old entry gets evicted just for being old",
+        "Many Twitter production clusters"
+      ],
+      [
+        "LRU",
+        "Strong recency patterns",
+        "A one-time scan flushes hot data",
+        "Go/Python LRU libraries; Redis allkeys-lru (sampled)"
+      ],
+      [
+        "LFU",
+        "Stable popularity",
+        "Popularity shifts and counters do not decay",
+        "Redis allkeys-lfu with Morris counters"
+      ],
+      [
+        "2Q / SLRU",
+        "Mixed recency plus scans",
+        "Slightly more tuning and memory",
+        "Database buffer pools (midpoint insertion)"
+      ],
+      [
+        "W-TinyLFU",
+        "General-purpose in-process caches",
+        "More complex to implement yourself",
+        "Caffeine (Java)"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "In-process cache hit",
+      "value": "≈ 100 ns",
+      "note": "local RAM lookup"
+    },
+    {
+      "label": "Remote cache hit (Redis/Memcached)",
+      "value": "≈ 0.2–1 ms",
+      "note": "dominated by the datacenter round trip (≈ 0.5 ms)"
+    },
+    {
+      "label": "Effective latency",
+      "value": "L_cache + (1 − h) × L_db",
+      "note": "h = 0.99, 0.5 ms cache, 5 ms DB → 0.55 ms"
+    },
+    {
+      "label": "Hit ratio 90% → 99%",
+      "value": "10× less DB load",
+      "note": "load scales with the miss rate, 1 − h"
+    },
+    {
+      "label": "Stampede size",
+      "value": "reads/s × fill time",
+      "note": "10k/s × 50 ms ≈ 500 identical queries"
+    },
+    {
+      "label": "Redis approximate LRU",
+      "value": "5 sampled keys",
+      "note": "maxmemory-samples default"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Measuring only average latency after adding a cache",
+      "fix": "Track hit ratio per key family and database QPS. Average latency hides that the database is now sized for a hit ratio that can drop suddenly."
+    },
+    {
+      "mistake": "Giving every key the same TTL",
+      "fix": "Add ±10% random jitter so keys written together do not all expire in the same second (avalanche)."
+    },
+    {
+      "mistake": "No TTL at all, relying only on invalidation",
+      "fix": "Always set a TTL as the staleness safety net. A single lost delete otherwise leaves a wrong value forever."
+    },
+    {
+      "mistake": "Caching only found values",
+      "fix": "Cache \"not found\" with a short TTL, or add a Bloom filter, or bogus IDs will bypass the cache entirely (penetration)."
+    },
+    {
+      "mistake": "Leaving Redis on its default noeviction policy",
+      "fix": "Set maxmemory and an eviction policy (allkeys-lru or allkeys-lfu) for a pure cache, or writes start failing when memory fills."
+    }
+  ],
+  "interview": "<p>Interviewers want to hear numbers and failure modes, not \"add Redis\". A strong answer: \"Reads are 50k/s and the database handles 5k/s, so I need at least a 90% hit ratio; I'll target 99% for 10× headroom. The working set is the top 1M products at 2 KB, about 3 GB with overhead. Cache-aside with a 5-minute TTL plus jitter, singleflight on misses, negative caching for unknown IDs, and I'd load-test with the cache flushed to know the cold-start limit.\"</p>",
+  "quiz": [
+    {
+      "q": "A cache has a 0.5 ms lookup and the database takes 5 ms. At what hit ratio does the cache make average latency worse than having no cache?",
+      "a": "<p>With the cache, E[latency] = 0.5 + (1 − h) × 5. Without it, latency is 5 ms. Set 0.5 + 5 − 5h = 5, so 5h = 0.5 and h = 0.1. <strong>Below a 10% hit ratio the cache is slower than no cache</strong>, because every miss pays the 0.5 ms lookup on top of the database call. In practice you also pay operational cost, so a cache needs a much higher hit ratio than this to be worthwhile.</p>"
+    },
+    {
+      "q": "Your hit ratio drops from 99% to 96% after a deploy. Users barely notice latency. Why should you still be alarmed?",
+      "a": "<p>The miss rate went from 1% to 4%, so <strong>database load quadrupled</strong>. With a 0.5 ms cache and 5 ms database, latency only rose from 0.55 ms to 0.7 ms, which is why users did not notice. But if the database was sized with headroom for 1% misses, it is now running near or above its limit, and the next traffic spike or a cache node failure tips it over. Hit ratio is a capacity metric, not just a performance metric.</p>"
+    },
+    {
+      "q": "Explain the difference between eviction and expiration, and give a case where a key is removed by one but not the other.",
+      "a": "<p><strong>Eviction</strong> removes entries because the cache is out of space, chosen by a policy like LRU. <strong>Expiration</strong> removes (or stops serving) entries older than their TTL, to bound staleness. A rarely read key in a nearly full cache may be <em>evicted</em> after 10 seconds even though its TTL is an hour. Conversely, in a cache with lots of free memory, a popular key with a 60-second TTL <em>expires</em> after 60 seconds even though nothing would ever evict it. Eviction protects memory; TTL protects correctness.</p>"
+    },
+    {
+      "q": "A hot key gets 20,000 reads/s and takes 30 ms to refill. How many database queries does one expiry cause without coalescing, with in-process singleflight on 50 app servers, and with a cross-process lease?",
+      "a": "<p>Without coalescing, roughly every request in the refill window misses: 20,000 × 0.03 = <strong>about 600 queries</strong>. With singleflight in each process, each app server sends at most one query for that key, so at most <strong>50 queries</strong>. With a lease granted by the cache (one token per key at a time), <strong>1 query</strong>; the others wait briefly and retry. Serving stale during refresh also gets you to 1 query, without making anyone wait.</p>"
+    },
+    {
+      "q": "Why does a Bloom filter only reduce, not eliminate, database lookups for non-existent keys? What else limits it?",
+      "a": "<p>A Bloom filter can produce <strong>false positives</strong>: it may say \"maybe present\" for a key that was never added, because the bits it checks were set by other keys. Those requests still go to the database. At a 1% false-positive rate, 1% of bogus lookups get through. A standard Bloom filter also cannot remove items, so deleted products stay \"maybe present\" until you rebuild it; counting Bloom filters or cuckoo filters support deletion at extra cost. Pair it with short-TTL negative caching for the false positives.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build an LRU cache with TTL, jitter, singleflight and negative caching",
+    "lang": "Python / Go / Node",
+    "goal": "<p>Build a small cache library from scratch and use it in front of a deliberately slow fake database. You will see the O(1) LRU structure, measure hit ratio against cache size on a skewed workload, and prove that a stampede produces exactly one database call.</p>",
+    "steps": [
+      "Write a fake database: <code>get(key)</code> sleeps 20 ms, increments a call counter, and returns <code>None</code> for keys above 1,000,000 (they \"do not exist\").",
+      "Implement an LRU cache with a hash map plus a doubly linked list: <code>get</code> moves the node to the front, <code>put</code> inserts at the front and evicts from the tail when <code>len &gt; capacity</code>. Both must be O(1).",
+      "Add TTL: store <code>expires_at</code> on each node and treat an expired entry as a miss. Set TTL as <code>base × uniform(0.9, 1.1)</code> to add jitter.",
+      "Generate a Zipf trace (α ≈ 1.0) of 1,000,000 requests over 1,000,000 keys (<code>numpy.random.zipf</code> or your own sampler). Replay it through caches of 1k, 10k, 100k and 500k entries, for both LRU and a FIFO variant, and record the hit ratio of each.",
+      "Add negative caching: when the database returns <code>None</code>, store a sentinel with a 30 s TTL. Replay a trace where 20% of requests use non-existent IDs and compare database calls with and without it.",
+      "Add singleflight: a per-key in-flight map (a future/promise or a lock plus result). Start 100 concurrent threads or tasks requesting the same expired key.",
+      "Compute effective latency from your measured hit ratio with <code>L_cache + (1 − h) × L_db</code> and compare it to the measured average."
+    ],
+    "checks": [
+      "The 100 concurrent requests for one expired key produce exactly 1 fake-database call.",
+      "Your hit-ratio table shows the curve flattening: a 10× larger cache gives far less than 10× fewer misses, and LRU beats FIFO by only a few points on the Zipf trace.",
+      "With negative caching on, repeated requests for non-existent IDs stop reaching the fake database within one TTL.",
+      "Measured average latency is within about 10% of the formula's prediction."
+    ]
+  },
+  "keyTakeaways": [
+    "A cache trades bounded staleness for latency and load; it only works because popularity is skewed.",
+    "Effective latency is L_cache + (1 − h) × L_db, and database load is proportional to the miss rate, so each extra nine of hit ratio is a 10× capacity gain.",
+    "Size the cache to the working set for your target hit ratio, not to the dataset.",
+    "Eviction manages space; TTL manages freshness. Always set both.",
+    "Design the miss path deliberately: coalesce for stampedes, negative-cache for penetration, jitter for avalanches, and test with the cache flushed."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "Caching Pitfalls Every Developer Should Know",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=wh98s0XhMmQ",
+        "note": "Short visual tour of stampede, penetration, avalanche and hot keys."
+      },
+      {
+        "title": "Cache Systems Every Developer Should Know",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=dGAgxozNWFE",
+        "note": "Where caches live in a typical system, from browser to database."
+      },
+      {
+        "title": "The Approximated LRU Algorithm | Redis Internals",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=0kOCyjFKKL4",
+        "note": "Why Redis samples keys instead of keeping an exact LRU list."
+      },
+      {
+        "title": "How Redis implements LFU using Morris Counter",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=q6Q2ou0hCws",
+        "note": "Counting popularity in 8 bits with a probabilistic counter."
+      }
+    ],
+    "read": [
+      {
+        "title": "Caching challenges and strategies",
+        "source": "AWS Builders' Library",
+        "url": "https://aws.amazon.com/builders-library/caching-challenges-and-strategies/",
+        "note": "Soft and hard TTLs, negative caching, coalescing, and the cache as a dependency."
+      },
+      {
+        "title": "Key eviction",
+        "source": "Redis docs",
+        "url": "https://redis.io/docs/latest/develop/reference/eviction/",
+        "note": "Eviction policies, approximated LRU and LFU, with configuration."
+      },
+      {
+        "title": "A large scale analysis of hundreds of in-memory cache clusters at Twitter",
+        "source": "USENIX OSDI 2020",
+        "url": "https://www.usenix.org/conference/osdi20/presentation/yang",
+        "note": "Real workloads: TTLs, write-heavy caches, FIFO vs LRU."
+      },
+      {
+        "title": "Optimal Probabilistic Cache Stampede Prevention",
+        "source": "VLDB 2015 (Vattani et al.)",
+        "url": "https://www.vldb.org/pvldb/vol8/p886-vattani.pdf",
+        "note": "The XFetch early-refresh algorithm, with proofs."
+      }
+    ]
+  }
+}

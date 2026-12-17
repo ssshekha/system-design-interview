@@ -1,0 +1,41 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Moving data to new shards without downtime",
+    "output": "online-reshard.html",
+    "quality_profile": "showcase",
+    "legend": { "mode": "hidden" }
+  },
+  "lanes": [
+    { "id": "writes", "label": "Writes" },
+    { "id": "data", "label": "Data copy" },
+    { "id": "reads", "label": "Reads" },
+    { "id": "guard", "label": "Safety", "variant": "exception" }
+  ],
+  "mainPath": ["dual", "backfill", "verify", "flipreads", "flipwrites", "cleanup"],
+  "nodes": [
+    { "id": "dual", "lane": "writes", "col": 0, "type": "backend", "label": "Dual-write", "sublabel": "old stays source of truth",
+      "explanation": "Every new write goes to the old location (still authoritative) and is also applied to the new shard, either by the app or, more safely, by replaying the old database's change log (CDC). From now on the new copy never falls further behind." },
+    { "id": "backfill", "lane": "data", "col": 1, "type": "database", "label": "Backfill", "sublabel": "copy historic rows",
+      "explanation": "Copy everything that existed before dual-writing began, in batches, throttled so the old primary is not overloaded. Writes that race with the copy must be idempotent or version-checked so the newer value wins." },
+    { "id": "verify", "lane": "reads", "col": 2, "type": "security", "label": "Dark reads", "sublabel": "read both, compare",
+      "explanation": "Serve users from the old store, but also read the new one in the background and log every mismatch. Fix bugs until mismatches reach zero. This is the step that makes the cutover boring." },
+    { "id": "flipreads", "lane": "reads", "col": 3, "type": "backend", "label": "Flip reads", "sublabel": "new store serves users",
+      "explanation": "Switch reads to the new shards, often gradually by percentage or by tenant, behind a feature flag so you can switch back in seconds." },
+    { "id": "flipwrites", "lane": "writes", "col": 4, "type": "backend", "label": "Flip writes", "sublabel": "new store authoritative",
+      "explanation": "Make the new shards the source of truth. Many teams briefly block writes for one tenant or shard (seconds to minutes) to guarantee nothing is lost at this instant. Notion's final cutover took about five minutes." },
+    { "id": "cleanup", "lane": "data", "col": 5, "type": "external", "label": "Clean up", "sublabel": "stop old writes, drop",
+      "explanation": "Keep the old copy for a while as a fallback, then stop writing to it and delete it. Remove the dual-write code paths so they cannot cause drift later." },
+    { "id": "rollback", "lane": "guard", "col": 3, "type": "security", "label": "Roll back", "sublabel": "flag flips reads back",
+      "explanation": "Until writes flip, the old store is complete and authoritative, so every earlier step is reversible by flipping a flag." }
+  ],
+  "edges": [
+    { "id": "e1", "from": "dual", "to": "backfill", "label": "then", "variant": "emphasis" },
+    { "id": "e2", "from": "backfill", "to": "verify", "label": "caught up" },
+    { "id": "e3", "from": "verify", "to": "flipreads", "label": "0 mismatches", "variant": "emphasis" },
+    { "id": "e4", "from": "flipreads", "to": "flipwrites" },
+    { "id": "e5", "from": "flipwrites", "to": "cleanup", "label": "days later" },
+    { "id": "e6", "from": "flipreads", "to": "rollback", "label": "errors spike", "variant": "security", "role": "error" }
+  ]
+}

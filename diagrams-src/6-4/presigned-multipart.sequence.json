@@ -1,0 +1,268 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Presigned multipart upload: the API signs, S3 carries the bytes",
+    "output": "presigned-multipart.html",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    {
+      "id": "client",
+      "type": "frontend",
+      "label": "Client",
+      "sublabel": "phone / browser",
+      "explanation": "Holds the 2 GiB video. It never receives AWS credentials, only short-lived URLs that each allow one PUT of one part to one key."
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "Upload API",
+      "sublabel": "control plane",
+      "explanation": "Authenticates the user, decides whether they may upload (quota, file type, size), starts the multipart upload and signs one URL per part. It handles a few kilobytes of JSON per upload, never the 2 GiB of video."
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "Metadata DB",
+      "sublabel": "Postgres row",
+      "explanation": "Stores the object key, owner, declared size, content type, checksum and status (pending, ready, rejected). The database holds facts about the bytes; S3 holds the bytes."
+    },
+    {
+      "id": "s3",
+      "type": "cloud",
+      "label": "S3 bucket",
+      "sublabel": "data plane",
+      "explanation": "Private bucket. It checks each presigned signature and expiry, stores parts independently, and only creates the visible object when CompleteMultipartUpload succeeds. Parts are 5 MiB to 5 GiB, up to 10,000 per upload."
+    },
+    {
+      "id": "queue",
+      "type": "messagebus",
+      "label": "Queue",
+      "sublabel": "SQS",
+      "explanation": "Receives an ObjectCreated event notification from S3 and buffers it, so a burst of uploads does not overwhelm the workers and a crashed worker's message is redelivered."
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Worker",
+      "sublabel": "scan + transcode",
+      "explanation": "Pulls the event, reads the object from S3, verifies size and type, runs a virus scan and makes thumbnails or transcodes. Only after these checks does it mark the row ready, so nothing unvalidated is ever served."
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 350,
+      "label": "1. Control plane: authorize and sign"
+    },
+    {
+      "from": 365,
+      "to": 540,
+      "label": "2. Data plane: parts go straight to S3"
+    },
+    {
+      "from": 555,
+      "to": 700,
+      "label": "3. Complete: object appears atomically"
+    },
+    {
+      "from": 717,
+      "to": 890,
+      "label": "4. Async: validate, then mark ready"
+    }
+  ],
+  "messages": [
+    {
+      "id": "init",
+      "from": "client",
+      "to": "api",
+      "y": 175,
+      "label": "POST /uploads (2 GiB, video/mp4)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "create",
+      "from": "api",
+      "to": "s3",
+      "y": 207,
+      "label": "CreateMultipartUpload",
+      "variant": "default"
+    },
+    {
+      "id": "upload-id",
+      "from": "s3",
+      "to": "api",
+      "y": 239,
+      "label": "UploadId",
+      "variant": "return"
+    },
+    {
+      "id": "pending",
+      "from": "api",
+      "to": "db",
+      "y": 271,
+      "label": "insert row: pending",
+      "variant": "default"
+    },
+    {
+      "id": "urls",
+      "from": "api",
+      "to": "client",
+      "y": 303,
+      "label": "UploadId + 128 part URLs",
+      "variant": "return",
+      "note": "Each URL: PUT one part, expires in 15 min"
+    },
+    {
+      "id": "parts",
+      "from": "client",
+      "to": "s3",
+      "y": 395,
+      "label": "PUT parts 1..128 (6 in parallel)",
+      "variant": "emphasis",
+      "note": "16 MiB each; bytes never touch the API"
+    },
+    {
+      "id": "etags",
+      "from": "s3",
+      "to": "client",
+      "y": 455,
+      "label": "ETag per part",
+      "variant": "return"
+    },
+    {
+      "id": "retry",
+      "from": "client",
+      "to": "s3",
+      "y": 487,
+      "label": "retry part 37 only",
+      "variant": "dashed"
+    },
+    {
+      "id": "etag37",
+      "from": "s3",
+      "to": "client",
+      "y": 519,
+      "label": "ETag 37",
+      "variant": "return"
+    },
+    {
+      "id": "done",
+      "from": "client",
+      "to": "api",
+      "y": 585,
+      "label": "complete (part numbers + ETags)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "complete",
+      "from": "api",
+      "to": "s3",
+      "y": 617,
+      "label": "CompleteMultipartUpload",
+      "variant": "default"
+    },
+    {
+      "id": "final",
+      "from": "s3",
+      "to": "api",
+      "y": 649,
+      "label": "200 + object ETag",
+      "variant": "return"
+    },
+    {
+      "id": "accepted",
+      "from": "api",
+      "to": "client",
+      "y": 681,
+      "label": "202 processing",
+      "variant": "return"
+    },
+    {
+      "id": "event",
+      "from": "s3",
+      "to": "queue",
+      "y": 747,
+      "label": "ObjectCreated event",
+      "variant": "dashed"
+    },
+    {
+      "id": "deliver",
+      "from": "queue",
+      "to": "worker",
+      "y": 779,
+      "label": "deliver message",
+      "variant": "dashed"
+    },
+    {
+      "id": "read",
+      "from": "worker",
+      "to": "s3",
+      "y": 811,
+      "label": "GET object",
+      "variant": "default",
+      "note": "Check size + type, virus scan, thumbnails"
+    },
+    {
+      "id": "ready",
+      "from": "worker",
+      "to": "db",
+      "y": 871,
+      "label": "status = ready, checksum",
+      "variant": "default"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "api",
+      "from": 175,
+      "to": 303,
+      "type": "backend"
+    },
+    {
+      "participant": "s3",
+      "from": 395,
+      "to": 519,
+      "type": "cloud"
+    },
+    {
+      "participant": "api",
+      "from": 585,
+      "to": 681,
+      "type": "backend"
+    },
+    {
+      "participant": "worker",
+      "from": 779,
+      "to": 871,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Why it scales",
+      "items": [
+        "The API moves kilobytes; S3 moves gigabytes",
+        "A failed part costs one 16 MiB retry, not 2 GiB"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Safety rules",
+      "items": [
+        "Short expiry; sign exact key, type and size",
+        "Never serve until the worker marks it ready"
+      ]
+    },
+    {
+      "dot": "orange",
+      "title": "Housekeeping",
+      "items": [
+        "Lifecycle rule aborts incomplete uploads after 7 days",
+        "Orphan parts are billed until aborted"
+      ]
+    }
+  ]
+}

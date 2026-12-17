@@ -1,0 +1,8 @@
+# Archify run evidence (receipts, browser checks) — regenerated on render
+work/**/.runs/
+work/**/*.finalize*.json
+work/**/*.delivery.json
+work/**/*.browser-check.json
+.archify/
+.DS_Store
+build.log

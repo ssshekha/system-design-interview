@@ -1,0 +1,265 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Cache-aside: a hit, a stampede, and the coalesced fix",
+  "output": "stampede-vs-coalescing.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "ra",
+   "type": "external",
+   "label": "Reader A",
+   "sublabel": "GET /product/42",
+   "explanation": "One of many users opening the same popular product page. On a hot key there are hundreds of these per second, not two."
+  },
+  {
+   "id": "rb",
+   "type": "external",
+   "label": "Reader B",
+   "sublabel": "same key, 1 ms later",
+   "explanation": "A second reader for the same key, arriving while Reader A's miss is still being served. Whether B causes a second database query is the whole difference between a stampede and a coalesced miss."
+  },
+  {
+   "id": "app",
+   "type": "backend",
+   "label": "App server",
+   "sublabel": "cache-aside logic",
+   "explanation": "The application owns the caching logic: look in the cache, and on a miss read the database and write the result back. With singleflight it also keeps a table of in-flight loads per key so concurrent misses share one load."
+  },
+  {
+   "id": "cache",
+   "type": "database",
+   "label": "Redis",
+   "sublabel": "≈0.5 ms round trip",
+   "explanation": "A shared remote cache. A hit costs one network round trip inside the datacenter, roughly 0.2 to 1 ms. Its RAM speed is not the main win; skipping the database's parse, plan, lock and disk work is."
+  },
+  {
+   "id": "db",
+   "type": "database",
+   "label": "Database",
+   "sublabel": "5k reads/s budget",
+   "explanation": "The system of record. Sized to absorb only the misses, so if every reader of a hot key misses at once it receives a burst far beyond its budget."
+  }
+ ],
+ "segments": [
+  {
+   "from": 152,
+   "to": 278,
+   "label": "Hit: the common case"
+  },
+  {
+   "from": 302,
+   "to": 540,
+   "label": "Hot key expires: stampede"
+  },
+  {
+   "from": 564,
+   "to": 842,
+   "label": "Fix: coalesce concurrent misses"
+  }
+ ],
+ "messages": [
+  {
+   "id": "h1",
+   "from": "ra",
+   "to": "app",
+   "y": 168,
+   "label": "GET /product/42",
+   "variant": "emphasis"
+  },
+  {
+   "id": "h2",
+   "from": "app",
+   "to": "cache",
+   "y": 200,
+   "label": "GET p:42"
+  },
+  {
+   "id": "h3",
+   "from": "cache",
+   "to": "app",
+   "y": 232,
+   "label": "value (hit)",
+   "variant": "return"
+  },
+  {
+   "id": "h4",
+   "from": "app",
+   "to": "ra",
+   "y": 264,
+   "label": "200 in ≈1 ms",
+   "variant": "return"
+  },
+  {
+   "id": "s1",
+   "from": "ra",
+   "to": "app",
+   "y": 318,
+   "label": "GET /product/42",
+   "variant": "emphasis"
+  },
+  {
+   "id": "s2",
+   "from": "rb",
+   "to": "app",
+   "y": 350,
+   "label": "GET /product/42",
+   "variant": "emphasis"
+  },
+  {
+   "id": "s3",
+   "from": "app",
+   "to": "cache",
+   "y": 382,
+   "label": "GET p:42 ×2",
+   "note": "both miss: the TTL just ran out"
+  },
+  {
+   "id": "s4",
+   "from": "app",
+   "to": "db",
+   "y": 438,
+   "label": "SELECT (for A)",
+   "variant": "security"
+  },
+  {
+   "id": "s5",
+   "from": "app",
+   "to": "db",
+   "y": 470,
+   "label": "SELECT (for B)",
+   "variant": "security",
+   "note": "N concurrent misses = N identical queries"
+  },
+  {
+   "id": "s6",
+   "from": "db",
+   "to": "app",
+   "y": 526,
+   "label": "same row, twice",
+   "variant": "return"
+  },
+  {
+   "id": "c1",
+   "from": "ra",
+   "to": "app",
+   "y": 580,
+   "label": "GET /product/42",
+   "variant": "emphasis"
+  },
+  {
+   "id": "c2",
+   "from": "rb",
+   "to": "app",
+   "y": 612,
+   "label": "GET /product/42",
+   "variant": "emphasis",
+   "note": "B joins A's in-flight load"
+  },
+  {
+   "id": "c3",
+   "from": "app",
+   "to": "cache",
+   "y": 668,
+   "label": "GET p:42 (miss)"
+  },
+  {
+   "id": "c4",
+   "from": "app",
+   "to": "db",
+   "y": 700,
+   "label": "one SELECT",
+   "variant": "emphasis"
+  },
+  {
+   "id": "c5",
+   "from": "db",
+   "to": "app",
+   "y": 732,
+   "label": "row",
+   "variant": "return"
+  },
+  {
+   "id": "c6",
+   "from": "app",
+   "to": "cache",
+   "y": 764,
+   "label": "SET p:42 TTL 300s ± 10%"
+  },
+  {
+   "id": "c7",
+   "from": "app",
+   "to": "ra",
+   "y": 796,
+   "label": "200",
+   "variant": "return"
+  },
+  {
+   "id": "c8",
+   "from": "app",
+   "to": "rb",
+   "y": 828,
+   "label": "200 (shared result)",
+   "variant": "return"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "app",
+   "from": 168,
+   "to": 264,
+   "type": "backend"
+  },
+  {
+   "participant": "app",
+   "from": 318,
+   "to": 526,
+   "type": "backend"
+  },
+  {
+   "participant": "db",
+   "from": 438,
+   "to": 526,
+   "type": "database"
+  },
+  {
+   "participant": "app",
+   "from": 580,
+   "to": 828,
+   "type": "backend"
+  },
+  {
+   "participant": "db",
+   "from": 700,
+   "to": 732,
+   "type": "database"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "Stampede math",
+   "items": [
+    "10k reads/s × 50 ms fill ≈ 500 queries in flight",
+    "All for one key, all returning the same row"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Coalescing",
+   "items": [
+    "One leader per key loads; the rest wait",
+    "Database sees 1 query per key per refill"
+   ]
+  }
+ ]
+}

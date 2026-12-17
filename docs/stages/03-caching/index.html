@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage 3: Caching · System Design from First Principles</title>
+<meta name="description" content="Why small copies of hot data absorb most reads, how to fill them and keep them honest, and where in the stack, from browser to buffer pool, to put them.">
+<meta property="og:title" content="Stage 3: Caching">
+<meta property="og:description" content="Why small copies of hot data absorb most reads, how to fill them and keep them honest, and where in the stack, from browser to buffer pool, to put them.">
+<meta name="theme-color" content="#4338ca">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%234338ca'/%3E%3Ctext x='32' y='42' font-size='28' text-anchor='middle' fill='white' font-family='system-ui' font-weight='700'%3ESD%3C/text%3E%3C/svg%3E">
+<script>(function(){try{var t=localStorage.getItem('sdfp-theme');if(!t)t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}})()</script>
+<link rel="stylesheet" href="../../assets/site.css">
+</head>
+<body class="" data-rel="../../">
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <button class="icon-btn menu-btn" id="menuBtn" aria-label="Toggle course contents" aria-controls="sidebar">☰</button>
+  <a class="brand" href="../../index.html"><span class="brand-mark">SD</span><span class="brand-text">System Design from First Principles</span></a>
+  <div class="search" role="search">
+    <input id="searchInput" type="search" placeholder="Search topics…  ( / )" autocomplete="off" aria-label="Search the course">
+    <div id="searchResults" class="search-results" hidden></div>
+  </div>
+  <button class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" title="Toggle dark mode">◐</button>
+</header>
+<div class="shell with-sidebar">
+  <nav class="sidebar" id="sidebar" aria-label="Course contents">
+  <div class="sidebar-head"><a href="../../index.html" class="sidebar-home">Course home</a><span class="sidebar-progress" data-progress-total="35"></span></div>
+  <a class="side-link" href="../../method.html">The first-principles method</a>
+  <details class="side-stage">
+    <summary><span class="side-num">1</span><span>Introduction to System Design</span></summary>
+    <a class="side-link stage-link" href="../../stages/01-foundations/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="1.1" href="../../stages/01-foundations/1-1-what-is-system-design.html"><span class="side-id">1.1</span>What is system design?</a>
+    <a class="side-link topic-link" data-topic="1.2" href="../../stages/01-foundations/1-2-how-to-approach-system-design.html"><span class="side-id">1.2</span>How to approach System Design?</a>
+    <a class="side-link topic-link" data-topic="1.3" href="../../stages/01-foundations/1-3-how-to-know-you-built-a-good-system.html"><span class="side-id">1.3</span>How to understand that you have built a good system?</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">2</span><span>Databases</span></summary>
+    <a class="side-link stage-link" href="../../stages/02-databases/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="2.1" href="../../stages/02-databases/2-1-relational-databases.html"><span class="side-id">2.1</span>Relational databases</a>
+    <a class="side-link topic-link" data-topic="2.2" href="../../stages/02-databases/2-2-database-isolation-levels.html"><span class="side-id">2.2</span>Database Isolation Levels</a>
+    <a class="side-link topic-link" data-topic="2.3" href="../../stages/02-databases/2-3-scaling-databases.html"><span class="side-id">2.3</span>Scaling Databases</a>
+    <a class="side-link topic-link" data-topic="2.4" href="../../stages/02-databases/2-4-sharding-and-partitioning.html"><span class="side-id">2.4</span>Sharding and Partitioning</a>
+    <a class="side-link topic-link" data-topic="2.5" href="../../stages/02-databases/2-5-non-relational-databases.html"><span class="side-id">2.5</span>Non-relational Databases</a>
+    <a class="side-link topic-link" data-topic="2.6" href="../../stages/02-databases/2-6-picking-the-right-database.html"><span class="side-id">2.6</span>Picking the right database</a>
+  </details>
+  <details class="side-stage" open>
+    <summary><span class="side-num">3</span><span>Caching</span></summary>
+    <a class="side-link stage-link active" href="../../stages/03-caching/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="3.1" href="../../stages/03-caching/3-1-understanding-caching.html"><span class="side-id">3.1</span>Understanding Caching</a>
+    <a class="side-link topic-link" data-topic="3.2" href="../../stages/03-caching/3-2-populating-and-scaling-caches.html"><span class="side-id">3.2</span>Populating and Scaling Caches</a>
+    <a class="side-link topic-link" data-topic="3.3" href="../../stages/03-caching/3-3-caching-at-different-levels-of-architecture.html"><span class="side-id">3.3</span>Caching at different levels of architecture</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">4</span><span>Asynchronous Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/04-asynchronous-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="4.1" href="../../stages/04-asynchronous-systems/4-1-message-queues.html"><span class="side-id">4.1</span>Message Queues</a>
+    <a class="side-link topic-link" data-topic="4.2" href="../../stages/04-asynchronous-systems/4-2-message-streams-and-kafka-essentials.html"><span class="side-id">4.2</span>Message Streams and Kafka Essentials</a>
+    <a class="side-link topic-link" data-topic="4.3" href="../../stages/04-asynchronous-systems/4-3-real-time-pubsub.html"><span class="side-id">4.3</span>Real-time PubSub</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">5</span><span>Resiliency</span></summary>
+    <a class="side-link stage-link" href="../../stages/05-resiliency/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="5.1" href="../../stages/05-resiliency/5-1-load-balancers.html"><span class="side-id">5.1</span>Load Balancers</a>
+    <a class="side-link topic-link" data-topic="5.2" href="../../stages/05-resiliency/5-2-circuit-breakers.html"><span class="side-id">5.2</span>Circuit Breakers</a>
+    <a class="side-link topic-link" data-topic="5.3" href="../../stages/05-resiliency/5-3-data-redundancy-and-recovery.html"><span class="side-id">5.3</span>Data Redundancy and Recovery</a>
+    <a class="side-link topic-link" data-topic="5.4" href="../../stages/05-resiliency/5-4-leader-election.html"><span class="side-id">5.4</span>Leader Election for auto-recovery</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">6</span><span>Essentials at Scale</span></summary>
+    <a class="side-link stage-link" href="../../stages/06-essentials-at-scale/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="6.1" href="../../stages/06-essentials-at-scale/6-1-bloom-filters.html"><span class="side-id">6.1</span>Bloom Filters</a>
+    <a class="side-link topic-link" data-topic="6.2" href="../../stages/06-essentials-at-scale/6-2-consistent-hashing.html"><span class="side-id">6.2</span>Consistent Hashing</a>
+    <a class="side-link topic-link" data-topic="6.3" href="../../stages/06-essentials-at-scale/6-3-client-server-and-communication-protocols.html"><span class="side-id">6.3</span>Client-server and Communication Protocols</a>
+    <a class="side-link topic-link" data-topic="6.4" href="../../stages/06-essentials-at-scale/6-4-blob-storage-and-s3.html"><span class="side-id">6.4</span>Blob Storage and S3</a>
+    <a class="side-link topic-link" data-topic="6.5" href="../../stages/06-essentials-at-scale/6-5-introduction-to-big-data.html"><span class="side-id">6.5</span>Introduction to Big Data</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">7</span><span>Consumer-Facing Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/07-consumer-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="7.1" href="../../stages/07-consumer-systems/7-1-ecommerce-product-listing.html"><span class="side-id">7.1</span>Designing e-Commerce Product Listing</a>
+    <a class="side-link topic-link" data-topic="7.2" href="../../stages/07-consumer-systems/7-2-tinder-feed.html"><span class="side-id">7.2</span>Designing Tinder Feed</a>
+    <a class="side-link topic-link" data-topic="7.3" href="../../stages/07-consumer-systems/7-3-scaling-notifications.html"><span class="side-id">7.3</span>Designing and Scaling Notifications</a>
+    <a class="side-link topic-link" data-topic="7.4" href="../../stages/07-consumer-systems/7-4-twitter-trends.html"><span class="side-id">7.4</span>Designing Twitter Trends</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">8</span><span>Common Utilities</span></summary>
+    <a class="side-link stage-link" href="../../stages/08-common-utilities/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="8.1" href="../../stages/08-common-utilities/8-1-designing-url-shorteners.html"><span class="side-id">8.1</span>Designing URL Shorteners</a>
+    <a class="side-link topic-link" data-topic="8.2" href="../../stages/08-common-utilities/8-2-designing-api-rate-limiter.html"><span class="side-id">8.2</span>Designing API Rate Limiter</a>
+    <a class="side-link topic-link" data-topic="8.3" href="../../stages/08-common-utilities/8-3-designing-realtime-abuse-masker.html"><span class="side-id">8.3</span>Designing Realtime Abuse Masker</a>
+    <a class="side-link topic-link" data-topic="8.4" href="../../stages/08-common-utilities/8-4-designing-web-crawler.html"><span class="side-id">8.4</span>Designing Web Crawler</a>
+  </details>
+  <details class="side-stage">
+    <summary><span class="side-num">9</span><span>Critical Systems</span></summary>
+    <a class="side-link stage-link" href="../../stages/09-critical-systems/index.html">Stage overview</a>
+    <a class="side-link topic-link" data-topic="9.1" href="../../stages/09-critical-systems/9-1-designing-github-gists.html"><span class="side-id">9.1</span>Designing GitHub Gists</a>
+    <a class="side-link topic-link" data-topic="9.2" href="../../stages/09-critical-systems/9-2-designing-fraud-detection.html"><span class="side-id">9.2</span>Designing Fraud Detection</a>
+    <a class="side-link topic-link" data-topic="9.3" href="../../stages/09-critical-systems/9-3-designing-recommendation-engine.html"><span class="side-id">9.3</span>Designing Recommendation Engine</a>
+  </details>
+  <a class="side-link" href="../../capstones.html">Capstones &amp; design rubric</a>
+  <a class="side-link" href="../../reading-list.html">Reading list: blogs &amp; papers</a>
+</nav>
+  <main id="main" class="main">
+<article class="article wide">
+<nav class="crumbs"><a href="../../index.html">Home</a> / <span>Stage 3</span></nav>
+<header class="stage-hero">
+  <p class="eyebrow">Stage 3 · Latency &amp; Read Scaling</p>
+  <h1>Caching</h1>
+  <p class="big-q">How do we answer repeated reads cheaply and quickly, without serving data that stays wrong?</p>
+  <div class="meta-row"><span class="chip">3 topics</span><span class="chip">≈ 1.2 h reading</span><span class="chip stage-progress" data-stage-topics="3.1,3.2,3.3"></span></div>
+</header>
+<section class="prose"><p>Stage 2 made the database correct and durable. But a correct database is expensive per read, and the reads repeat: the same product page, the same profile, the same image, thousands of times a second. Stage 3 is about remembering answers. We follow one thread throughout: a product page receiving 50,000 reads per second in front of a database that handles 5,000 comfortably.</p>
+<p><strong>3.1 Understanding Caching</strong> explains why caches work (popularity is skewed), gives the arithmetic (effective latency is L<sub>cache</sub> + (1 − h) × L<sub>db</sub>, and database load follows the miss rate), sizes a cache from the working set, and teaches the three ways the miss path fails: stampede, penetration and avalanche. <strong>3.2 Populating and Scaling Caches</strong> confronts the real difficulty: a cache is a second copy with no shared transaction. You will trace the race that leaves stale values behind, close it with leases, versioned fills and change data capture, and scale the cache tier with shards, replicas and hot-key defenses. <strong>3.3 Caching at different levels of architecture</strong> walks the whole request path, from the browser and CDN edge to the database's buffer pool, and teaches HTTP caching headers precisely.</p>
+<p>After this stage you can put a number on a cache before building it, choose a population and invalidation strategy for a stated staleness budget, and design a layered caching plan for a global, read-heavy product without leaking private data.</p></section>
+<figure class="diagram" id="fig-stage-map">
+  <a class="diagram-frame" href="../../diagrams/s3/stage-map.html" target="_blank" rel="noopener noreferrer" aria-label="Open interactive diagram: Stage 3 at a glance">
+    <img class="only-light" src="../../diagrams/s3/stage-map.light.svg" alt="Stage 3 at a glance" loading="lazy" decoding="async">
+    <img class="only-dark" src="../../diagrams/s3/stage-map.dark.svg" alt="Stage 3 at a glance" loading="lazy" decoding="async">
+  </a>
+  <figcaption><strong>Stage 3 at a glance.</strong> Three questions: why caches work and fail, how to fill them and keep them correct, and where in the stack to put them. <a class="diagram-open" href="../../diagrams/s3/stage-map.html" target="_blank" rel="noopener noreferrer">Open interactive diagram ↗</a></figcaption>
+</figure>
+<h2>Topics in this stage</h2>
+<ol class="topic-list">
+<li><a class="topic-card" href="../../stages/03-caching/3-1-understanding-caching.html" data-topic="3.1">
+  <span class="topic-id">3.1</span>
+  <span class="topic-body"><strong>Understanding Caching</strong><span class="muted">Why a small, fast copy of hot data absorbs most reads: hit-ratio math, sizing the working set, eviction vs TTL, and defending the miss path.</span></span>
+  <span class="topic-meta">22 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/03-caching/3-2-populating-and-scaling-caches.html" data-topic="3.2">
+  <span class="topic-id">3.2</span>
+  <span class="topic-body"><strong>Populating and Scaling Caches</strong><span class="muted">How data gets into a cache and stays correct: cache-aside vs write-through vs write-behind, invalidation races and their fixes, and sharding, replicas and hot keys.</span></span>
+  <span class="topic-meta">24 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+<li><a class="topic-card" href="../../stages/03-caching/3-3-caching-at-different-levels-of-architecture.html" data-topic="3.3">
+  <span class="topic-id">3.3</span>
+  <span class="topic-body"><strong>Caching at different levels of architecture</strong><span class="muted">From the browser to the database buffer pool: what each cache layer saves, HTTP caching headers done right, CDNs, and why closer caches are harder to invalidate.</span></span>
+  <span class="topic-meta">23 min<span class="done-mark" aria-hidden="true">✓</span></span>
+</a></li>
+</ol>
+<div class="callout note"><strong>What's next</strong><p>Caching makes reads cheap, but it does nothing for work that is slow by nature: sending an email, resizing an uploaded video, charging a card through a payment provider, fanning a post out to a million followers. Doing that work inside the request makes users wait and couples your uptime to every downstream service. Even the invalidation pipeline in 3.2 was a hint: a stream of change events consumed in the background. <strong>Stage 4, Asynchronous Systems,</strong> takes that idea seriously, with queues, streams and workers that let you accept a request now and finish the work later, reliably.</p></div>
+<nav class="pager">
+  <a class="pager-prev" href="../../stages/02-databases/index.html"><span>← Stage 2</span><strong>Databases</strong></a>
+  <a class="pager-next" href="../../stages/04-asynchronous-systems/index.html"><span>Stage 4 →</span><strong>Asynchronous Systems</strong></a>
+</nav>
+</article>
+  </main>
+</div>
+<footer class="footer">
+  <p>System Design from First Principles · Free, self-paced, open source. Syllabus inspired by Arpit Bhayani's <em>System Design for Beginners</em>. Diagrams rendered with <a href="https://github.com/tt-a1i/archify" target="_blank" rel="noopener noreferrer">Archify</a>. Progress is stored only in your browser.</p>
+</footer>
+<script src="../../assets/search-index.js"></script>
+<script src="../../assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,360 @@
+{
+  "id": "3.3",
+  "stage": 3,
+  "slug": "caching-at-different-levels-of-architecture",
+  "title": "Caching at different levels of architecture",
+  "summary": "From the browser to the database buffer pool: what each cache layer saves, HTTP caching headers done right, CDNs, and why closer caches are harder to invalidate.",
+  "readingMinutes": 23,
+  "level": "core",
+  "prerequisites": [
+    "3.1",
+    "3.2"
+  ],
+  "learningGoals": [
+    "Name the cache layers from client to database and state what each one saves and who can invalidate it",
+    "Calculate the latency floor that distance imposes, and how much an edge cache removes",
+    "Write correct Cache-Control headers, and explain no-cache vs no-store, ETag and 304 Not Modified",
+    "Use versioned URLs and CDN tiering to get long TTLs without stale deploys",
+    "Prevent a shared cache from serving one user's private response to another"
+  ],
+  "hook": "<p>Your servers are in Virginia. A shopper in Sydney opens your store. Sydney is about 15,700 km away; light in optical fiber covers about 200 km per millisecond, so one round trip cannot take less than about <strong>157 ms</strong>, and real routes add more. Opening a TCP connection and a TLS session costs one to three round trips before the first byte of HTML is even requested. The page then needs 40 more files.</p>\n<p>Nothing in Stage 2 helps here. A faster database saves milliseconds; the speed of light costs hundreds. The only way to beat distance is to answer from somewhere closer: the shopper's own browser, or a server in Sydney.</p>\n<p>But a copy in someone's browser is a copy you cannot delete. Ship a bug in <code>app.js</code> with a one-year cache lifetime and some users will run that bug for a year. This chapter walks the full path of a request, layer by layer, asking at each one: what does a hit here save, and how would I take it back?</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>Groceries at different distances</strong><p>Salt sits on your counter: instant, but you only keep a little. The pantry has more and takes a few steps. The corner shop takes ten minutes; the warehouse store across town takes an hour. You keep the most-used things closest. And notice who can change what: the shop can recall a bad batch from its shelves in minutes, but it cannot reach into your pantry. Once it is in your house, only its expiry date (or you) will throw it out.</p></div>\n<p>Software caches stack up the same way. Each layer from the user inward (browser, CDN edge, reverse proxy, app memory, Redis, the database's own buffer pool) could have answered the request. The closer the layer that answers, the cheaper the hit, and the less control you have over removing a wrong answer.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Delete every cache layer except the database. For an internal admin tool used by 50 people in the same city as the datacenter, this is fine: round trips are a few milliseconds and the origin barely notices the load.</p>\n<p>The layers come back because of two numbers. <strong>Distance:</strong> users 8,000 km away pay at least 80 ms per round trip, several times per page. <strong>Bytes:</strong> a page with 2 MB of assets served to 10 million visits a day is 20 TB/day of origin egress, which is both a bandwidth bill and a capacity problem. Browser and CDN caches attack distance and bytes; app and database caches attack computation (3.1).</p>",
+    "essence": "<p>Bytes must cross distance and layers. Every layer a request passes through could have answered it, and <strong>where you answer decides the latency, the cost, and how quickly you can take a wrong answer back</strong>.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"A CDN removes the trip to the origin.\" Only on a hit. Facebook's edge caches hit about 58% for photos, because the long tail misses at each location.",
+        "\"Cache idempotent requests at the gateway.\" HTTP caches store responses to safe methods (GET, HEAD) marked cacheable. PUT and DELETE are idempotent but never cached, and an authenticated GET must not go into a shared cache.",
+        "\"no-cache means do not cache.\" It means store, but revalidate with the origin before every reuse. no-store means do not store.",
+        "\"DNS is a hop in the request path.\" DNS caches name-to-address lookups; it is a side lookup made before connecting, and responses never pass through it."
+      ],
+      "kept": [
+        "Light in fiber travels about 200 km per millisecond, and nothing makes it faster.",
+        "You cannot purge a user's browser cache. Only expiry or a new URL changes what it serves.",
+        "A CDN is hundreds of independent caches in different cities, so a purge is a distributed-systems operation, not a single delete.",
+        "Shared caches are shared: anything stored there can be served to any user whose request matches the cache key."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "Light in fiber ≈ 200 km/ms, so RTT floor ≈ 2 × distance ÷ 200 km/ms",
+        "why": "New York to London (≈ 5,600 km) cannot beat ≈ 56 ms round trip; only moving the answer closer helps."
+      },
+      {
+        "fact": "A new HTTPS connection costs 1–3 round trips before the request is sent",
+        "why": "Distance is paid several times per new connection, which multiplies the benefit of a nearby edge."
+      },
+      {
+        "fact": "A 304 Not Modified response carries headers only, a few hundred bytes",
+        "why": "Revalidation saves bytes but still costs a round trip; a fresh hit saves both."
+      },
+      {
+        "fact": "Facebook photos by layer: 65.5% browser, 20.0% edge, 4.6% origin cache, 9.9% backend",
+        "why": "The layers closest to users absorb most traffic in practice (SOSP 2013)."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: origin only",
+        "text": "<p>Every request from every user goes to your servers in one region.</p>",
+        "breaks": "Far users pay 150–300 ms per round trip, repeat visitors re-download unchanged files, and origin egress grows linearly with traffic (20 TB/day in our example)."
+      },
+      {
+        "title": "v1: browser caching with Cache-Control and ETag",
+        "text": "<p>Send <code>Cache-Control: max-age=…</code> so browsers reuse files, and an <code>ETag</code> so expired copies can be revalidated with a cheap 304.</p>",
+        "breaks": "A bad deploy cannot be recalled until max-age expires, so you are forced into short lifetimes and lose most of the benefit. First visits are still slow for far users."
+      },
+      {
+        "title": "v2: versioned URLs plus a pull CDN",
+        "text": "<p>Put a content hash in every asset filename (<code>app.3f9a1c.js</code>) and cache it for a year; keep the HTML short-lived. Put a CDN in front so nearby edge servers answer first visits.</p>",
+        "breaks": "Long-tail objects miss at each of hundreds of edge locations, so origin load multiplies; purging a URL across all locations is slow."
+      },
+      {
+        "title": "v3: tiered CDN, request collapsing and tag purge",
+        "text": "<p>Edge misses go to a regional shield cache, concurrent misses for one object collapse into one origin request, and purges target tags (all objects for product 42) rather than single URLs.</p>",
+        "breaks": "Personalized and fast-changing API responses still go to the origin every time."
+      },
+      {
+        "title": "v4: app L1, Redis L2 and the database's own caches",
+        "text": "<p>Dynamic data is cached where you control invalidation: in-process L1 with short TTLs, Redis with deletes from CDC (3.2), and the database's buffer pool and precomputed columns. Each layer has an explicit TTL and an owner for invalidation.</p>",
+        "breaks": "Remaining work is operational: per-layer hit-ratio metrics, a purge-latency target, and tests that private data never enters a shared layer."
+      }
+    ],
+    "validate": "<ul><li><strong>Per-layer hit ratio.</strong> Have each layer add a header such as <code>X-Cache: HIT-edge</code> or <code>X-Cache: MISS</code>, and graph hits per layer and bytes saved.</li>\n<li><strong>Latency by region.</strong> Measure time to first byte from several continents, with a cold and a warm edge.</li>\n<li><strong>Purge SLO.</strong> Time from purge request to every edge serving the new version, measured by probes.</li>\n<li><strong>Privacy test.</strong> Request the same URL with two different session cookies through the CDN and proxy; the second user must never receive the first user's body.</li></ul>\n<p>What breaks it: an unfingerprinted asset with a long max-age, a cache key that ignores a header the response depends on (wrong language, or another user's data), or a purge system that silently misses some locations.</p>"
+  },
+  "sections": [
+    {
+      "id": "the-layers",
+      "heading": "Walking the layers from browser to buffer pool",
+      "body": "<p>Follow one request for a product page and look at every place it could have been answered:</p>\n<ol><li><strong>Browser or app cache.</strong> The HTTP cache built into every browser and most mobile HTTP clients, plus Service Workers and local storage. A fresh hit costs zero network.</li>\n<li><strong>DNS cache.</strong> Before connecting, the client turns <code>shop.example.com</code> into an IP address, and the operating system and resolver cache that answer for the record's TTL. This caches a <em>lookup</em>, not your content; it sits beside the request path.</li>\n<li><strong>CDN edge.</strong> A point of presence (PoP), a cluster of cache servers in a city near the user. Mostly SSD and disk, not just RAM.</li>\n<li><strong>CDN upper tier (shield).</strong> A regional cache that edge PoPs ask before your origin.</li>\n<li><strong>Reverse proxy or API gateway.</strong> Nginx, Varnish or Envoy in your datacenter, caching whole HTTP responses in front of the app.</li>\n<li><strong>App in-process cache (L1).</strong> A bounded map inside each app server: about 100 ns per hit.</li>\n<li><strong>Remote cache (L2).</strong> Redis or Memcached shared by all app servers: about 0.5 ms per hit.</li>\n<li><strong>Database caches.</strong> The buffer pool and OS page cache keep hot pages in RAM; materialized views and precomputed columns (like <code>total_posts</code>) cache the result of expensive queries.</li></ol>\n<p>The diagram adds the two facts that matter for design: the cost of a hit at each layer, and the mechanism you have to invalidate it. Read it left to right and the trade-off appears: hits get more expensive as you move toward the data, but invalidation gets more precise and faster.</p>",
+      "diagram": "cache-layers"
+    },
+    {
+      "id": "distance",
+      "heading": "Why distance dominates: the latency arithmetic",
+      "body": "<p>Light in optical fiber travels at about two-thirds of its speed in a vacuum, roughly <strong>200 km per millisecond</strong>. A round trip (RTT) covers the distance twice, so:</p>\n<pre><code>RTT floor ≈ 2 × distance ÷ 200 km/ms</code></pre>\n<p><strong>Worked example.</strong> A user 8,000 km from your origin has an RTT floor of 2 × 8,000 ÷ 200 = 80 ms; real routes rarely follow straight lines, so expect 100–120 ms. Loading a page on a new connection needs roughly:</p>\n<ul><li>TCP handshake: 1 RTT.</li>\n<li>TLS 1.3 handshake: 1 RTT (TLS 1.2 needs 2).</li>\n<li>The HTTP request and response: 1 RTT.</li></ul>\n<p>That is about 3 × 100 = <strong>300 ms</strong> before the first byte of HTML, with zero server work. Now put a CDN PoP 50 km from the user: the RTT to the edge is a few milliseconds plus last-mile delay, say 10 ms. The same three round trips cost about 30 ms. On an edge hit the long-haul trip disappears entirely; on a miss, the edge still helps because it keeps warm, already-open connections to your origin, so only the request itself crosses the ocean.</p>\n<p>The browser cache does even better: a fresh hit needs no connection at all. That is why the closest layers carry most traffic in practice. In Facebook's photo study, browsers served 65.5% of requests and edge caches another 20%.</p>"
+    },
+    {
+      "id": "http-caching",
+      "heading": "HTTP caching headers, exactly",
+      "body": "<p>Browsers, CDNs and proxies all follow the same rules, defined in RFC 9111. The server controls them with the <code>Cache-Control</code> response header. Get these exactly right:</p>\n<ul><li><code>max-age=N</code>: the response is <em>fresh</em> for N seconds; any cache may reuse it without asking.</li>\n<li><code>s-maxage=N</code>: overrides max-age for <em>shared</em> caches (CDNs, proxies) only. Use it to let the CDN keep a copy for 5 minutes while browsers keep it for 30 seconds.</li>\n<li><code>public</code> / <code>private</code>: <code>private</code> means only the user's own browser may store it. Use it for anything personalized.</li>\n<li><code>no-cache</code>: may be stored, but <strong>must be revalidated with the origin before every use</strong>. It does not mean \"do not cache\".</li>\n<li><code>no-store</code>: must not be stored anywhere. Use it for sensitive data such as banking pages.</li>\n<li><code>immutable</code> (RFC 8246): the body will never change at this URL, so do not even revalidate on reload.</li>\n<li><code>stale-while-revalidate=N</code> (RFC 5861): after expiry, the cache may serve the stale copy for up to N more seconds while it fetches a fresh one in the background. <code>stale-if-error=N</code>: serve stale if the origin is failing.</li>\n<li><code>Vary: Accept-Encoding, Accept-Language</code>: tells caches that the response depends on these request headers, so they become part of the cache key.</li></ul>\n<p><strong>Validators make expiry cheap.</strong> The origin sends an <code>ETag</code> (a fingerprint of the body, such as <code>\"v7\"</code>) or a <code>Last-Modified</code> date. When the copy expires, the cache asks <code>If-None-Match: \"v7\"</code>. If nothing changed, the origin replies <strong>304 Not Modified</strong> with headers only, and the cache reuses its stored body. A 30 KB response becomes a few hundred bytes, though it still costs a round trip.</p>\n<p>If a response has no explicit expiry, caches may guess one (<em>heuristic freshness</em>, typically a fraction of the time since Last-Modified). Do not rely on it; always send Cache-Control.</p>\n<p>The sequence diagram shows the three states a cached response moves through: fresh (no network), expired but unchanged (304), and stale-while-revalidate (instant answer, background refresh).</p>",
+      "diagram": "conditional-get"
+    },
+    {
+      "id": "versioned-urls",
+      "heading": "Versioned URLs: cache forever, deploy instantly",
+      "body": "<p>Browser caches cannot be purged, so how do you cache files for a year and still ship a fix in minutes? You never change a cached file; you change its <strong>name</strong>.</p>\n<ul><li>The build tool puts a hash of the file's contents in its name: <code>app.3f9a1c.js</code>, <code>styles.8b21e0.css</code>. New content means a new hash and a new URL.</li>\n<li>These files get <code>Cache-Control: public, max-age=31536000, immutable</code> (one year, the conventional \"forever\").</li>\n<li>The HTML page that references them gets a short lifetime or <code>no-cache</code>, so browsers revalidate it on each visit and pick up new filenames right away.</li></ul>\n<p>Invalidation becomes \"publish a new name\" instead of \"purge everywhere\". Old files can stay on the CDN harmlessly for users with an old HTML page still open.</p>\n<div class=\"callout warn\"><strong>The classic mistake</strong><p><code>Cache-Control: max-age=86400</code> on <code>/js/app.js</code> with no hash in the name. After a deploy, some users run old JavaScript against your new API for up to a day, and you cannot fix it from the server.</p></div>"
+    },
+    {
+      "id": "cdn-mechanics",
+      "heading": "How a CDN actually caches",
+      "body": "<p><strong>Pull vs push.</strong> A pull CDN fetches from your origin on the first miss at each PoP and caches per your headers; this is the normal mode. A push CDN has you upload content ahead of time, which suits large, predictable files such as software releases or video segments.</p>\n<p><strong>The cache key</strong> is what the CDN uses to decide whether two requests are \"the same\": usually scheme, host, path and query string, plus any headers you add. Too broad a key (every query parameter, every cookie) and the hit ratio collapses because every request looks unique. Too narrow (ignoring <code>Accept-Language</code>, or the session cookie on a personalized page) and users get the wrong content. Strip tracking parameters like <code>utm_source</code> from the key.</p>\n<p><strong>Tiering and collapsing.</strong> <em>Worked example:</em> a CDN has 300 PoPs. A new product image is requested once in each city within a minute. Without tiering, that is 300 origin fetches. With a shield tier, the 300 PoP misses go to a few regional upper-tier caches, and <em>request collapsing</em> merges concurrent misses for the same object into one fetch: about one origin request per region. This is the stampede fix from 3.1, applied at the edge.</p>\n<p><strong>The long tail.</strong> Popular objects hit at every PoP; rarely requested ones miss at each PoP and are evicted before their next request. Facebook measured a 58% photo hit ratio at the edge, and estimated that a single collaborative edge cache would cut edge-to-origin bandwidth by 42%. Tiering is the practical form of that idea.</p>\n<p><strong>Purge.</strong> Purging by URL is simple. Purging by <em>tag</em> (\"everything for product 42\") is harder, because tags come from response headers but each PoP stores objects independently. Cloudflare rebuilt its purge system around a per-machine index and cut global purge p50 from about 1.57 s to about 149 ms.</p>\n<p><strong>Worked egress example.</strong> 10 million page views a day with 2 MB of assets each is 20 TB/day. If 60% of views come from returning visitors whose browsers already have the fingerprinted assets, 8 TB still travels. If the CDN hits 95% of that, the origin sends only 0.4 TB/day: a 50× reduction.</p>"
+    },
+    {
+      "id": "private-data-and-inner-layers",
+      "heading": "Dynamic data, inner layers, and keeping private data private",
+      "body": "<p>Personalized and fast-changing data (your cart, your feed, live stock levels) usually cannot be cached in shared HTTP layers. It is cached further in, where you control invalidation:</p>\n<ul><li><strong>App L1</strong> for a handful of very hot, rarely changing values (feature flags, a viral product), with TTLs of seconds. Redis's client-side caching can push invalidation messages to L1s when a key changes.</li>\n<li><strong>Redis L2</strong> for most application objects, invalidated by deletes or CDC (3.2).</li>\n<li><strong>Database layer:</strong> the buffer pool caches pages automatically; a materialized view or a precomputed <code>total_posts</code> column caches a query result that you update on write.</li></ul>\n<p>Some systems go further with <em>application-level edge caches</em>. Slack's Flannel caches team data (users, channels) close to clients and answers queries about it, which shrank startup payloads dramatically for large teams. It caches domain objects, not HTTP responses.</p>\n<p><strong>Security is a caching concern.</strong> A shared cache serves whatever it stored to anyone whose request matches the key. If <code>/account</code> returns your profile with <code>Cache-Control: public</code>, the CDN may hand it to the next visitor. Rules:</p>\n<ul><li>Mark personalized responses <code>private</code> (or <code>no-store</code> if sensitive).</li>\n<li>Never let a shared cache key ignore the thing a response depends on.</li>\n<li>Beware <em>web cache deception</em>: an attacker lures a victim to <code>/account/profile.css</code>; the app ignores the suffix and returns the victim's page, and a CDN configured to cache by file extension stores it publicly. Cache based on the response's headers, not on the URL's extension.</li>\n<li>Beware <em>cache poisoning</em>: if an unkeyed request header changes the response, an attacker can get a malicious version stored for everyone.</li></ul>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "cache-layers",
+      "type": "architecture",
+      "title": "Cache layers, their hit cost, and who can invalidate them",
+      "caption": "Each miss falls one layer inward. DNS is a side lookup, not a hop. Hits are cheaper near the user, but only the inner layers can be invalidated precisely."
+    },
+    {
+      "id": "conditional-get",
+      "type": "sequence",
+      "title": "Fresh, revalidated and stale-while-revalidate",
+      "caption": "Within max-age the browser answers alone. After expiry, If-None-Match earns a headers-only 304. With stale-while-revalidate the user gets the stale copy instantly while a refresh runs in the background."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Facebook photo serving",
+      "scenario": "Billions of photos with a heavy long tail, served through browser caches, edge caches, an origin cache and the Haystack photo store.",
+      "how": "<p>In a trace of 77.2M requests, browsers served 65.5%, the edge 20.0%, the origin cache 4.6% and the backend 9.9%. The edge hit ratio was only 58% because of the long tail; the paper showed a collaborative edge would cut edge-to-origin bandwidth by 42%, and that S4LRU eviction at the origin cache beat FIFO. The trade-off: more layers to operate in exchange for keeping most bytes off the backend.</p>"
+    },
+    {
+      "name": "Cloudflare Instant Purge",
+      "scenario": "Customers needed to invalidate content, including by tag, across a network spanning more than 300 cities, and the old centralized purge took over a second at the median.",
+      "how": "<p>Cloudflare moved to a design where each machine keeps its own index of cached objects (built on RocksDB) and purge requests fan out directly, cutting global purge p50 from about 1.57 s to 149 ms. The trade-off: extra storage and indexing on every cache machine, accepted because purge speed is what makes long CDN TTLs safe.</p>"
+    },
+    {
+      "name": "Slack Flannel",
+      "scenario": "When clients of very large teams connected, they downloaded the whole team's users and channels at startup, which was slow and overloaded the backend.",
+      "how": "<p>Flannel is an application-level edge cache: it holds team data near users and answers clients' queries lazily, with team-affinity routing so one Flannel instance holds a given team. Startup payloads shrank by 7× for a team of about 1.5K users and 44× for a team of about 32K. The trade-off: a stateful service that must be kept in sync with the source of truth via events.</p>"
+    },
+    {
+      "name": "Stack Overflow (2016)",
+      "scenario": "A very busy Q&amp;A site run on a famously small number of servers.",
+      "how": "<p>An in-process L1 cache on each web server plus a shared Redis L2, in front of SQL Server. The 2016 write-up reports billions of Redis hits a day with Redis using little CPU, and question pages rendering in about 20 ms on average. The trade-off: L1 copies must be invalidated across servers, which they handle by publishing invalidations through Redis.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Where to cache what",
+    "headers": [
+      "Layer",
+      "Hit cost",
+      "Invalidate by",
+      "Best for"
+    ],
+    "rows": [
+      [
+        "Browser",
+        "0 ms (fresh) / 1 RTT (304)",
+        "Expiry or new URL only",
+        "Fingerprinted static assets"
+      ],
+      [
+        "CDN edge + shield",
+        "≈ 10–30 ms",
+        "Purge API (URL, tag), TTL",
+        "Public static content, cacheable public API GETs"
+      ],
+      [
+        "Reverse proxy",
+        "≈ 1 ms in-region",
+        "Purge, TTL",
+        "Public pages rendered by your app"
+      ],
+      [
+        "App L1",
+        "≈ 100 ns",
+        "Short TTL, broadcast",
+        "A few very hot, rarely changing values"
+      ],
+      [
+        "Redis L2",
+        "≈ 0.5 ms",
+        "DEL, CDC",
+        "Application objects, sessions"
+      ],
+      [
+        "Database",
+        "≈ 1–10 ms",
+        "Automatic / on write",
+        "Hot pages, precomputed aggregates"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Light in fiber",
+      "value": "≈ 200 km/ms",
+      "note": "RTT floor = 2 × distance ÷ 200; NY–London ≈ 56 ms"
+    },
+    {
+      "label": "California ↔ Netherlands RTT",
+      "value": "≈ 150 ms",
+      "note": "classic latency table figure"
+    },
+    {
+      "label": "\"Forever\" for fingerprinted assets",
+      "value": "max-age=31536000",
+      "note": "one year, with immutable"
+    },
+    {
+      "label": "Facebook photos by layer",
+      "value": "65.5 / 20.0 / 4.6 / 9.9 %",
+      "note": "browser / edge / origin cache / backend; edge hit 58%"
+    },
+    {
+      "label": "Cloudflare purge p50",
+      "value": "≈ 1.57 s → 149 ms",
+      "note": "after moving to per-machine indexes"
+    },
+    {
+      "label": "304 response size",
+      "value": "a few hundred bytes",
+      "note": "headers only, versus the full body"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Using no-cache when you mean \"never store\"",
+      "fix": "no-cache means store but revalidate every time. Use no-store for data that must never be written to a cache."
+    },
+    {
+      "mistake": "Long max-age on a file whose name never changes",
+      "fix": "Fingerprint asset filenames and give only those a one-year, immutable lifetime; keep HTML short-lived."
+    },
+    {
+      "mistake": "Letting a CDN cache personalized pages",
+      "fix": "Send Cache-Control: private (or no-store) on anything user-specific, and never cache by file extension alone."
+    },
+    {
+      "mistake": "Including every query parameter and cookie in the CDN cache key",
+      "fix": "Key only on what changes the response. Strip tracking parameters, or the hit ratio collapses."
+    },
+    {
+      "mistake": "Drawing DNS as a hop that responses pass through",
+      "fix": "DNS is a cached lookup done before connecting. It affects connection setup time and failover, not response caching."
+    }
+  ],
+  "interview": "<p>For read-heavy, global designs (news feeds, video, e-commerce), interviewers expect a layered answer: static assets fingerprinted and served from a CDN with long TTLs; public API responses cached at the edge with a short <code>s-maxage</code> and <code>stale-while-revalidate</code>; personalized data cached in Redis behind the app; and a sentence on invalidation per layer. Mention one number (the RTT floor for a far user) and one risk (private data in a shared cache).</p>",
+  "quiz": [
+    {
+      "q": "A user in Mumbai is about 13,000 km from your origin. Estimate the minimum time to first byte on a new HTTPS connection (TLS 1.3) with no CDN, and with a CDN edge hit 30 km away.",
+      "a": "<p>RTT floor = 2 × 13,000 ÷ 200 = <strong>130 ms</strong> (real routes are longer). A new connection needs about 3 round trips (TCP, TLS 1.3, request/response), so at least <strong>about 390 ms</strong> before the first byte, with zero server time. With an edge 30 km away, RTT is dominated by the last mile, say 5–15 ms, so 3 round trips cost roughly <strong>15–45 ms</strong>. On an edge hit the long-haul path is not used at all.</p>"
+    },
+    {
+      "q": "What is the difference between Cache-Control: no-cache, no-store and max-age=0? Which would you use for a banking statement page?",
+      "a": "<p><code>no-cache</code>: caches may store the response but must revalidate with the origin (for example with If-None-Match) before every reuse. <code>max-age=0</code>: the response is immediately stale; in practice caches also revalidate before reuse, and some may serve it stale under stale-* directives. <code>no-store</code>: the response must not be stored at all, not in the browser's disk cache and not in any shared cache. For a banking statement use <strong>no-store</strong> (often with <code>private</code>), because the concern is the data being written anywhere, not just its freshness.</p>"
+    },
+    {
+      "q": "You deploy a fix to app.js, but some users still run the old version hours later. The response had Cache-Control: max-age=86400. What happened, and how do you prevent it?",
+      "a": "<p>Browsers that fetched <code>app.js</code> in the last 24 hours hold a fresh copy and will not contact your server until it expires; there is no way to purge a browser cache from the server. Even purging the CDN only helps browsers that have not cached it yet. Prevention: <strong>fingerprint the filename</strong> (<code>app.3f9a1c.js</code>) so every new build has a new URL, give fingerprinted files <code>max-age=31536000, immutable</code>, and serve the HTML that references them with <code>no-cache</code> or a short max-age so browsers pick up new names immediately.</p>"
+    },
+    {
+      "q": "A CDN has 250 PoPs. A new 5 MB video thumbnail sprite is requested once per PoP within the first minute. Compare origin fetches and bytes with and without a shield tier with request collapsing.",
+      "a": "<p>Without tiering: each PoP misses independently, so <strong>250 origin fetches</strong>, 250 × 5 MB = <strong>1.25 GB</strong> of origin egress for one object. With a shield tier (say 5 regional upper tiers) and collapsing: PoP misses go to their regional shield, concurrent misses merge, and each shield fetches once: <strong>about 5 fetches, 25 MB</strong>. With a single global shield, 1 fetch. That is the same stampede-collapsing idea from 3.1, applied across cities.</p>"
+    },
+    {
+      "q": "Explain web cache deception and the two configuration changes that prevent it.",
+      "a": "<p>The attacker sends a victim a link like <code>/account/settings/x.css</code>. The application ignores the unknown suffix and returns the victim's private settings page. A CDN configured to cache anything ending in <code>.css</code> stores that response publicly; the attacker then requests the same URL and gets the victim's data from the cache. Prevention: (1) the origin marks personalized responses <code>Cache-Control: private</code> or <code>no-store</code>, and the CDN <strong>respects origin headers</strong> rather than caching by file extension; (2) the application returns 404 (or redirects) for unexpected path suffixes instead of serving the page, so the URL and the content type agree.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build an origin with ETags and a caching proxy with per-layer headers",
+    "lang": "Python / Go / Node",
+    "goal": "<p>Build a tiny origin server that emits correct caching headers and answers conditional requests, then put a small shared caching proxy in front of it. You will watch 200s turn into cache hits and 304s, add a purge endpoint, and prove that private responses never leak through the shared layer. Run everything on localhost only.</p>",
+    "steps": [
+      "Write an origin on <code>127.0.0.1:8000</code> with three routes: <code>/static/app.&lt;hash&gt;.js</code> (<code>public, max-age=31536000, immutable</code>), <code>/api/menu</code> (<code>public, max-age=10, s-maxage=60, stale-while-revalidate=30</code>) and <code>/account</code> (<code>private, no-store</code>, body includes the session cookie value).",
+      "Compute an <code>ETag</code> as a hash of each body. If the request has <code>If-None-Match</code> equal to the current ETag, return <code>304</code> with no body. Log every request the origin receives.",
+      "Write a caching proxy on <code>127.0.0.1:8080</code>: key on method + path + the headers listed in <code>Vary</code>; store only GET responses that are not <code>private</code>/<code>no-store</code>; honor <code>s-maxage</code> over <code>max-age</code>; add <code>X-Cache: HIT</code>, <code>MISS</code> or <code>REVALIDATED</code>.",
+      "On expiry, have the proxy revalidate with <code>If-None-Match</code> and reuse its body on a 304. Then implement <code>stale-while-revalidate</code>: serve the stale body immediately and refresh in a background task.",
+      "Add <code>POST /purge?path=…</code> to the proxy (localhost only) that deletes matching entries, and measure the time from purge to the next MISS.",
+      "Use <code>curl -i</code> (and your browser's network panel against the origin directly) to observe each header and status."
+    ],
+    "checks": [
+      "Ten requests to <code>/api/menu</code> within 60 s produce one origin request and nine <code>X-Cache: HIT</code> responses.",
+      "After expiry with an unchanged body, the origin log shows a 304 and the proxy serves the full body to the client.",
+      "Requests to <code>/account</code> with two different cookies each reach the origin and each get their own body; the proxy never stores them.",
+      "After a purge, the next request is a MISS and returns the new content."
+    ]
+  },
+  "keyTakeaways": [
+    "Every layer between the user and the data can cache; the closer the layer, the cheaper the hit and the harder the invalidation.",
+    "Distance has a floor of about 1 ms of RTT per 100 km; only answering closer beats it.",
+    "Learn the headers exactly: no-cache revalidates, no-store never stores, s-maxage targets shared caches, ETag plus 304 makes expiry cheap.",
+    "Fingerprinted URLs with one-year immutable caching plus short-lived HTML give long TTLs without stale deploys.",
+    "Never let a shared cache store personalized responses: use private or no-store, and a cache key that matches what the response depends on."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "What Is A CDN? How Does It Work?",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=RI9np1LWzqw",
+        "note": "A clear visual tour of edge PoPs, routing and caching."
+      },
+      {
+        "title": "HTTP Caching with E-Tags - (Explained by Example)",
+        "channel": "Hussein Nasser",
+        "url": "https://www.youtube.com/watch?v=TgZnpp5wJWU",
+        "note": "ETag, If-None-Match and 304 shown with real requests."
+      },
+      {
+        "title": "How Giphy uses CDN to serve 10 billion GIFs every day",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=-bo7oVejgRM",
+        "note": "A real CDN-heavy architecture and its caching decisions."
+      },
+      {
+        "title": "Cloudflare's 150ms global cache purge | Deep Dive",
+        "channel": "Hussein Nasser",
+        "url": "https://www.youtube.com/watch?v=Ou-4rfillYo",
+        "note": "Why CDN purge is a distributed-systems problem."
+      }
+    ],
+    "read": [
+      {
+        "title": "HTTP caching",
+        "source": "MDN Web Docs",
+        "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Caching",
+        "note": "The clearest reference for every caching header and how browsers and CDNs apply them."
+      },
+      {
+        "title": "Prevent unnecessary network requests with the HTTP Cache",
+        "source": "web.dev",
+        "url": "https://web.dev/articles/http-cache",
+        "note": "Practical recipes, including versioned URLs and one-year immutable assets."
+      },
+      {
+        "title": "An Analysis of Facebook Photo Caching",
+        "source": "SOSP 2013 (Huang et al.)",
+        "url": "https://sigops.org/s/conferences/sosp/2013/papers/p167-huang.pdf",
+        "note": "Measured hit ratios at browser, edge, origin and backend layers."
+      },
+      {
+        "title": "Instant Purge: invalidating cached content in under 150ms",
+        "source": "Cloudflare Blog",
+        "url": "https://blog.cloudflare.com/instant-purge/",
+        "note": "How a global CDN rebuilt purge to be fast."
+      }
+    ]
+  }
+}

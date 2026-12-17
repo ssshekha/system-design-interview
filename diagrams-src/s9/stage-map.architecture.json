@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Stage 9: cheap path first, expensive path only where it pays",
+    "output": "stage-map.html",
+    "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "g1", "type": "database", "label": "Metadata row", "sublabel": "small, hot, SQL",
+      "explanation": "9.1: the gist's owner, visibility and counts live in a database row of a few hundred bytes." },
+    { "id": "g2", "type": "database", "label": "Immutable Git objects", "sublabel": "content-addressed",
+      "explanation": "9.1: file bytes become Git blobs named by their hash. Same bytes, same name: dedupe and forks are nearly free." },
+    { "id": "g3", "type": "backend", "label": "Render cache", "sublabel": "cache forever by SHA",
+      "explanation": "9.1: expensive highlighting runs once per blob, because a blob never changes." },
+    { "id": "f1", "type": "security", "label": "Rules + features", "sublabel": "sub-ms, inline",
+      "explanation": "9.2: precomputed counters and in-memory rules answer most payments cheaply and explainably." },
+    { "id": "f2", "type": "backend", "label": "Model score", "sublabel": "tens of ms",
+      "explanation": "9.2: the ML model adds judgement on combinations of features, still inside the checkout budget." },
+    { "id": "f3", "type": "messagebus", "label": "Async learning", "sublabel": "streams, labels, retrain",
+      "explanation": "9.2: windows, label collection and retraining happen off the payment path." },
+    { "id": "r1", "type": "backend", "label": "Retrieval", "sublabel": "millions to ~1,000",
+      "explanation": "9.3: cheap candidate sources cut the catalog to a few thousand items." },
+    { "id": "r2", "type": "backend", "label": "Heavy ranking", "sublabel": "~100 items",
+      "explanation": "9.3: the expensive multi-task model runs only on the survivors." },
+    { "id": "r3", "type": "security", "label": "Re-rank + rules", "sublabel": "diversity, seen, policy",
+      "explanation": "9.3: business and integrity rules shape the final 20." }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "9.1 GitHub Gists", "wraps": ["g1", "g2", "g3"] },
+    { "kind": "region", "label": "9.2 Fraud detection", "wraps": ["f1", "f2", "f3"] },
+    { "kind": "region", "label": "9.3 Recommendations", "wraps": ["r1", "r2", "r3"] }
+  ],
+  "connections": [
+    { "id": "g12", "from": "g1", "to": "g2", "label": "points to repo" },
+    { "id": "g23", "from": "g2", "to": "g3", "label": "render once" },
+    { "id": "f12", "from": "f1", "to": "f2", "label": "if unclear" },
+    { "id": "f13", "from": "f2", "to": "f3", "label": "log", "variant": "dashed" },
+    { "id": "r12", "from": "r1", "to": "r2", "label": "survivors" },
+    { "id": "r23", "from": "r2", "to": "r3", "label": "scored" }
+  ]
+}

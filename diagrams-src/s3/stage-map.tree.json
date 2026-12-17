@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "diagram_type": "tree",
+  "meta": { "title": "Stage 3: Caching, as three questions", "output": "stage-map.html", "quality_profile": "showcase" },
+  "nodes": [
+    { "id": "root", "label": "Caching", "sublabel": "answer repeated reads cheaply" },
+    { "id": "t1", "label": "3.1 Why caches work", "parent": "root", "sublabel": "and how they fail" },
+    { "id": "t2", "label": "3.2 Filling and scaling", "parent": "root", "sublabel": "two copies, no transaction" },
+    { "id": "t3", "label": "3.3 Where to cache", "parent": "root", "sublabel": "browser to buffer pool" },
+    { "id": "t1a", "label": "Hit ratio and latency", "parent": "t1", "sublabel": "L_cache + (1−h)·L_db" },
+    { "id": "t1b", "label": "Eviction and TTL", "parent": "t1", "sublabel": "space vs freshness" },
+    { "id": "t1c", "label": "Miss-path defenses", "parent": "t1", "sublabel": "stampede, penetration, avalanche" },
+    { "id": "t2a", "label": "Read and write patterns", "parent": "t2", "sublabel": "cache-aside, write-through, …" },
+    { "id": "t2b", "label": "Invalidation races", "parent": "t2", "sublabel": "leases, versions, CDC" },
+    { "id": "t2c", "label": "Scaling the tier", "parent": "t2", "sublabel": "shards, replicas, hot keys" },
+    { "id": "t3a", "label": "HTTP caching", "parent": "t3", "sublabel": "Cache-Control, ETag, 304" },
+    { "id": "t3b", "label": "CDN edge and tiers", "parent": "t3", "sublabel": "PoPs, shields, purge" },
+    { "id": "t3c", "label": "App and DB layers", "parent": "t3", "sublabel": "L1, L2, buffer pool" }
+  ]
+}

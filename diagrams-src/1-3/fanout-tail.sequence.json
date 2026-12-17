@@ -1,0 +1,209 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Fan-out turns one slow server into a slow page",
+    "output": "fanout-tail.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "slow reply"
+        },
+        "dashed": {
+          "label": "hedged request"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "User",
+      "sublabel": "waits for the page"
+    },
+    {
+      "id": "fe",
+      "type": "frontend",
+      "label": "Front end",
+      "sublabel": "waits for ALL replies",
+      "explanation": "Must gather every backend reply before it can render. Its latency is the maximum of all backend latencies, not the average."
+    },
+    {
+      "id": "b1",
+      "type": "backend",
+      "label": "Backend 1",
+      "sublabel": "1% chance of 1 s"
+    },
+    {
+      "id": "b2",
+      "type": "backend",
+      "label": "Backends 2..99",
+      "sublabel": "same service",
+      "explanation": "Stands in for 98 more servers. Each one, independently, has a 1% chance of a 1-second reply on any request."
+    },
+    {
+      "id": "b100",
+      "type": "backend",
+      "label": "Backend 100",
+      "sublabel": "the unlucky one",
+      "explanation": "On this request it hit its 1% slow case: a garbage-collection pause, a noisy neighbour, or a queue behind a big request."
+    },
+    {
+      "id": "replica",
+      "type": "backend",
+      "label": "Replica of 100",
+      "sublabel": "hedge target",
+      "explanation": "A copy of Backend 100's data. Sending a second (hedged) request here after the p95 wait usually returns fast, cutting the tail for a few percent extra load."
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 262,
+      "label": "Fan out to 100 servers"
+    },
+    {
+      "from": 272,
+      "to": 360,
+      "label": "99 fast replies"
+    },
+    {
+      "from": 370,
+      "to": 470,
+      "label": "Waiting on the 1 slow reply"
+    }
+  ],
+  "messages": [
+    {
+      "id": "req",
+      "from": "user",
+      "to": "fe",
+      "y": 165,
+      "label": "GET /search",
+      "variant": "emphasis"
+    },
+    {
+      "id": "q1",
+      "from": "fe",
+      "to": "b1",
+      "y": 192,
+      "label": "query"
+    },
+    {
+      "id": "q2",
+      "from": "fe",
+      "to": "b2",
+      "y": 220,
+      "label": "query x98"
+    },
+    {
+      "id": "q100",
+      "from": "fe",
+      "to": "b100",
+      "y": 248,
+      "label": "query"
+    },
+    {
+      "id": "r1",
+      "from": "b1",
+      "to": "fe",
+      "y": 285,
+      "label": "10 ms",
+      "variant": "return"
+    },
+    {
+      "id": "r2",
+      "from": "b2",
+      "to": "fe",
+      "y": 313,
+      "label": "10 ms each",
+      "variant": "return",
+      "note": "Average latency is still about 20 ms"
+    },
+    {
+      "id": "hedge",
+      "from": "fe",
+      "to": "replica",
+      "y": 385,
+      "label": "hedge after p95",
+      "variant": "dashed"
+    },
+    {
+      "id": "rh",
+      "from": "replica",
+      "to": "fe",
+      "y": 413,
+      "label": "12 ms",
+      "variant": "return"
+    },
+    {
+      "id": "r100",
+      "from": "b100",
+      "to": "fe",
+      "y": 441,
+      "label": "1,000 ms (too late)",
+      "variant": "security"
+    },
+    {
+      "id": "resp",
+      "from": "fe",
+      "to": "user",
+      "y": 466,
+      "label": "page",
+      "variant": "return",
+      "note": "Without the hedge: 1 s for 63% of users"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "fe",
+      "from": 165,
+      "to": 466,
+      "type": "frontend"
+    },
+    {
+      "participant": "b1",
+      "from": 192,
+      "to": 285,
+      "type": "backend"
+    },
+    {
+      "participant": "b2",
+      "from": 220,
+      "to": 313,
+      "type": "backend"
+    },
+    {
+      "participant": "b100",
+      "from": 248,
+      "to": 441,
+      "type": "backend"
+    },
+    {
+      "participant": "replica",
+      "from": 385,
+      "to": 413,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "The math",
+      "items": [
+        "P(at least one slow) = 1 - 0.99^100 = 63%",
+        "A server's p99 becomes the page's p37"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "The fix",
+      "items": [
+        "Measure percentiles, not averages",
+        "Hedge or cancel straggler requests (The Tail at Scale)"
+      ]
+    }
+  ]
+}

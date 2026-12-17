@@ -1,0 +1,335 @@
+{
+  "id": "2.4",
+  "stage": 2,
+  "slug": "sharding-and-partitioning",
+  "title": "Sharding and Partitioning",
+  "summary": "When one primary can no longer absorb your writes or hold your data, split rows across machines: choose a shard key, dodge hot spots, reshard without downtime.",
+  "readingMinutes": 22,
+  "level": "core",
+  "prerequisites": [
+    "2.1",
+    "2.3"
+  ],
+  "learningGoals": [
+    "Distinguish partitioning from sharding, and vertical from horizontal splits",
+    "Compare range, hash and directory (logical shard) partitioning and calculate how many keys move when you add a node",
+    "Choose a shard key that keeps the dominant queries and transactions on one shard",
+    "Diagnose and mitigate hot spots, and explain what salting a key costs on reads",
+    "Plan an online reshard: dual-write, backfill, verify, flip reads, flip writes"
+  ],
+  "hook": "<p>Your note-taking SaaS runs on one Postgres primary with three read replicas. It has served you well for four years. Now the <code>blocks</code> table holds 2 billion rows, the database is 9 TB, and at the Monday-morning peak the primary absorbs 40,000 writes per second. Disk I/O sits at its provisioned ceiling, autovacuum (the background process that reclaims space from dead row versions) falls hours behind, and a full restore from backup would take most of a day.</p>\n<p>You already did the right things from the previous chapter: indexes, a cache, read replicas, a bigger machine. None of them help here, because <strong>every write still lands on one primary</strong>. Replicas copy writes; they do not share them. The next instance size up costs twice as much and buys maybe 18 months.</p>\n<p>The only way forward is to split the data so that different machines own different rows. This chapter is about doing that split well, because a bad split is much harder to undo than a bad index.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>One library, many branches</strong><p>A city library outgrows its building. Instead of one ever-larger building, the city opens branches and decides which books live where. If it splits by the first letter of the author's surname, finding \"all books by Austen\" means visiting one branch, but the \"S\" branch is overcrowded. If it assigns books to branches by a random-looking number, every branch is equally busy, but \"all books published in 1990\" means visiting every branch. A central catalog that says \"this shelf of books is at the north branch\" lets the city move whole shelves between branches without renumbering any book.</p></div>\n<p>That is the whole chapter in miniature. <strong>Sharding</strong> places different rows on different machines. The rule that decides where a row lives (its <strong>shard key</strong> and partitioning scheme) decides which queries stay cheap and which become trips to every branch. A catalog (a <strong>shard map</strong>) adds a level of indirection so you can rebalance later without rewriting every row.</p>\n<p>The trade is permanent: you gain write capacity and storage that grow with the number of machines, and you lose the things one machine gave you for free, such as joins across all data, global unique constraints and transactions that touch any row.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting sharding entirely. Ask whether these can carry you for the next two to three years: a larger instance, read replicas for read load, a cache, archiving cold rows, and <strong>partitioning inside one node</strong> (for example, Postgres declarative partitioning by month, which lets queries skip irrelevant partitions and lets you drop a month of old data instantly). Also try vertical partitioning: moving whole groups of tables, such as billing or notifications, onto their own database. GitHub and Figma both bought years this way.</p>\n<p>If yes, do not shard. Sharding removes cross-shard joins, global constraints and cheap multi-row transactions, and a large migration can take a team many months. Sharding comes back only when concrete numbers say one machine cannot hold the <em>writes</em> or the <em>data</em>: sustained write IOPS at the instance ceiling, a single table heading past what vacuum, backup and restore can handle, or a dataset bigger than the largest disk you can buy.</p>",
+    "essence": "<p>Replication copies data for reads, but every write to a row still goes through that row's single primary. To scale writes and storage you must give different rows different primaries, and the rule that assigns rows decides which operations stay local and cheap.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Hashing the user ID always prevents hot shards\": a celebrity or a huge tenant still concentrates load on one shard, because hashing spreads keys, not traffic per key.",
+        "\"Sharding is a scaling feature you switch on\": it changes your data model, your queries and your transaction boundaries, so it is an application redesign.",
+        "\"We can fix the shard key later\": changing it means rewriting and moving every row, which is the most expensive migration you can run."
+      ],
+      "kept": [
+        "One machine has a finite number of IOPS, a finite disk and finite memory for the hot working set.",
+        "A query or transaction that touches k shards costs at least one network round trip per shard, and is only as fast as the slowest one.",
+        "Every shard key optimizes some access patterns at the expense of others; there is no key that makes every query single-shard."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "Moving from hash(key) mod N to mod (N+1) relocates about N/(N+1) of all keys (4 to 5 shards moves 80%).",
+        "why": "Physical modulo sharding makes every resize a near-total data migration, which is why real systems map keys to many fixed logical shards instead."
+      },
+      {
+        "fact": "Notion's single Postgres hit limits of about 60K IOPS, and they set caps of 500 GB per table and 10 TB per database for safe vacuum and restore.",
+        "why": "The trigger to shard is usually an operational ceiling (I/O, vacuum, restore time), not CPU."
+      },
+      {
+        "fact": "If each shard answers within 10 ms 99% of the time, a query that must wait for 32 shards exceeds 10 ms about 27% of the time (1 - 0.99^32).",
+        "why": "Scatter-gather queries inherit the tail latency of the slowest shard, so they get worse as you add shards."
+      },
+      {
+        "fact": "A DynamoDB partition serves at most 3,000 read units and 1,000 write units per second.",
+        "why": "Every partitioned store has a per-partition ceiling; a single hot key cannot go faster than one partition no matter how many partitions exist."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: partition one table inside one server",
+        "text": "<p>Split <code>events</code> by month with Postgres declarative partitioning. Queries with a date filter scan only the relevant partitions (partition pruning), indexes stay small, and dropping a month of old data is a metadata operation instead of a giant <code>DELETE</code>.</p>",
+        "breaks": "All partitions still share one machine's disk and write IOPS. At about 40K writes/s and 9 TB, the primary is saturated no matter how the table is cut."
+      },
+      {
+        "title": "v1: vertical split by domain",
+        "text": "<p>Move whole table groups (billing, notifications, auth) onto separate databases. Each database gets its own primary, so total write capacity roughly multiplies by the number of domains, and nothing about the hot tables changes.</p>",
+        "breaks": "The single biggest table (here <code>blocks</code>, 2B rows) cannot be split by domain. It alone outgrows a node, and joins between domains now happen in application code."
+      },
+      {
+        "title": "v2: hash(workspace_id) mod 4 across four primaries",
+        "text": "<p>Rows are spread evenly over four independent databases. Every query that includes <code>workspace_id</code> goes to exactly one of them, and writes now scale four times.</p>",
+        "breaks": "Going to five databases moves 80% of all rows. One enterprise workspace with 30% of traffic melts its shard. Queries without a workspace ID must ask all four."
+      },
+      {
+        "title": "v3: many logical shards, few physical hosts, a shard map",
+        "text": "<p>Hash to a fixed 480 logical shards (separate schemas), and keep a small directory that maps logical shards to hosts: 15 per host on 32 hosts. Adding hosts means copying whole logical shards and updating the map; no key is ever rehashed. Very large tenants can get dedicated hosts.</p>",
+        "breaks": "Every application server must know the map and route correctly, scatter-gather and cross-shard writes are hand-coded in many places, and bugs here corrupt data silently."
+      },
+      {
+        "title": "v4: a routing proxy plus co-located tables",
+        "text": "<p>Put a SQL-aware router (Vitess VTGate, Figma's DBProxy) between the app and the shards. It parses each query, routes it by shard key, fans out when needed and hides the map. Tables that are queried together share a shard key so their joins and transactions stay on one shard (Figma calls such groups colos).</p>",
+        "breaks": "You now operate a critical distributed system of your own, and the migration to it can take many months. Cross-shard transactions remain rare, slow and deliberately avoided."
+      }
+    ],
+    "validate": "<p>Prove the shard key with data before moving any rows: replay a day of query logs and count what fraction of queries carry the key (aim for well over 95% of traffic), and compute the load per logical shard to find the heaviest one (it must fit comfortably on one host). Track per-shard QPS, storage and p99 latency in production; an even spread means shards stay within roughly 20% of each other.</p>\n<p>During a migration, dark reads (reading both stores and comparing) must reach zero mismatches before you flip. What breaks the design: a monotonic shard key such as a timestamp, which sends 100% of new writes to one shard; a tenant that grows larger than one host; or a new feature whose main query lacks the shard key and quietly becomes a scatter-gather across every shard.</p>"
+  },
+  "sections": [
+    {
+      "id": "vocabulary",
+      "heading": "Partitioning, sharding, vertical and horizontal",
+      "body": "<p>These words get mixed up, so pin them down first. <strong>Partitioning</strong> means splitting a dataset into pieces. It can happen entirely inside one database server: Postgres declarative partitioning stores one logical table as many physical child tables, for example one per month. <strong>Sharding</strong> means putting those pieces on <em>different machines</em>, each with its own primary. Every shard is a partition; not every partition is a shard.</p>\n<p>There are two directions to split. <strong>Vertical partitioning</strong> moves whole tables (or columns) apart, usually by business domain: the billing tables go to one database, messaging tables to another. <strong>Horizontal partitioning</strong> moves <em>rows</em> apart: rows for workspaces 1 to 1,000 here, 1,001 to 2,000 there, all with the same schema.</p>\n<p>Why care about the distinction? Because they solve different problems at different costs. Single-node partitioning helps queries skip data (partition pruning) and makes archival cheap, but it adds no capacity. Vertical splits add capacity quickly and rarely change queries inside a domain, but they stop working when one table is the problem. Only horizontal sharding grows a single table's write capacity without limit, and it is the one that forces you to rethink queries and transactions.</p>\n<div class=\"callout tip\"><strong>Order of operations</strong><p>Most teams that sharded successfully did it in this order: tune and index, add replicas and a cache, partition big tables on one node, split vertically by domain, and only then shard the tables that still do not fit.</p></div>"
+    },
+    {
+      "id": "strategies",
+      "heading": "Range, hash and directory partitioning",
+      "diagram": "shard-router",
+      "body": "<p>Once you split rows, you need a function from a row's key to its shard. There are three basic families, and production systems usually combine them.</p>\n<p><strong>Range partitioning</strong> gives each shard a contiguous range of keys: A to F, G to M, and so on, or January, February, March. Range scans stay on one or two shards (\"all orders for customer 42 sorted by date\" is cheap if the key starts with the customer ID), and a shard that gets too big can split at its midpoint, which is what Bigtable and HBase do with their tablets and regions. The danger is that real keys are not evenly distributed in time or alphabet. If the key is a timestamp or an auto-increment ID, every new write goes to the last range, so one shard does all the work while the rest sit idle.</p>\n<p><strong>Hash partitioning</strong> runs the key through a hash function and uses the result. Good hashes spread even sequential keys uniformly, so load is even. The price is that neighbouring keys land on unrelated shards, so a range query must ask every shard. And the naive version, <code>shard = hash(key) mod N</code>, has a nasty property when N changes.</p>\n<p><strong>Worked calculation: what mod N costs when you add a node.</strong> A key stays put when going from 4 to 5 shards only if <code>h mod 4 = h mod 5</code>. Over any 20 consecutive hash values (20 is the least common multiple of 4 and 5), that is true only for h = 0, 1, 2, 3: 4 out of 20, or 20%. So <strong>80% of keys move</strong>. In general, going from N to N+1 keeps about 1/(N+1) of keys in place and moves N/(N+1). At 9 TB, adding one machine means copying about 7 TB while serving traffic.</p>\n<p><strong>Directory (lookup) partitioning</strong> stores the assignment explicitly in a table: key or key range to shard. It is maximally flexible (you can put one giant tenant on its own hardware), but the directory is now on the path of every request, so it must be small, cached and highly available.</p>\n<p>The practical answer is a hybrid: <strong>hash into many logical shards, then use a directory to map logical shards to physical hosts</strong>. Notion hashes workspace IDs into 480 logical shards (each a Postgres schema) spread over 32 hosts, 15 per host. They chose 480 because it divides evenly by many host counts (2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30, 32, 40, 48 and more). The hash never changes; growing from 32 to 40 hosts means moving 96 whole logical shards (20% of the data, the minimum possible) and updating 96 rows in the map. Consistent hashing, which gets its own chapter later, is another way to get this \"move only what you must\" property.</p>\n<p>The diagram shows the request path. Note that the connection pooler and the router are separate boxes: a pooler such as PgBouncer only multiplexes connections and never looks at shard keys.</p>"
+    },
+    {
+      "id": "shard-key",
+      "heading": "Choosing a shard key",
+      "body": "<p>The shard key is the column (or columns) whose value decides a row's shard. It is the most consequential decision in this chapter, because changing it later means moving every row. A good key satisfies four tests:</p>\n<ol><li><strong>High cardinality.</strong> It must have far more distinct values than you will ever have shards. A <code>country</code> column with 200 values cannot spread over 480 shards, and one country will dominate.</li>\n<li><strong>Even load.</strong> Distinct values should carry similar traffic, or at least no single value should exceed what one host can serve.</li>\n<li><strong>Present in the dominant queries.</strong> If 95% of queries say <code>WHERE workspace_id = ?</code>, those 95% go to one shard. Queries without the key become scatter-gather.</li>\n<li><strong>Keeps transactions and joins together.</strong> Rows that are updated in the same transaction or joined in hot queries should share the key, so they live on the same shard.</li></ol>\n<p><strong>Worked example.</strong> For the note-taking app, consider the candidates for the <code>blocks</code> table:</p>\n<ul><li><code>created_at</code>: fails test 2. All new writes hit the newest range.</li>\n<li><code>block_id</code> (random UUID): passes tests 1 and 2 brilliantly but fails 3 and 4. \"Load this page\" needs all its blocks, which would be scattered over every shard.</li>\n<li><code>user_id</code>: decent, but a shared page edited by five users would have its blocks on five shards, and permission checks join users to workspaces.</li>\n<li><code>workspace_id</code>: high cardinality (millions of workspaces), present in nearly every query, and everything in a workspace (pages, blocks, comments, permissions) is naturally queried and updated together. Its weakness is that a few enterprise workspaces are huge, which is a hot-spot problem we handle next.</li></ul>\n<p>That is why multi-tenant SaaS products so often shard by tenant: Notion by workspace, Shopify by shop, Slack historically by workspace, and Figma groups tables sharing a key into colos so joins within a colo stay on one shard. Put the shard key into every table of the group, even tables that would not otherwise need it, so that the router can place every row.</p>\n<div class=\"callout warn\"><strong>Every key has a losing query</strong><p>Sharding by workspace makes \"everything in this workspace\" cheap and makes \"every page this user can see across all workspaces\" a scatter-gather. Write down the losing queries explicitly and decide how to serve them: a separate index table keyed by user, a search index, or an offline job.</p></div>"
+    },
+    {
+      "id": "hot-spots",
+      "heading": "Hot spots, celebrities and salting",
+      "body": "<p>Even a perfect hash spreads <em>keys</em> evenly, not <em>traffic</em>. If one key is extremely popular, its shard is hot regardless of how the others look. Typical sources: a celebrity account everyone reads, a giant enterprise tenant, a viral post receiving likes, or a monotonic key that funnels all new writes into one range.</p>\n<p><strong>Salting</strong> splits one hot key into several sub-keys. Instead of writing likes for post 7 to key <code>post:7</code>, write to <code>post:7#0</code> through <code>post:7#7</code>, choosing the suffix at random. Those eight keys hash to (probably) eight different shards.</p>\n<p><strong>Worked calculation.</strong> Suppose a shard can absorb 10,000 writes/s and a viral post receives 50,000 likes per second. Unsalted, it needs five times one shard's capacity: impossible. With 8 salt buckets, each bucket gets 50,000 / 8 = 6,250 writes/s, comfortably under the limit. But reading the like count now means reading all 8 buckets and summing them: one read became an 8-way scatter-gather. If the post is also read 200,000 times a second, you have turned a write problem into a 1.6 million reads per second problem. Salting pays only for keys that are <strong>write-hot and read-cool</strong>, or when the reads can be served from a cached, periodically refreshed total.</p>\n<p>Other tools, in rough order of preference:</p>\n<ul><li><strong>Fix monotonic keys.</strong> Hash them, or prefix them with something high-cardinality (tenant ID before timestamp).</li>\n<li><strong>Isolate big tenants.</strong> With a directory you can give one huge customer its own logical shard and host. Shopify's pods isolate groups of shops on separate datastores for exactly this reason.</li>\n<li><strong>Absorb reads before storage.</strong> Cache hot reads, and coalesce identical concurrent requests so that 1,000 simultaneous reads of the same key become one database query. Discord built such a coalescing data-service layer in front of its message database.</li>\n<li><strong>Buffer and batch writes.</strong> Accumulate counter increments in memory or a queue and write a summed delta once per second.</li></ul>"
+    },
+    {
+      "id": "cross-shard",
+      "heading": "Cross-shard queries, indexes, IDs and transactions",
+      "body": "<p>Sharding takes away four things a single database gave you for free. Knowing them in advance is what separates a planned sharding project from a painful one.</p>\n<p><strong>1. Queries without the shard key.</strong> The router must send them to every shard and merge the answers (scatter-gather). Cost grows with the shard count, and so does tail latency. <em>Worked calculation:</em> if each shard answers within 10 ms 99% of the time, a query waiting on 32 shards finishes within 10 ms only 0.99<sup>32</sup> = 72.5% of the time, so more than a quarter of those queries are slower than any single shard's p99. Sorting and <code>LIMIT</code> also get harder: \"top 10 newest\" needs the top 10 from each shard, then a merge.</p>\n<p><strong>2. Secondary indexes.</strong> A <strong>local index</strong> lives on each shard and covers only that shard's rows. Writes stay on one shard, but a lookup by the indexed column must ask every shard. A <strong>global index</strong> is itself partitioned by the indexed column (for example, an <code>email to user_id</code> table sharded by email). Lookups go to one index shard, but each write now updates two shards, which means either a distributed transaction or an index that is briefly out of date (DynamoDB global secondary indexes, for example, are updated asynchronously).</p>\n<p><strong>3. Unique constraints and IDs.</strong> No single database sees all rows, so <code>UNIQUE(email)</code> across shards needs a global index that you check on write. Auto-increment IDs collide across shards. Use IDs generated without coordination: random UUIDs, or time-ordered IDs such as Twitter's Snowflake and Instagram's scheme, which pack a timestamp, a shard ID and a sequence number into 64 bits (for Instagram: 41 bits of milliseconds, 13 bits of logical shard ID, 10 bits of sequence). Embedding the shard ID means any ID tells you where its row lives.</p>\n<p><strong>4. Transactions across shards.</strong> Each shard gives ACID guarantees only for its own rows. To update rows on two shards atomically you need a protocol on top:</p>\n<ul><li><strong>Two-phase commit (2PC)</strong>: a coordinator asks every participant to prepare (make the change durable but not visible), then tells all to commit. It adds at least two network round trips, holds locks across them, and if the coordinator dies between phases the participants wait with locks held.</li>\n<li><strong>Sagas</strong>: a sequence of local transactions, each with a compensating action to undo it if a later step fails. Sagas do not block, but they give up <strong>isolation</strong>: other requests can see the half-done intermediate state, and you must write and test every compensation.</li></ul>\n<p>Both are expensive, so the first answer is neither: <strong>choose the shard key so that the transactions you need stay on one shard</strong>. A transfer between two documents in the same workspace is a normal local transaction. Reserve 2PC or sagas for the rare operations that truly span tenants, and design those flows to tolerate visible intermediate states.</p>"
+    },
+    {
+      "id": "resharding",
+      "heading": "Resharding without downtime",
+      "diagram": "online-reshard",
+      "body": "<p>Sooner or later you must move data: from one big database to sharded ones, or from overloaded hosts to new ones. Stopping writes for the hours a multi-terabyte copy takes is rarely acceptable, so teams use an online migration pattern popularised by Stripe's \"online migrations at scale\" write-up:</p>\n<ol><li><strong>Dual-write.</strong> New writes go to the old store (still the source of truth) and to the new one.</li>\n<li><strong>Backfill.</strong> Copy all pre-existing rows, in throttled batches, resolving races so the newest version wins.</li>\n<li><strong>Verify with dark reads.</strong> Keep serving from the old store, but also read from the new one and log every mismatch. Fix until mismatches are zero.</li>\n<li><strong>Flip reads.</strong> Serve reads from the new store, gradually, behind a flag.</li>\n<li><strong>Flip writes.</strong> Make the new store authoritative, often after a brief per-shard write pause.</li>\n<li><strong>Clean up.</strong> Stop writing the old store, delete it, remove the dual-write code.</li></ol>\n<p>Why so many steps? Because each one is reversible until writes flip, and each one has a measurable exit condition. The dangerous version is \"copy, then switch\" in one go, where any bug surfaces only after the old data is stale.</p>\n<p>Dual writes done in application code have a weakness: if the process crashes after writing the old store but before the new one, the copies diverge. Safer implementations replay the old database's change log (change data capture, covered in 2.6) or an audit log into the new store, which is what Notion did; their backfill took about three days on large machines, and the final switchover about five minutes. Tooling exists for this: Vitess VReplication for MySQL, and Shopify's Ghostferry, which they use to move shops between shards with only a brief write pause.</p>\n<p>With logical shards, routine rebalancing is the same pattern applied to one logical shard at a time: replicate it to the new host, catch up, briefly pause writes to that shard, update the map, resume.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "shard-router",
+      "type": "architecture",
+      "title": "Routing a query to its shard",
+      "caption": "The router hashes the shard key to one of many logical shards, and the shard map says which host owns it. A query that carries the key touches one host; a query without it is scattered to all of them."
+    },
+    {
+      "id": "online-reshard",
+      "type": "workflow",
+      "title": "The online migration pattern",
+      "caption": "Each step has an exit condition and, until writes flip, a rollback. Dark reads are the step that turns the cutover into a non-event."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Notion: 480 logical shards on 32 hosts",
+      "scenario": "A single Postgres database was hitting I/O limits, vacuum was stalling, and the team feared transaction ID wraparound (a Postgres failure mode where the database must stop writes to protect itself).",
+      "how": "<p>They sharded by workspace ID into 480 logical shards (Postgres schemas) on 32 physical databases, so everything in a workspace stays on one shard. Data moved via double-writes through an audit log, a backfill of about three days and dark-read verification, with a cutover of about five minutes. The accepted trade-off: cross-workspace queries need separate machinery.</p>"
+    },
+    {
+      "name": "Figma: colos behind a routing proxy",
+      "scenario": "Database load grew roughly 100x from 2020 and RDS Postgres was approaching I/O limits even after vertically splitting tables by domain.",
+      "how": "<p>Figma horizontally sharded on top of RDS Postgres instead of switching databases, which they judged too risky. Tables sharing a shard key (user, file or org ID) form a colo so that joins and transactions inside it stay on one shard. A Go proxy called DBProxy parses queries and routes or scatters them. They first sharded logically (using views) to test the routing before moving any bytes. The first table took about nine months.</p>"
+    },
+    {
+      "name": "Slack: from hand-rolled shards to Vitess",
+      "scenario": "Slack had sharded MySQL by workspace, but huge enterprise customers outgrew single shards and features crossing workspaces fit badly.",
+      "how": "<p>Over about three years they moved to Vitess, a sharding layer for MySQL whose router (VTGate) lets each table choose its own shard key. By the end Vitess served 99% of their query load, peaking at 2.3M QPS with a median of 2 ms and p99 of 11 ms. The trade-off: a large, critical piece of infrastructure to operate.</p>"
+    },
+    {
+      "name": "Shopify: pods of isolated shops",
+      "scenario": "A flash sale on one large merchant could hurt every other merchant sharing its database.",
+      "how": "<p>Shopify groups shops into pods, each a fully isolated set of datastores. A routing layer maps each shop to its pod. A misbehaving shop affects only its pod, and shops can be moved between shards with Ghostferry. The trade-off: queries across all shops require an offline or analytical path.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Partitioning schemes compared",
+    "headers": [
+      "Scheme",
+      "Great for",
+      "Hurts when",
+      "Example"
+    ],
+    "rows": [
+      [
+        "Range",
+        "Range scans, ordered reads, splitting a full shard in two",
+        "Keys are monotonic (time, sequence): the newest shard takes all writes",
+        "Bigtable tablets, HBase regions"
+      ],
+      [
+        "Hash mod N",
+        "Even spread with zero metadata",
+        "You add a node: about N/(N+1) of keys move; range queries scatter",
+        "Small fixed clusters, caches"
+      ],
+      [
+        "Directory",
+        "Placing specific tenants on specific hardware",
+        "The directory is slow or down: every request depends on it",
+        "Lookup tables in custom sharding layers"
+      ],
+      [
+        "Hash to logical shards + map",
+        "Even spread and cheap rebalancing by moving whole logical shards",
+        "Needs a router and a map that every client trusts",
+        "Notion (480 on 32), Vitess, Pinterest"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Keys moved going mod 4 to mod 5",
+      "value": "80%",
+      "note": "N to N+1 moves N/(N+1); logical shards move only the 1/(N+1) you must"
+    },
+    {
+      "label": "Notion logical vs physical shards",
+      "value": "480 on 32 hosts",
+      "note": "15 per host; 480 has many divisors so it re-divides evenly"
+    },
+    {
+      "label": "Fan-out tail: 32 shards at 99% under 10 ms",
+      "value": "≈ 27% of queries slower",
+      "note": "1 - 0.99^32; scatter-gather gets slower as you add shards"
+    },
+    {
+      "label": "Slack on Vitess",
+      "value": "2.3M QPS peak, p99 11 ms",
+      "note": "about 2M reads and 300K writes per second"
+    },
+    {
+      "label": "DynamoDB per-partition ceiling",
+      "value": "3,000 RCU / 1,000 WCU per second",
+      "note": "one hot key cannot exceed one partition"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Sharding before exhausting simpler options",
+      "fix": "Measure first. Replicas, caching, single-node partitioning and vertical splits are cheaper and reversible. Shard only the tables whose writes or size truly exceed one host."
+    },
+    {
+      "mistake": "Using a timestamp or auto-increment ID as a range shard key",
+      "fix": "All new writes go to the newest shard. Hash the key, or lead with a high-cardinality prefix such as tenant ID."
+    },
+    {
+      "mistake": "Physical hash(key) mod N",
+      "fix": "Every resize moves most data. Hash into a fixed, large number of logical shards and map those to hosts."
+    },
+    {
+      "mistake": "Salting every key to be safe",
+      "fix": "Salting turns each read into an N-way scatter-gather. Salt only known write-hot, read-cool keys, and serve their reads from a cached aggregate."
+    },
+    {
+      "mistake": "Reaching for sagas or 2PC by default",
+      "fix": "Pick a shard key that keeps the transactions you need on one shard. Sagas expose intermediate states; 2PC blocks on coordinator failure. Use them for the rare cross-tenant flows only."
+    }
+  ],
+  "interview": "<p>Interviewers expect you to justify sharding with numbers (\"40K writes/s and 9 TB exceed one primary\") rather than reflexively. A strong answer names the shard key and tests it against the dominant queries, says what becomes scatter-gather, explains how hot tenants or celebrity keys are handled, uses logical shards so that adding capacity moves little data, and describes an online migration with verification. Mentioning that you keep transactions inside one shard by design, rather than relying on 2PC, signals real experience.</p>",
+  "quiz": [
+    {
+      "q": "Why does adding one node to a hash(key) mod N cluster move almost every key, and how do logical shards avoid it?",
+      "a": "<p>A key stays on its shard only if <code>h mod N = h mod (N+1)</code>, which holds for just N out of every N(N+1) consecutive hash values, a fraction of 1/(N+1). So going from 4 to 5 nodes keeps 20% and moves 80%. With logical shards, the hash maps to a fixed number of logical shards (say 480) that never changes. Adding a host just reassigns some whole logical shards to it in the shard map, so you move only the share of data the new host should own, and no key is rehashed.</p>"
+    },
+    {
+      "q": "A chat app shards messages by message_id (a random UUID). What goes wrong, and what key would you choose?",
+      "a": "<p>Load is beautifully even, but the dominant query, \"latest 50 messages in channel X\", now needs every shard, because a channel's messages are scattered. Every page load becomes a scatter-gather with tail latency set by the slowest shard. Shard by <code>channel_id</code> (or a server or workspace ID if transactions span channels), and order by a time-sortable message ID within the shard. Then guard against very busy channels with bucketing by time, caching and request coalescing.</p>"
+    },
+    {
+      "q": "A viral post receives 60,000 likes per second; each shard handles 10,000 writes/s. Design a fix and state its cost.",
+      "a": "<p>Salt the counter key into, say, 12 buckets (<code>post:7#0..11</code>), picking a bucket at random per like, so each bucket gets 5,000 writes/s. The cost is that reading the count now requires reading 12 keys and summing: a 12-way scatter-gather. Since likes are read far more than written, serve the displayed count from a cached total refreshed every second or so, and accept that it is slightly stale. Alternatively, buffer increments in memory and write one summed delta per second.</p>"
+    },
+    {
+      "q": "What is the difference between a local and a global secondary index on a sharded table?",
+      "a": "<p>A local index lives on each shard and indexes only that shard's rows: writes touch one shard, but a lookup by the indexed column must query every shard. A global index is partitioned by the indexed value itself, so a lookup goes to exactly one index partition, but every write to the base row must also update an index partition that is usually on a different shard. That requires either a distributed transaction or accepting that the index is briefly out of date.</p>"
+    },
+    {
+      "q": "Your team proposes replacing a cross-shard 2PC with a saga. What do you gain and lose, and what would you try first?",
+      "a": "<p>You gain non-blocking progress: each step is a local transaction, so a failed coordinator does not leave locks held. You lose isolation: other requests can observe the intermediate state (money left account A but has not reached B), and you must write a compensating action for every step and handle failures of the compensations. Before either, check whether a different shard key puts both rows on the same shard so the operation becomes an ordinary local transaction.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Build a shard router with logical shards and salting",
+    "lang": "Python (sqlite3, standard library only)",
+    "goal": "<p>Build a small sharded key-value store backed by several SQLite files, measure how many keys move under modulo sharding versus a logical-shard map, and see what a hot key does to shard balance before and after salting.</p>",
+    "steps": [
+      "Create 4 SQLite files (<code>host0.db</code> to <code>host3.db</code>), each with a table <code>kv(k TEXT PRIMARY KEY, v TEXT)</code>. Write <code>shard_of(key, n)</code> using a stable hash such as <code>int(hashlib.md5(key.encode()).hexdigest(), 16) % n</code> (do not use Python's randomized <code>hash()</code>).",
+      "Implement <code>put</code> and <code>get</code> that route by <code>hash % 4</code>. Insert 100,000 keys <code>user:0</code> to <code>user:99999</code> and print the row count per host.",
+      "Simulate adding a fifth host: for every key, compare <code>hash % 4</code> with <code>hash % 5</code> and count how many differ. Expect about 80%.",
+      "Switch to 64 logical shards: <code>logical = hash % 64</code>, plus a dict <code>shard_map</code> from logical shard to host (16 per host). Write <code>add_host()</code> that reassigns the fewest logical shards to a new host (about 12 or 13) and copies only their rows. Count keys moved; expect about 20%.",
+      "Generate a skewed workload of 200,000 writes where 80% target <code>user:42</code>. Print writes per host and the ratio of the busiest to the average.",
+      "Add salting for keys in a configurable hot set: write to <code>user:42#r</code> with <code>r = random.randrange(8)</code>, and make <code>get</code> read all 8 sub-keys and merge (for a counter, sum them). Re-run step 5 and also count how many SQLite reads one <code>get('user:42')</code> now costs.",
+      "Implement <code>scan_prefix(prefix)</code> as a scatter-gather across all hosts using a thread pool, add a random <code>time.sleep</code> of 1 to 20 ms per host, and record the p99 latency of 1,000 scans with 4 hosts versus 16 hosts."
+    ],
+    "checks": [
+      "Modulo 4 to 5 moves roughly 80% of keys; the logical-shard map moves roughly 20%.",
+      "Without salting, the busiest host takes most of the skewed writes; with 8 salts, the busiest-to-average ratio drops close to 1 while one hot-key read costs 8 lookups.",
+      "Scatter-gather p99 with 16 hosts is noticeably worse than with 4, matching the tail-latency math."
+    ]
+  },
+  "keyTakeaways": [
+    "Replicas scale reads; only giving different rows different primaries scales writes and storage.",
+    "Shard last: single-node partitioning, vertical splits and bigger machines are cheaper and reversible.",
+    "Hash into many logical shards and map them to hosts, so adding capacity moves only what it must.",
+    "Pick the shard key from the dominant queries and transactions; every key leaves some queries scatter-gather.",
+    "Keep transactions inside one shard by design, and migrate with dual-write, backfill, dark reads and gradual flips."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "Database Sharding and Partitioning",
+        "channel": "Arpit Bhayani",
+        "url": "https://www.youtube.com/watch?v=wXvljefXyEo",
+        "note": "Clear walk-through of partitioning versus sharding and how to reason about splits."
+      },
+      {
+        "title": "Avoid premature Database Sharding",
+        "channel": "Hussein Nasser",
+        "url": "https://www.youtube.com/watch?v=aXD4tWbkoJo",
+        "note": "The case for exhausting simpler options first, from a database engineer's perspective."
+      },
+      {
+        "title": "How Figma built DBProxy for sharding Postgres",
+        "channel": "pganalyze",
+        "url": "https://www.youtube.com/watch?v=P3mV3atVL2Q",
+        "note": "A real routing proxy, colos and logical-first sharding, explained in depth."
+      }
+    ],
+    "read": [
+      {
+        "title": "Herding elephants: Lessons learned from sharding Postgres at Notion",
+        "source": "Notion",
+        "url": "https://www.notion.so/blog/sharding-postgres-at-notion",
+        "note": "Shard-key choice, 480 logical shards and a step-by-step migration with real numbers."
+      },
+      {
+        "title": "How Figma's Databases Team Lived to Tell the Scale",
+        "source": "Figma",
+        "url": "https://www.figma.com/blog/how-figmas-databases-team-lived-to-tell-the-scale/",
+        "note": "Vertical then horizontal sharding, colos, DBProxy and why they did not switch databases."
+      },
+      {
+        "title": "Online migrations at scale",
+        "source": "Stripe",
+        "url": "https://stripe.com/blog/online-migrations",
+        "note": "The canonical dual-write, backfill, switch-reads, switch-writes pattern."
+      },
+      {
+        "title": "Partitioning Strategies for Distributed Databases",
+        "source": "arpitbhayani.me",
+        "url": "https://arpitbhayani.me/blogs/data-partitioning",
+        "note": "Range, hash and directory partitioning compared with examples."
+      }
+    ]
+  }
+}

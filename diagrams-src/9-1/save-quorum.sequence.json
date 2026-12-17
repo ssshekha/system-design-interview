@@ -1,0 +1,201 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Saving a gist revision: 2-of-3 commit, then read your own write",
+  "output": "save-quorum.html",
+  "quality_profile": "showcase"
+ },
+ "participants": [
+  {
+   "id": "author",
+   "type": "external",
+   "label": "Author",
+   "sublabel": "browser",
+   "explanation": "The person editing the gist. After pressing Save they expect to see their new version immediately."
+  },
+  {
+   "id": "api",
+   "type": "backend",
+   "label": "Gist API",
+   "sublabel": "stateless",
+   "explanation": "Builds the new blobs, tree and commit, then hands them to the router. It only answers the author after the router reports a durable commit."
+  },
+  {
+   "id": "router",
+   "type": "backend",
+   "label": "Git router",
+   "sublabel": "replica map",
+   "explanation": "Fans the write out to the three replicas and counts acknowledgements. It also remembers which replicas hold the newest commit, so reads can be steered there."
+  },
+  {
+   "id": "ra",
+   "type": "database",
+   "label": "Replica A",
+   "sublabel": "file server",
+   "explanation": "Writes the new Git objects and moves the branch pointer only when the router says the commit is safe."
+  },
+  {
+   "id": "rb",
+   "type": "database",
+   "label": "Replica B",
+   "sublabel": "file server",
+   "explanation": "The second acknowledgement. Together with A it forms the 2-of-3 majority."
+  },
+  {
+   "id": "rc",
+   "type": "database",
+   "label": "Replica C",
+   "sublabel": "slow or down",
+   "explanation": "Did not answer in time. The write still succeeds; a background repair copies the missing objects later."
+  },
+  {
+   "id": "db",
+   "type": "database",
+   "label": "Metadata DB",
+   "sublabel": "updated_at, rev",
+   "explanation": "Updated only after the content commit is durable, so metadata never points at a revision that does not exist."
+  }
+ ],
+ "segments": [
+  {
+   "from": 155,
+   "to": 510,
+   "label": "Durable write"
+  },
+  {
+   "from": 518,
+   "to": 602,
+   "label": "Read your write"
+  }
+ ],
+ "messages": [
+  {
+   "id": "save",
+   "from": "author",
+   "to": "api",
+   "y": 170,
+   "label": "POST save",
+   "variant": "emphasis"
+  },
+  {
+   "id": "push",
+   "from": "api",
+   "to": "router",
+   "y": 202,
+   "label": "commit objects",
+   "variant": "emphasis",
+   "note": "blobs + tree + commit, named by SHA-1"
+  },
+  {
+   "id": "wa",
+   "from": "router",
+   "to": "ra",
+   "y": 254,
+   "label": "write"
+  },
+  {
+   "id": "wb",
+   "from": "router",
+   "to": "rb",
+   "y": 286,
+   "label": "write"
+  },
+  {
+   "id": "wc",
+   "from": "router",
+   "to": "rc",
+   "y": 318,
+   "label": "write",
+   "variant": "dashed",
+   "note": "times out"
+  },
+  {
+   "id": "aa",
+   "from": "ra",
+   "to": "router",
+   "y": 370,
+   "label": "ack",
+   "variant": "return"
+  },
+  {
+   "id": "ab",
+   "from": "rb",
+   "to": "router",
+   "y": 402,
+   "label": "ack: 2 of 3",
+   "variant": "return"
+  },
+  {
+   "id": "ok",
+   "from": "router",
+   "to": "api",
+   "y": 434,
+   "label": "committed",
+   "variant": "return"
+  },
+  {
+   "id": "meta",
+   "from": "api",
+   "to": "db",
+   "y": 466,
+   "label": "update row"
+  },
+  {
+   "id": "done",
+   "from": "api",
+   "to": "author",
+   "y": 498,
+   "label": "200 + redirect",
+   "variant": "return"
+  },
+  {
+   "id": "view",
+   "from": "author",
+   "to": "api",
+   "y": 530,
+   "label": "GET gist"
+  },
+  {
+   "id": "read",
+   "from": "api",
+   "to": "ra",
+   "y": 562,
+   "label": "read from fresh replica",
+   "variant": "emphasis",
+   "note": "never from lagging C"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "api",
+   "from": 170,
+   "to": 504,
+   "type": "backend"
+  },
+  {
+   "participant": "router",
+   "from": 202,
+   "to": 440,
+   "type": "backend"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "emerald",
+   "title": "Why 2 of 3",
+   "items": [
+    "Any two majorities overlap, so a later read via a fresh replica sees the write",
+    "One slow disk does not block saves"
+   ]
+  },
+  {
+   "dot": "amber",
+   "title": "Read your writes",
+   "items": [
+    "The router steers the author to a replica that has the new commit",
+    "Replica C is repaired in the background"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,42 @@
+[
+ [
+  "Phase 0 · Delete-First Gate",
+  "Did you try deleting every extra tier, cache, queue, or shard—and keep only what provably breaks when removed?"
+ ],
+ [
+  "Phase 1–2 · Essence & Assumptions",
+  "Did you separate root cause from symptom and explicitly drop Analogy/Complexity/Legacy-trap assumptions?"
+ ],
+ [
+  "Phase 3 · Ground-Truth Math",
+  "Are QPS, payload bandwidth, RAM working set, and storage derived from hardware physics and real numbers?"
+ ],
+ [
+  "Phase 4 · Minimal → Justified Design",
+  "Did you start from the simplest viable system and justify each added layer one at a time?"
+ ],
+ [
+  "Data Model & Storage Fit",
+  "Does the storage engine (B+Tree, LSM, inverted index, blob) match the dominant read/write and consistency pattern?"
+ ],
+ [
+  "Read/Write Path & Caching",
+  "Are hot keys, cache invalidation, thundering herds, and replication lag explicitly handled?"
+ ],
+ [
+  "Async & Backpressure",
+  "Are slow side effects decoupled with idempotent consumers, DLQs, and bounded queues?"
+ ],
+ [
+  "Resiliency & Failure Modes",
+  "Are timeouts, jittered retries, circuit breakers, fencing tokens, and SPOF mitigations defined?"
+ ],
+ [
+  "Security & Multi-Tenancy",
+  "Are rate limits, auth boundaries, abuse/PII protections, and noisy-neighbor quotas enforced?"
+ ],
+ [
+  "Phase 5 · Validation & Observability",
+  "Does every decision trace back to a ground truth, with p99 SLIs, error budgets, and known breakage points?"
+ ]
+]

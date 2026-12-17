@@ -1,0 +1,200 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Fresh, revalidated, and stale-while-revalidate",
+  "output": "conditional-get.html",
+  "quality_profile": "showcase"
+ },
+ "participants": [
+  {
+   "id": "page",
+   "type": "frontend",
+   "label": "Page",
+   "sublabel": "fetch /menu.json",
+   "explanation": "JavaScript (or the browser itself) asking for a resource. It does not know or care which layer answers."
+  },
+  {
+   "id": "bcache",
+   "type": "frontend",
+   "label": "Browser cache",
+   "sublabel": "private",
+   "explanation": "Stores the response with its headers and the time it arrived, and decides from Cache-Control whether a stored copy is still fresh."
+  },
+  {
+   "id": "cdn",
+   "type": "cloud",
+   "label": "CDN edge",
+   "sublabel": "shared cache",
+   "explanation": "A shared cache. It obeys s-maxage if present, otherwise max-age, and can answer conditional requests itself when it holds a fresh copy."
+  },
+  {
+   "id": "origin",
+   "type": "backend",
+   "label": "Origin",
+   "sublabel": "your server",
+   "explanation": "Generates the response and its validator: an ETag (a fingerprint of the body) or a Last-Modified date."
+  }
+ ],
+ "segments": [
+  {
+   "from": 152,
+   "to": 336,
+   "label": "First request: full 200"
+  },
+  {
+   "from": 358,
+   "to": 420,
+   "label": "Within 60 s: fresh, no network"
+  },
+  {
+   "from": 444,
+   "to": 628,
+   "label": "After 60 s: revalidate, 304"
+  },
+  {
+   "from": 650,
+   "to": 744,
+   "label": "With stale-while-revalidate"
+  }
+ ],
+ "messages": [
+  {
+   "id": "a1",
+   "from": "page",
+   "to": "bcache",
+   "label": "GET /menu.json",
+   "y": 168
+  },
+  {
+   "id": "a2",
+   "from": "bcache",
+   "to": "cdn",
+   "label": "GET (nothing stored)",
+   "variant": "emphasis",
+   "y": 200
+  },
+  {
+   "id": "a3",
+   "from": "cdn",
+   "to": "origin",
+   "label": "GET (edge miss)",
+   "variant": "emphasis",
+   "y": 232
+  },
+  {
+   "id": "a4",
+   "from": "origin",
+   "to": "cdn",
+   "label": "200 · ETag \"v7\" · max-age=60",
+   "variant": "return",
+   "y": 264
+  },
+  {
+   "id": "a5",
+   "from": "cdn",
+   "to": "page",
+   "label": "200 + 30 KB body",
+   "variant": "return",
+   "note": "browser and edge both store it",
+   "y": 296
+  },
+  {
+   "id": "b1",
+   "from": "page",
+   "to": "bcache",
+   "label": "GET /menu.json",
+   "y": 374
+  },
+  {
+   "id": "b2",
+   "from": "bcache",
+   "to": "page",
+   "label": "stored copy, 0 bytes sent",
+   "variant": "return",
+   "y": 406
+  },
+  {
+   "id": "c1",
+   "from": "page",
+   "to": "bcache",
+   "label": "GET /menu.json",
+   "y": 460
+  },
+  {
+   "id": "c2",
+   "from": "bcache",
+   "to": "cdn",
+   "label": "If-None-Match: \"v7\"",
+   "variant": "emphasis",
+   "y": 492
+  },
+  {
+   "id": "c3",
+   "from": "cdn",
+   "to": "origin",
+   "label": "If-None-Match: \"v7\"",
+   "y": 524
+  },
+  {
+   "id": "c4",
+   "from": "origin",
+   "to": "cdn",
+   "label": "304 Not Modified",
+   "variant": "return",
+   "y": 556
+  },
+  {
+   "id": "c5",
+   "from": "cdn",
+   "to": "page",
+   "label": "304, headers only",
+   "variant": "return",
+   "note": "browser reuses its stored body",
+   "y": 588
+  },
+  {
+   "id": "d1",
+   "from": "page",
+   "to": "bcache",
+   "label": "GET /menu.json",
+   "y": 666
+  },
+  {
+   "id": "d2",
+   "from": "bcache",
+   "to": "page",
+   "label": "stale copy, instantly",
+   "variant": "return",
+   "y": 698
+  },
+  {
+   "id": "d3",
+   "from": "bcache",
+   "to": "cdn",
+   "label": "background revalidate",
+   "variant": "dashed",
+   "y": 730
+  }
+ ],
+ "activations": [],
+ "cards": [
+  {
+   "dot": "cyan",
+   "title": "Header recap",
+   "items": [
+    "max-age: fresh for N seconds",
+    "no-cache: store, but revalidate every time",
+    "no-store: never store"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Why 304 matters",
+   "items": [
+    "Hundreds of bytes instead of the body",
+    "Still costs a round trip"
+   ]
+  }
+ ]
+}

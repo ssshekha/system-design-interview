@@ -1,0 +1,39 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": { "title": "A Bloom filter gate on the read path", "output": "bloom-gate.html", "quality_profile": "showcase" },
+  "lanes": [
+    { "id": "client", "label": "Caller" },
+    { "id": "ram", "label": "Bloom filter in RAM" },
+    { "id": "disk", "label": "SSTable on disk" }
+  ],
+  "mainPath": ["get", "hash", "probe", "read", "found"],
+  "nodes": [
+    { "id": "get", "lane": "client", "col": 0, "type": "external", "label": "GET key", "sublabel": "e.g. user:42",
+      "explanation": "A point lookup. In a log-structured store the key could be in any of several immutable SSTable files, and checking each file on disk costs a random read." },
+    { "id": "hash", "lane": "ram", "col": 1, "type": "backend", "label": "Hash k times", "sublabel": "h1 + i*h2, k = 7",
+      "explanation": "Two real hash computations are enough. The i-th probe position is (h1 + i*h2) mod m (Kirsch and Mitzenmacher double hashing), which gives the same false-positive rate as k independent hashes." },
+    { "id": "probe", "lane": "ram", "col": 2, "type": "security", "label": "All k bits 1?", "sublabel": "7 memory reads, under 1 µs",
+      "explanation": "If any of the k bits is 0, this key was never inserted, because inserting it would have set that bit. That answer is certain. If all are 1, the key is probably present, or the bits were set by other keys (a false positive)." },
+    { "id": "absent", "lane": "client", "col": 3, "type": "frontend", "label": "Not found", "sublabel": "no disk I/O at all",
+      "explanation": "The win. For a store where most lookups miss, 99% of those misses now cost a few hundred nanoseconds instead of a 100 µs SSD read or a 10 ms disk seek." },
+    { "id": "read", "lane": "disk", "col": 3, "type": "database", "label": "Read SSTable", "sublabel": "index + data block",
+      "explanation": "Only 'maybe' answers reach the disk. The disk is the source of truth: the filter never decides that a key exists, it only decides when looking is pointless." },
+    { "id": "found", "lane": "client", "col": 4, "type": "frontend", "label": "Return value", "sublabel": "true positive",
+      "explanation": "The key really was there. The filter cost one extra few-hundred-nanosecond check on top of a read we had to do anyway." },
+    { "id": "fp", "lane": "disk", "col": 4, "type": "database", "label": "Key not there", "sublabel": "false positive, ~1%",
+      "explanation": "The price of the filter: at a 1% false-positive rate, 1 in 100 absent keys still pays for a wasted disk read. Lower p costs more bits per key." }
+  ],
+  "edges": [
+    { "id": "e1", "from": "get", "to": "hash" },
+    { "id": "e2", "from": "hash", "to": "probe", "label": "k positions" },
+    { "id": "e3", "from": "probe", "to": "absent", "label": "any bit 0", "role": "branch", "variant": "emphasis" },
+    { "id": "e4", "from": "probe", "to": "read", "label": "maybe" },
+    { "id": "e5", "from": "read", "to": "found", "label": "hit" },
+    { "id": "e6", "from": "read", "to": "fp", "label": "miss", "role": "branch" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Definitely not", "items": ["Any 0 bit is proof of absence", "No false negatives if bits are never cleared"] },
+    { "dot": "amber", "title": "Probably yes", "items": ["All 1s still needs the disk", "1% FPR costs 9.6 bits per key"] }
+  ]
+}

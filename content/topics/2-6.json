@@ -1,0 +1,367 @@
+{
+  "id": "2.6",
+  "stage": 2,
+  "slug": "picking-the-right-database",
+  "title": "Picking the right database",
+  "summary": "A decision framework driven by access patterns, consistency, scale and operational cost, plus how to add a second store without letting the copies drift.",
+  "readingMinutes": 21,
+  "level": "core",
+  "prerequisites": [
+    "2.3",
+    "2.4",
+    "2.5"
+  ],
+  "learningGoals": [
+    "Inventory a product's access patterns and turn them into storage requirements",
+    "Decide per entity what consistency and transaction guarantees it needs",
+    "Estimate when an entity will hit one node's write or size limit, and what to do then",
+    "Add search, cache and analytics stores safely using a transactional outbox or change data capture",
+    "Justify, with numbers, when distributed SQL is worth its latency and operational cost"
+  ],
+  "hook": "<p>A startup with eight engineers launches a food-delivery app. In the first architecture review someone proposes MongoDB for orders \"because the schema will change\", Cassandra for courier locations \"because it scales\", Neo4j for recommendations, Elasticsearch for menus and Redis for everything else. Five databases, each with its own backups, upgrades, failure modes and on-call knowledge, for an app that has 2,000 orders a day.</p>\n<p>A year later the opposite team exists too: one Postgres instance doing full-text menu search with <code>LIKE '%pizza%'</code>, storing 25,000 courier location pings per second in a table that vacuum cannot keep up with, and running the finance team's month-end report on the same primary that takes orders, which stalls checkout every first of the month.</p>\n<p>Both teams picked databases by reputation instead of by workload. This chapter is a repeatable procedure for doing it properly: start with the simplest store that works, measure the pattern that does not fit, and add exactly one specialised store for it, connected so that the copies cannot silently disagree.</p>",
+  "intuition": "<div class=\"callout analogy\"><strong>Kitchen tools</strong><p>A good home cook owns one excellent chef's knife and uses it for almost everything. They buy a bread knife when they bake bread every week, not because a catalogue says professionals have twelve knives. Each extra tool needs storage, sharpening and space in the drawer, and the cook still has to know which one to reach for.</p></div>\n<p>Databases work the same way. A relational database is the chef's knife: flexible queries, transactions, constraints, decades of tooling. A specialised store is the bread knife: much better at one shape of work, worse at everything else, and a permanent cost to own. The question is never \"which database is best?\" but \"which access pattern is my general-purpose store measurably failing at, and what is the cheapest tool that fixes it?\"</p>\n<p>And when you do own two stores, one of them must be the <strong>source of truth</strong> for each piece of data. The other holds a copy derived from it, the way a recipe card is copied from the cookbook, never edited independently.</p>",
+  "firstPrinciples": {
+    "deleteFirst": "<p>Try deleting every database except one. A single managed Postgres or MySQL instance with read replicas, a cache and good indexes runs a surprising share of the internet: OpenAI described serving millions of queries per second of reads for ChatGPT from one Postgres primary and about 50 replicas, and Figma ran on a single Postgres for years before sharding it. One database means one backup strategy, one consistency model, transactions across all your data and joins for any question.</p>\n<p>A second store comes back only for a measured misfit: queries the relational engine cannot answer efficiently (relevance-ranked text search, deep graph traversals, large analytical scans), a write rate or dataset that has outgrown one primary for an entity that does not need joins, or a latency target the primary cannot meet even with caching. Name the pattern, the number and the date it was measured, or do not add the store.</p>",
+    "essence": "<p>Every data structure is optimal for some query shapes and poor at others, but every extra datastore adds a failure mode, a backup and restore path, an on-call burden and a synchronisation pipeline. Choose the fewest stores that serve your measured access patterns, give each entity exactly one source of truth, and derive everything else from it.</p>",
+    "assumptions": {
+      "dropped": [
+        "\"Pick the best database for each microservice\": independent choices multiply operational cost and create data that drifts between stores.",
+        "\"NoSQL scales and SQL does not\": sharded MySQL and Postgres run some of the largest systems in the world, and several well-known NoSQL stores (Uber's Schemaless, LinkedIn's Espresso) are built on top of MySQL.",
+        "\"Writing to both stores keeps them in sync\": an application dual write can partially fail, leaving the stores permanently different unless something reconciles them."
+      ],
+      "kept": [
+        "B+Trees favour reads, LSM trees favour writes, inverted indexes serve text and column stores serve scans; no single engine is best at all four.",
+        "Two stores without an atomic link between them can diverge when a process crashes between the two writes.",
+        "A write that must be acknowledged by replicas in two regions cannot complete faster than the network round trip between them."
+      ]
+    },
+    "groundTruths": [
+      {
+        "fact": "A consensus write across regions costs at least one inter-region round trip, about 60-100 ms between the US and Europe, versus about 1 ms within one availability zone.",
+        "why": "Distributed SQL with global strong consistency is a latency decision, not just a feature checklist."
+      },
+      {
+        "fact": "99.999% availability allows about 5.3 minutes of downtime per year; 99.9% allows about 8.8 hours.",
+        "why": "Every store on the critical path multiplies into your availability, so each extra dependency must earn its place."
+      },
+      {
+        "fact": "Uber's CacheFront serves over 40 million reads per second in front of its Docstore database, kept fresh by change data capture.",
+        "why": "Derived stores fed from the source of truth's change log scale reads without dual-write drift."
+      },
+      {
+        "fact": "A row store reads whole rows; a column store reads only the columns a query names, compressed.",
+        "why": "An analytical query over 3 of 40 columns reads roughly a tenth of the data in a column store, which is why OLTP and analytics belong in different engines."
+      }
+    ],
+    "reasonUpward": [
+      {
+        "title": "v0: one Postgres for everything",
+        "text": "<p>Orders, users, menus and courier locations live in one relational database with replicas. Transactions and joins work everywhere; there is one thing to back up and monitor.</p>",
+        "breaks": "Menu search with <code>LIKE '%pizza%'</code> scans every row and cannot rank or tolerate typos; at millions of menu items each search takes seconds, and hot reads of restaurant pages load the primary."
+      },
+      {
+        "title": "v1: add a cache for hot reads",
+        "text": "<p>Put Redis in front of restaurant and menu reads with cache-aside (2.3 and Stage 3). Read load on Postgres drops by 90%.</p>",
+        "breaks": "Cache entries go stale after updates. Invalidation in application code is missed on some write paths, so customers see old prices."
+      },
+      {
+        "title": "v2: add a search index via dual writes",
+        "text": "<p>The menu service writes each change to Postgres and then to OpenSearch. Search becomes fast, fuzzy and ranked.</p>",
+        "breaks": "A deploy or crash between the two writes leaves items in Postgres that never reach search, or deleted items that stay searchable. The copies drift and nothing notices."
+      },
+      {
+        "title": "v3: one source of truth plus an outbox or CDC",
+        "text": "<p>Services write only to Postgres, including an outbox row in the same transaction. A change-data-capture connector streams committed changes to a log that feeds search, cache invalidation and the analytics warehouse. A crash can delay a derived store but not make it permanently wrong.</p>",
+        "breaks": "Derived stores now lag by the consumer delay, which must be monitored, and every consumer must handle duplicate events."
+      },
+      {
+        "title": "v4: move one write-heavy, simply keyed entity out",
+        "text": "<p>Courier location history (25K writes/s, 216 GB/day, read by key and time) moves to a wide-column store with a TTL, while orders and payments stay relational. Each entity has one owner store.</p>",
+        "breaks": "The team now runs two primary database technologies, with two skill sets, and a migration to plan. Only do this when the numbers force it."
+      }
+    ],
+    "validate": "<p>For every entity, write one line: its source-of-truth store, its dominant queries with peak QPS, its consistency need, its size growth and the date it hits that store's first wall. Then check each derived store: what feeds it, how far behind it may be, and how you would rebuild it from scratch (if you cannot rebuild it, it is a source of truth by accident).</p>\n<p>In production, monitor consumer lag on every derived store, compare row counts or checksums between source and derived stores regularly, and rehearse a full rebuild of the search index. What breaks the design: a second service writing directly to a derived store, an entity whose ownership moves between stores, or a new store added for a pattern nobody measured.</p>"
+  },
+  "sections": [
+    {
+      "id": "access-patterns",
+      "heading": "Start from access patterns, not products",
+      "body": "<p>An <strong>access pattern</strong> is a specific way your application reads or writes data: \"get order by ID\", \"list a user's last 20 orders\", \"search menu items by text near a location\", \"sum revenue per restaurant per day\". Databases differ in which patterns they make cheap, so the first job is to list yours, with numbers.</p>\n<p>For each pattern, note five things:</p>\n<ol><li><strong>Shape</strong>: point lookup by key, range scan in key order, join across entities, aggregation over many rows, graph traversal or full-text search.</li>\n<li><strong>Rate</strong>: average and peak queries per second, and the read:write ratio.</li>\n<li><strong>Size</strong>: how many rows or bytes, and how fast it grows.</li>\n<li><strong>Latency target</strong>: for example p99 under 50 ms for checkout, minutes for a report.</li>\n<li><strong>Correctness need</strong>: must it see the latest write? Must it change atomically with something else?</li></ol>\n<p><strong>Worked example (food delivery).</strong> Orders: 50 writes/s peak, joins with users, restaurants and payments, must be atomic with payment state. Menu search: 3,000 queries/s, full-text with typos and filters, can be a few seconds stale. Courier pings: 100,000 active couriers each sending a position every 4 s, which is 100,000 / 4 = 25,000 writes/s, read as \"latest position of courier X\" and \"path of courier X during order Y\". Finance reports: a few per day, scanning months of orders.</p>\n<p>Already the shape is clear: orders are relational and small; menu search is a text-search problem; courier pings are a high-rate, simply keyed time series; reports are an analytical scan. No one engine is best at all four, but that does not mean four engines on day one. It means four questions to re-ask as each grows.</p>"
+    },
+    {
+      "id": "consistency",
+      "heading": "Decide consistency per entity",
+      "body": "<p>Consistency is not a property of your whole system; it is a requirement of each piece of data. Ask of each entity: <em>what goes wrong if a reader sees a value that is a few seconds old, or if two related changes are seen separately?</em></p>\n<ul><li><strong>Money, inventory, bookings, uniqueness</strong> (only one person gets seat 14C): need atomic transactions and usually serializable or carefully locked updates (2.2). Keep them in a relational database or another store with real transactions, on one shard if sharded.</li>\n<li><strong>User-visible own data</strong> (I updated my address; I must see it): need read-your-writes, which you can get by reading from the primary or a sufficiently fresh replica for that user (2.3).</li>\n<li><strong>Derived and browsing data</strong> (search results, recommendation lists, counters, analytics): can usually be seconds or minutes stale. These are perfect candidates for derived stores.</li></ul>\n<p>This classification has a big practical payoff. The entities that need strong guarantees are usually small in volume (orders, payments), while the huge-volume entities (events, pings, messages, views) usually tolerate staleness or eventual consistency. That is why the common shape of a mature system is a relational core for the small, precious data and specialised stores for the large, forgiving data.</p>\n<div class=\"callout warn\"><strong>Read the guarantee, not the label</strong><p>\"Strongly consistent\" and \"ACID\" mean different things in different products. Check what isolation level transactions actually provide, whether reads from replicas can be stale, and what happens to in-flight writes during a failover (2.2 and 2.3 show how much these labels hide).</p></div>"
+    },
+    {
+      "id": "scale-walls",
+      "heading": "Scale: find each entity's first wall",
+      "body": "<p>Every store has a <strong>first scaling wall</strong>: the first limit you will hit as load grows. For a relational primary it is usually write I/O or table size (vacuum, backup and restore times); for a key-value store, a hot partition; for a search cluster, heap memory and shard count; for a single-node analytical query, scan time.</p>\n<p><strong>Worked calculation: courier pings.</strong> 25,000 writes/s at about 100 bytes each is 2.5 MB/s, or 2.5 × 86,400 ≈ 216 GB per day. Keeping 30 days of history means about 6.5 TB, plus indexes. A tuned Postgres can absorb 25,000 small inserts per second, but deleting 216 GB of expired rows every day, vacuuming the churn and restoring 6.5 TB after a failure all hurt, and this table would share I/O with orders. The access pattern is purely \"by courier, by time\", with no joins. That is the signature of a wide-column or time-series store with per-row expiry (TTL), partitioned by <code>(courier_id, day)</code>. The latest position, by contrast, is 100,000 keys that change constantly and are read constantly: a perfect fit for an in-memory key-value store such as Redis, possibly with its geospatial commands.</p>\n<p><strong>Worked calculation: orders.</strong> 50 writes/s peak and perhaps 2 KB per order with line items is about 8.6 GB per year. One Postgres primary will handle this for many years; sharding or switching engines here would be cost without benefit.</p>\n<p>Analytics deserves its own line. <strong>OLTP</strong> (online transaction processing) workloads touch a few rows per request; <strong>OLAP</strong> (online analytical processing) workloads scan millions of rows to compute aggregates. Running OLAP on the OLTP primary steals its I/O and cache. Column stores (Snowflake, BigQuery, ClickHouse, Redshift) store each column separately and compressed, so \"revenue by restaurant by month\" reads just two or three columns. Feed them from the source of truth, never by pointing reports at the production primary.</p>"
+    },
+    {
+      "id": "operations",
+      "heading": "Operations: the cost you pay every day",
+      "body": "<p>Choosing a database is a multi-year commitment to operating it. Before adding one, price these honestly:</p>\n<ul><li><strong>Expertise</strong>: who on the team can debug its compaction, replication lag or query planner at 3 a.m.?</li>\n<li><strong>Backups and restores</strong>: how long does a full restore take, and has anyone tested it?</li>\n<li><strong>Upgrades, security patches and capacity planning</strong>, multiplied by the number of engines.</li>\n<li><strong>Managed options</strong>: a managed service (RDS, Aurora, DynamoDB, Cloud SQL, Atlas) removes much of the operational toil, at a price per unit and with its own limits.</li>\n<li><strong>Ecosystem</strong>: drivers, ORMs, migration tools, monitoring, and how many engineers you can hire who already know it.</li></ul>\n<p>This is why experienced teams so often build on what they already run well. Uber built Schemaless, an append-only document-like datastore, on top of sharded MySQL after evaluating Cassandra and Riak, largely because they knew how to operate MySQL. LinkedIn's Espresso document store also runs on MySQL. Meta's TAO graph service sits on sharded MySQL. Figma explicitly considered CockroachDB, TiDB, Spanner and NoSQL stores and chose to shard their existing RDS Postgres instead, because a database switch under rapid growth was the bigger risk.</p>\n<p>The lesson is not \"never adopt new technology\". It is that operational familiarity is a real, measurable engineering input, and a slightly worse fit that your team can run reliably often beats a better fit that nobody can.</p>"
+    },
+    {
+      "id": "polyglot",
+      "heading": "Polyglot persistence without drift",
+      "diagram": "outbox-cdc",
+      "body": "<p><strong>Polyglot persistence</strong> means using several storage technologies in one system, each for the data it suits. It is the right answer once patterns diverge, and it has one non-negotiable rule: <strong>each entity has exactly one source of truth</strong>. Other stores hold derived copies that can be rebuilt from it.</p>\n<p>The tempting implementation is the <strong>dual write</strong>: the application writes to Postgres, then to the search index. It works in testing. In production, a crash, deploy or timeout between the two writes leaves them different, and because nothing records that the second write was missed, the drift can be permanent. Retrying helps but cannot cover a process that died. Two concurrent updates can also reach the two stores in opposite orders.</p>\n<p>Two patterns make the link reliable:</p>\n<ul><li><strong>Transactional outbox</strong>: in the same local transaction that changes the business tables, insert a row into an <code>outbox</code> table describing the event. Either both commit or neither does. A separate relay reads the outbox and publishes events, retrying until it succeeds.</li>\n<li><strong>Change data capture (CDC)</strong>: read the database's own change log (the Postgres write-ahead log via logical replication, or the MySQL binlog) and turn each committed change into an event. Tools such as Debezium do this and track their position, so they resume after a crash rather than skipping changes.</li></ul>\n<p>Often the two are combined: an outbox table captured by CDC, which gives you well-designed event payloads without polling. Downstream consumers (search indexer, cache invalidator, warehouse loader) read from a durable log such as Kafka.</p>\n<p>What you accept in exchange: derived stores are <strong>eventually consistent</strong>, lagging by the pipeline delay (typically under a second to a few seconds), and delivery is <strong>at least once</strong>, so consumers must be idempotent (applying the same event twice has the same effect as once, for example by upserting by ID with a version check). Monitor consumer lag as a first-class metric, and keep a tested way to rebuild each derived store from a snapshot plus the log.</p>"
+    },
+    {
+      "id": "distributed-sql",
+      "heading": "When distributed SQL is worth it",
+      "body": "<p><strong>Distributed SQL</strong> (sometimes called NewSQL) databases such as Google Spanner, CockroachDB, YugabyteDB and TiDB offer SQL and transactions while partitioning and replicating data automatically across many nodes. Each range of data is replicated with a consensus protocol (Paxos or Raft) so a majority of replicas must agree on every write.</p>\n<p>That buys horizontal write scale <em>and</em> transactions without hand-built sharding. The price is physics. <strong>Worked calculation:</strong> with replicas in three regions, US East, US West and Europe, a write needs a majority (2 of 3) to acknowledge. If the leader is in US East, the nearest other replica is US West at roughly 60-70 ms round trip, so every committed write costs at least that, against about 1 ms in a single availability zone. A transaction touching ranges led from different regions pays more. Placing all replicas in one region brings the cost back to a few milliseconds but gives up surviving a regional outage.</p>\n<p>Distributed SQL fits when you truly need transactions across a dataset whose writes exceed one primary and you do not have a natural shard key (or cannot afford to build and run a sharding layer), or when you need data to stay correct across regions. It is weaker when your data shards cleanly by tenant (sharded Postgres or MySQL, or Vitess, will be cheaper and better understood), or when your team has years of operational experience with an existing engine. Vitess is worth naming here too: it is not a new storage engine but a sharding and routing layer for MySQL, the path Slack and others chose.</p>"
+    },
+    {
+      "id": "decision-guide",
+      "heading": "Putting it together: a decision guide",
+      "diagram": "decision-guide",
+      "body": "<p>Here is the procedure, applied one entity at a time:</p>\n<ol><li><strong>Default</strong> to the relational database you already run. Store the entity there unless a step below fires.</li>\n<li><strong>Needs joins, constraints or multi-row ACID?</strong> Keep it relational. When it outgrows one primary, add replicas, then shard by tenant (2.4). Consider distributed SQL only if writes outgrow sharding or no shard key exists.</li>\n<li><strong>Huge write rate or size, accessed by a simple key?</strong> Move it to a key-value store (lookup by key) or a wide-column store (key plus sorted range), designed from its queries (2.5).</li>\n<li><strong>A different query shape?</strong> Full-text and faceted search goes to a search index, many-hop traversals to a graph store, and scans and aggregates to a column warehouse. All three are usually derived stores fed by CDC.</li>\n<li><strong>Connect</strong> every derived store through an outbox or CDC, never by dual writes alone, and document its acceptable lag and rebuild procedure.</li></ol>\n<p><strong>Worked result for the food-delivery app:</strong> orders, payments, users and restaurants stay in Postgres (one source of truth, transactions). Menu search goes to OpenSearch, fed by CDC, accepting a couple of seconds of lag. Latest courier positions live in Redis with a short TTL, because losing them only costs a few seconds until the next ping. Courier location history goes to a wide-column store with a 30-day TTL, once its 216 GB/day makes Postgres painful. Finance reporting reads a column warehouse loaded from the same change stream. Five stores, but each added for a measured reason, each with a single owner, and three of them rebuildable from the log.</p>"
+    }
+  ],
+  "diagrams": [
+    {
+      "id": "decision-guide",
+      "type": "tree",
+      "title": "A database decision guide",
+      "caption": "Start relational; branch only when an entity's dominant access pattern is measurably a misfit. Search, graph and analytics stores are usually derived copies, not sources of truth."
+    },
+    {
+      "id": "outbox-cdc",
+      "type": "dataflow",
+      "title": "One source of truth, many derived stores",
+      "caption": "The service commits the business row and an outbox event atomically. CDC streams committed changes to a log that feeds search, cache invalidation and the warehouse, so a crash delays them but cannot make them permanently wrong."
+    }
+  ],
+  "useCases": [
+    {
+      "name": "Uber Schemaless on MySQL",
+      "scenario": "Uber's trip data was outgrowing a single Postgres database and needed a horizontally scalable, highly available store.",
+      "how": "<p>Uber evaluated Cassandra, Riak and others and instead built Schemaless: an append-only, cell-based datastore implemented on many sharded MySQL instances. MySQL was something they knew how to operate, and the layer above gave them the scaling model they wanted. The trade-off: building and owning a custom datastore layer.</p>"
+    },
+    {
+      "name": "Figma stays on Postgres",
+      "scenario": "Database load grew about 100x and the team had to choose between sharding Postgres and moving to a distributed database.",
+      "how": "<p>Figma considered CockroachDB, TiDB, Spanner and NoSQL options and rejected them as too risky to migrate to under time pressure, choosing instead to shard their existing RDS Postgres horizontally with their own proxy. They accepted building routing infrastructure in exchange for keeping a well-understood engine.</p>"
+    },
+    {
+      "name": "Uber CacheFront",
+      "scenario": "Read traffic to Uber's Docstore database was heading to tens of millions of reads per second, and cache invalidation done in application code produced stale data.",
+      "how": "<p>CacheFront integrates a Redis cache into the database's query layer and uses Docstore's change data capture stream to invalidate cache entries after writes, serving over 40 million reads per second. Staleness is bounded by CDC lag rather than by fragile per-write-path invalidation code.</p>"
+    },
+    {
+      "name": "Stripe DocDB",
+      "scenario": "Stripe runs its payments data on a document database built on MongoDB and needed to move data between shards without downtime.",
+      "how": "<p>Stripe built DocDB, a database-as-a-service layer over MongoDB, and a data movement platform for zero-downtime migrations between shards, reporting 99.999% uptime. It shows that a document store can carry critical financial data when the team invests heavily in operating it.</p>"
+    }
+  ],
+  "tradeoffs": {
+    "caption": "Workloads, stores, guarantees and their first wall",
+    "headers": [
+      "Workload",
+      "Store type",
+      "Examples",
+      "Consistency",
+      "First scaling wall"
+    ],
+    "rows": [
+      [
+        "Relational data, multi-row ACID, ad-hoc queries",
+        "Relational (RDBMS)",
+        "Postgres, MySQL",
+        "Strong on the primary; replicas may lag",
+        "Write I/O and table size on one primary"
+      ],
+      [
+        "Horizontal writes with SQL and transactions",
+        "Distributed SQL",
+        "Spanner, CockroachDB, TiDB",
+        "Strong (consensus per range)",
+        "Write latency of quorum round trips; cost"
+      ],
+      [
+        "Very high write rate, key + range reads",
+        "Wide-column (LSM)",
+        "Cassandra, ScyllaDB, Bigtable",
+        "Tunable; eventual by default",
+        "Hot or unbounded partitions; compaction"
+      ],
+      [
+        "Aggregate-shaped documents",
+        "Document",
+        "MongoDB, Firestore",
+        "Atomic per document; multi-document transactions slower",
+        "Shard key choice; document growth"
+      ],
+      [
+        "Lookups by key, sessions, counters",
+        "Key-value",
+        "Redis, DynamoDB",
+        "DynamoDB: eventual reads by default, strong optional; Redis replicas async",
+        "Hot keys; RAM cost for in-memory stores"
+      ],
+      [
+        "Full-text, fuzzy, faceted search",
+        "Search index",
+        "Elasticsearch, OpenSearch",
+        "Near real time (about 1 s); not a source of truth",
+        "Heap memory, shard count, reindexing"
+      ],
+      [
+        "Scans and aggregates over history",
+        "Column warehouse",
+        "BigQuery, Snowflake, ClickHouse",
+        "Batch or streaming loads; minutes behind",
+        "Cost per scanned byte; load pipeline"
+      ]
+    ]
+  },
+  "numbers": [
+    {
+      "label": "Single-AZ write vs cross-region consensus write",
+      "value": "≈ 1 ms vs 60-100 ms",
+      "note": "a majority quorum across regions pays at least one inter-region round trip"
+    },
+    {
+      "label": "OpenAI's Postgres for ChatGPT",
+      "value": "1 primary + about 50 replicas",
+      "note": "millions of read QPS; writes are the real limit"
+    },
+    {
+      "label": "Uber CacheFront",
+      "value": "> 40M reads/s",
+      "note": "cache invalidated by change data capture"
+    },
+    {
+      "label": "99.999% availability",
+      "value": "≈ 5.3 min downtime/year",
+      "note": "99.9% is about 8.8 hours"
+    },
+    {
+      "label": "Courier pings in the worked example",
+      "value": "25K writes/s ≈ 216 GB/day",
+      "note": "100K couriers every 4 s, 100 bytes each"
+    }
+  ],
+  "pitfalls": [
+    {
+      "mistake": "Choosing a database by popularity or for a resume",
+      "fix": "List access patterns with rates and sizes first; add a store only for a measured misfit."
+    },
+    {
+      "mistake": "Keeping two stores in sync with application dual writes",
+      "fix": "Write to one source of truth and feed others via a transactional outbox or CDC; make consumers idempotent."
+    },
+    {
+      "mistake": "Running analytics on the production primary",
+      "fix": "Load a column warehouse from the change stream, or at least use a dedicated replica for reports."
+    },
+    {
+      "mistake": "A derived store that cannot be rebuilt",
+      "fix": "If losing the search index loses data, it has become a source of truth by accident. Keep the log or snapshots needed to rebuild it, and rehearse the rebuild."
+    },
+    {
+      "mistake": "Adopting distributed SQL for data that shards cleanly",
+      "fix": "If a tenant key keeps transactions on one shard, sharded Postgres or MySQL (or Vitess) is usually cheaper and lower latency."
+    }
+  ],
+  "interview": "<p>When asked \"which database would you use?\", answer per entity and show your reasoning: \"Orders need multi-row transactions and are small, so Postgres. Location pings are 25K writes/s keyed by courier and time with no joins, so a wide-column store with TTL. Search is derived from Postgres via CDC.\" Then name the consistency each one gives and how the stores stay in sync. Interviewers reward the outbox or CDC answer over \"we write to both\", and they reward restraint: starting with fewer stores and saying when you would add one.</p>",
+  "quiz": [
+    {
+      "q": "Why does writing to Postgres and then to Elasticsearch in the same request handler eventually produce drift, and what are two fixes?",
+      "a": "<p>The two writes are not atomic. If the process crashes, is redeployed or times out after the Postgres commit but before the Elasticsearch write, the search index never receives the change, and nothing records that it was missed. Concurrent updates can also arrive at the two stores in different orders. Fix 1: a transactional outbox, where the event row is written in the same Postgres transaction and a relay publishes it with retries. Fix 2: change data capture, reading committed changes from the write-ahead log (for example with Debezium). In both cases the search index becomes a derived store that lags slightly but converges, and consumers must be idempotent.</p>"
+    },
+    {
+      "q": "A team wants CockroachDB with replicas in us-east, us-west and eu-west for a checkout service. What will a single committed write cost in latency, and what would you ask?",
+      "a": "<p>A write needs a majority (2 of 3) of replicas to acknowledge. From a leader in us-east, the closest other replica is us-west at roughly 60-70 ms round trip, so each commit costs at least that, compared with about 1 ms in one availability zone, and transactions touching several ranges can pay more. Ask: do we actually need to survive a whole-region outage with zero data loss? Does checkout data shard cleanly by customer or region? Could we keep replicas in one region (fast) with asynchronous cross-region disaster recovery? Is the team ready to operate it?</p>"
+    },
+    {
+      "q": "Classify these by required consistency: seat reservations, a user's profile edit, a \"trending restaurants\" list, a monthly revenue report.",
+      "a": "<p>Seat reservations need atomic, serialized updates (no double booking): strong consistency with transactions in a relational or other transactional store. Profile edits need read-your-writes for the editing user, but others can see it a little later: read from the primary for that user, or track freshness. Trending restaurants can be minutes stale: a derived cache or precomputed list. The revenue report must be correct but can be hours old: a column warehouse loaded from the change stream, reconciled against the source.</p>"
+    },
+    {
+      "q": "Estimate whether 30 days of courier location history belongs in your main Postgres: 100,000 couriers, one 100-byte ping every 4 seconds.",
+      "a": "<p>Rate: 100,000 / 4 = 25,000 writes/s. Volume: 25,000 × 100 B = 2.5 MB/s, about 216 GB/day, about 6.5 TB for 30 days before indexes. Postgres can ingest the rate, but expiring 216 GB per day, vacuuming the churn, backing up and restoring 6.5 TB, and sharing I/O with orders make it a poor fit. The access pattern is by courier and time with no joins, so a wide-column or time-series store with per-row TTL, partitioned by (courier_id, day), fits far better. Time-based partitioning in Postgres (dropping a daily partition) is a reasonable intermediate step.</p>"
+    },
+    {
+      "q": "What makes a store a \"derived store\", and why should search indexes usually be one?",
+      "a": "<p>A derived store holds data computed from a source of truth and can be rebuilt from it (from a snapshot plus the change log). Search indexes are usually not transactional with your primary database, refresh in near real time rather than instantly, and are frequently re-indexed when mappings or analysers change. If the search index were the only copy of some data, every reindex, mapping mistake or cluster loss would lose data. Keeping it derived means you can drop and rebuild it safely.</p>"
+    }
+  ],
+  "lab": {
+    "title": "Keep a search index in sync with an outbox",
+    "lang": "Python (sqlite3 or Postgres) + a JSON file or SQLite as the \"search index\"",
+    "goal": "<p>Watch dual writes drift under crashes, then build a transactional outbox with an idempotent consumer and prove that the derived store converges.</p>",
+    "steps": [
+      "Create a <code>menu_items(id, name, price, version)</code> table. Create a second store, <code>search.db</code>, with table <code>docs(id, name, price, version)</code> to stand in for a search index.",
+      "Implement naive dual writes: <code>update_item()</code> commits to the main DB, then writes to <code>search.db</code>. Inject a crash (raise an exception) between the two writes on 5% of calls, run 10,000 random updates over 500 items, and count items that differ between the stores.",
+      "Add an <code>outbox(seq INTEGER PRIMARY KEY, item_id, payload, created_at)</code> table. Rewrite <code>update_item()</code> to update the item and insert an outbox row in <em>one</em> transaction, and never touch <code>search.db</code> directly.",
+      "Write a relay/consumer that reads outbox rows after its last processed <code>seq</code> (stored in <code>search.db</code>), upserts each into <code>docs</code> only if the event's version is newer than the stored one, and saves its position in the same <code>search.db</code> transaction.",
+      "Inject crashes into the consumer too: kill it at random points, including after applying an event but before saving its position, then restart it. Run the same 10,000 updates.",
+      "Measure lag: record the time between the outbox insert and the moment the consumer applies it, and report the p50 and p99.",
+      "Delete <code>search.db</code> completely, rebuild it by replaying a snapshot of <code>menu_items</code> followed by the outbox, and compare."
+    ],
+    "checks": [
+      "Naive dual writes leave a nonzero number of mismatched items after injected crashes.",
+      "With the outbox and idempotent consumer, mismatches reach zero once the consumer catches up, despite crashes in both writer and consumer.",
+      "Replaying an event twice does not change the result (idempotency), and a full rebuild produces an identical index."
+    ]
+  },
+  "keyTakeaways": [
+    "Choose per entity from measured access patterns, rates, sizes and consistency needs, not from product reputation.",
+    "Default to one relational database; add a store only when an entity's pattern is measurably a misfit.",
+    "Give every entity one source of truth; search, cache and analytics are derived stores you can rebuild.",
+    "Connect stores with a transactional outbox or CDC, never with application dual writes alone.",
+    "Distributed SQL buys horizontal transactional writes at the price of quorum latency and operational novelty."
+  ],
+  "resources": {
+    "watch": [
+      {
+        "title": "How To Choose The Right Database?",
+        "channel": "ByteByteGo",
+        "url": "https://www.youtube.com/watch?v=kkeFE6iRfMM",
+        "note": "A compact tour of database categories and the questions to ask."
+      },
+      {
+        "title": "Opening Old Wounds - Why Uber Engineering Switched from Postgres to MySQL",
+        "channel": "Hussein Nasser",
+        "url": "https://www.youtube.com/watch?v=_E43l5EbNI4",
+        "note": "How storage-engine internals turn into operational outcomes and a database choice."
+      },
+      {
+        "title": "Distributed Systems 8.2: Google's Spanner",
+        "channel": "Martin Kleppmann",
+        "url": "https://www.youtube.com/watch?v=oeycOVX70aE",
+        "note": "How a globally distributed SQL database gets consistency, and what it costs."
+      }
+    ],
+    "read": [
+      {
+        "title": "Polyglot Persistence",
+        "source": "Martin Fowler",
+        "url": "https://martinfowler.com/bliki/PolyglotPersistence.html",
+        "note": "The original short argument for using different stores for different data."
+      },
+      {
+        "title": "Reliable Microservices Data Exchange With the Outbox Pattern",
+        "source": "Debezium",
+        "url": "https://debezium.io/blog/2019/02/19/reliable-microservices-data-exchange-with-the-outbox-pattern/",
+        "note": "A concrete outbox plus CDC implementation and why dual writes fail."
+      },
+      {
+        "title": "Scaling PostgreSQL to power 800 million ChatGPT users",
+        "source": "OpenAI",
+        "url": "https://openai.com/index/scaling-postgresql/",
+        "note": "How far one primary with replicas and pooling really goes."
+      },
+      {
+        "title": "Designing Schemaless, Uber Engineering's Scalable Datastore Using MySQL",
+        "source": "Uber",
+        "url": "https://www.uber.com/blog/schemaless-part-one-mysql-datastore/",
+        "note": "Why Uber built a NoSQL-style store on top of MySQL."
+      }
+    ]
+  }
+}

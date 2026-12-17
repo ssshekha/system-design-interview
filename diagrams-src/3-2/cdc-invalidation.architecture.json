@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "CDC-driven invalidation reaches every copy", "output": "cdc-invalidation.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "writers", "type": "backend", "label": "Writers", "sublabel": "any service, any script",
+      "explanation": "Every code path that changes data: the main app, batch jobs, admin scripts, other teams' services. App-driven deletes only work if every one of them remembers to delete; change data capture does not depend on that." },
+    { "id": "db", "type": "database", "label": "Primary DB", "sublabel": "binlog / WAL",
+      "explanation": "Every committed change is appended to the database's replication log (MySQL binlog, Postgres write-ahead log). That log is the one place that sees all writes, in commit order." },
+    { "id": "cdc", "type": "backend", "label": "CDC tailer", "sublabel": "Debezium-style",
+      "explanation": "Change data capture: a process that reads the replication log like a replica would and emits one event per changed row, including its key and commit version. Facebook's McSqueal and Uber's Flux play this role." },
+    { "id": "bus", "type": "messagebus", "label": "Change stream", "sublabel": "Kafka topic",
+      "explanation": "A durable, replayable log of row changes. If an invalidator crashes it resumes from its last offset instead of losing deletes." },
+    { "id": "inval", "type": "backend", "label": "Invalidator", "sublabel": "per region",
+      "explanation": "Turns each row change into cache deletes for every key derived from that row, in every place a copy lives. One logical write can fan out into many deletes." },
+    { "id": "l2a", "type": "database", "label": "Redis region A", "sublabel": "shared L2",
+      "explanation": "Receives versioned deletes. A fill that carries an older version than the last delete is rejected." },
+    { "id": "l2b", "type": "database", "label": "Redis region B", "sublabel": "shared L2",
+      "explanation": "Another region's copy. Without the stream, a write in region A would leave region B stale until its TTL." },
+    { "id": "l1", "type": "backend", "label": "App L1 caches", "sublabel": "in-process",
+      "explanation": "In-process caches on every app server. They are the hardest copies to reach, so they usually get very short TTLs plus a broadcast purge." },
+    { "id": "monitor", "type": "security", "label": "Staleness monitor", "sublabel": "samples cache vs DB",
+      "explanation": "Measures instead of trusting: for a sample of changes it reads the cache after a delay and compares with the database. Meta's Polaris and Uber's Cache Inspector do this and report consistency as a number of nines." }
+  ],
+  "connections": [
+    { "id": "w-db", "from": "writers", "to": "db", "label": "commit", "variant": "emphasis" },
+    { "id": "db-cdc", "from": "db", "to": "cdc", "label": "tail log", "variant": "emphasis" },
+    { "id": "cdc-bus", "from": "cdc", "to": "bus", "label": "row changed", "variant": "emphasis" },
+    { "id": "bus-inval", "from": "bus", "to": "inval", "label": "consume" },
+    { "id": "inval-a", "from": "inval", "to": "l2a", "label": "DEL (version)" },
+    { "id": "inval-b", "from": "inval", "to": "l2b", "label": "DEL (version)" },
+    { "id": "inval-l1", "from": "inval", "to": "l1", "label": "purge", "variant": "dashed" },
+    { "id": "bus-mon", "from": "bus", "to": "monitor", "label": "sample", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "What CDC buys", "items": ["Catches writes from every writer", "Deletes are replayable after crashes"] },
+    { "dot": "amber", "title": "What it costs", "items": ["Seconds of lag on a bad day", "One more pipeline to run and watch"] }
+  ]
+}

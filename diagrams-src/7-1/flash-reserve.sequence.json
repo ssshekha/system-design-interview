@@ -1,0 +1,151 @@
+{
+ "schema_version": 1,
+ "diagram_type": "sequence",
+ "meta": {
+  "title": "Flash sale: conditional decrement, reservation, and release",
+  "output": "flash-reserve.html",
+  "quality_profile": "showcase",
+  "legend": {
+   "entries": {
+    "security": {
+     "label": "failure / unsafe path"
+    }
+   }
+  }
+ },
+ "participants": [
+  {
+   "id": "a",
+   "type": "frontend",
+   "label": "Buyer A",
+   "sublabel": "gets the last unit",
+   "explanation": "Clicks buy while 1 unit is left. Their reservation succeeds because the database row still satisfies stock > 0 when their UPDATE runs."
+  },
+  {
+   "id": "api",
+   "type": "backend",
+   "label": "Checkout API",
+   "sublabel": "stateless",
+   "explanation": "Never reads stock and then writes it in two steps. It sends one conditional UPDATE and looks at how many rows changed."
+  },
+  {
+   "id": "db",
+   "type": "database",
+   "label": "Inventory DB",
+   "sublabel": "stock = 1",
+   "explanation": "The row lock serializes the two UPDATEs. The first sees stock = 1 and sets it to 0. The second re-evaluates the WHERE clause, sees 0, and changes no rows."
+  },
+  {
+   "id": "b",
+   "type": "frontend",
+   "label": "Buyer B",
+   "sublabel": "arrives 2 ms later",
+   "explanation": "Sees 'sold out' immediately instead of paying for an item that does not exist."
+  }
+ ],
+ "segments": [
+  {
+   "from": 150,
+   "to": 320,
+   "label": "Both race for the last unit"
+  },
+  {
+   "from": 405,
+   "to": 510,
+   "label": "Pay, or the reservation expires"
+  }
+ ],
+ "messages": [
+  {
+   "id": "m1",
+   "from": "a",
+   "to": "api",
+   "y": 170,
+   "label": "reserve sku 42"
+  },
+  {
+   "id": "m2",
+   "from": "api",
+   "to": "db",
+   "y": 200,
+   "label": "UPDATE ... WHERE stock > 0",
+   "variant": "emphasis",
+   "note": "1 row affected: stock 1 to 0, hold expires in 10 min"
+  },
+  {
+   "id": "m3",
+   "from": "b",
+   "to": "api",
+   "y": 265,
+   "label": "reserve sku 42"
+  },
+  {
+   "id": "m4",
+   "from": "api",
+   "to": "db",
+   "y": 295,
+   "label": "UPDATE ... WHERE stock > 0",
+   "variant": "security",
+   "note": "0 rows affected"
+  },
+  {
+   "id": "m5",
+   "from": "api",
+   "to": "b",
+   "y": 350,
+   "label": "sold out",
+   "variant": "return"
+  },
+  {
+   "id": "m6",
+   "from": "api",
+   "to": "a",
+   "y": 380,
+   "label": "reserved, pay now",
+   "variant": "return"
+  },
+  {
+   "id": "m7",
+   "from": "a",
+   "to": "api",
+   "y": 425,
+   "label": "payment ok"
+  },
+  {
+   "id": "m8",
+   "from": "api",
+   "to": "db",
+   "y": 455,
+   "label": "confirm hold",
+   "variant": "emphasis",
+   "note": "if unpaid at expiry, a sweeper adds the unit back"
+  }
+ ],
+ "activations": [
+  {
+   "participant": "db",
+   "from": 200,
+   "to": 320,
+   "type": "database"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "rose",
+   "title": "The bug this prevents",
+   "items": [
+    "SELECT stock, then UPDATE in code",
+    "Both see 1, both sell: oversold"
+   ]
+  },
+  {
+   "dot": "emerald",
+   "title": "Safe options",
+   "items": [
+    "Conditional UPDATE + rows-affected check",
+    "SELECT ... FOR UPDATE",
+    "Redis gate in front, DB still decides"
+   ]
+  }
+ ]
+}

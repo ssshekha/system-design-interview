@@ -1,0 +1,322 @@
+{
+ "id": "mod-7",
+ "badge": "Stage 7 · Real-World Consumer Systems",
+ "title": "Consumer Facing — Designing Consumer Systems",
+ "sub": "Core question: How do we compose storage, caching, spatial indexes, and streams to build beloved, massive-scale consumer apps?",
+ "chainQ": "How do prior primitives combine into search, feeds, alerts, and trends?",
+ "storyCaption": "Stage 7: Consumer systems fuse fast precomputed read structures with isolated, fault-tolerant event pipelines.",
+ "diagram": {
+  "title": "Consumer Stream Pipeline: Events → Trends & Notifications",
+  "viewBox": "0 0 680 220",
+  "nodes": [
+   {
+    "id": "ingest",
+    "x": 18,
+    "y": 80,
+    "w": 96,
+    "h": 56,
+    "label": "Write API",
+    "sub": "Tweets / Swipes",
+    "color": "accent",
+    "desc": "Receives high-velocity user events (thousands to tens of thousands writes/sec)."
+   },
+   {
+    "id": "bus",
+    "x": 146,
+    "y": 80,
+    "w": 96,
+    "h": 56,
+    "label": "Kafka Bus",
+    "sub": "Partitioned",
+    "color": "violet",
+    "desc": "Buffers bursts and feeds independent search, trend, match, and notification consumers."
+   },
+   {
+    "id": "flink",
+    "x": 274,
+    "y": 34,
+    "w": 112,
+    "h": 56,
+    "label": "Flink Window",
+    "sub": "Sliding Window",
+    "color": "teal",
+    "desc": "Extracts hashtags, filters bots, aggregates sliding-window velocities."
+   },
+   {
+    "id": "cms",
+    "x": 422,
+    "y": 34,
+    "w": 112,
+    "h": 56,
+    "label": "CMS + Heap",
+    "sub": "Z-Score Top-K",
+    "color": "amber",
+    "desc": "Count-Min Sketch + Min-Heap ranks burst anomalies over raw counts."
+   },
+   {
+    "id": "prio",
+    "x": 274,
+    "y": 128,
+    "w": 112,
+    "h": 56,
+    "label": "P0 / P1 Queues",
+    "sub": "Channel Split",
+    "color": "rose",
+    "desc": "Isolates 2FA OTPs from massive promotional blasts."
+   },
+   {
+    "id": "prov",
+    "x": 422,
+    "y": 128,
+    "w": 112,
+    "h": 56,
+    "label": "APNs/FCM/SMS",
+    "sub": "Idempotent",
+    "color": "teal",
+    "desc": "External providers guarded by idempotency keys, retries, and DLQ."
+   },
+   {
+    "id": "redis",
+    "x": 566,
+    "y": 80,
+    "w": 96,
+    "h": 56,
+    "label": "Redis Read",
+    "sub": "Sub-ms Cache",
+    "color": "accent",
+    "desc": "Serves precomputed trends, swipe decks, and hot product pages."
+   }
+  ],
+  "edges": [
+   [
+    "ingest",
+    "bus"
+   ],
+   [
+    "bus",
+    "flink"
+   ],
+   [
+    "flink",
+    "cms"
+   ],
+   [
+    "cms",
+    "redis"
+   ],
+   [
+    "bus",
+    "prio"
+   ],
+   [
+    "prio",
+    "prov"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "High-Velocity Ingest",
+    "text": "Write API drops events into partitioned Kafka for safe fan-out.",
+    "highlight": [
+     "ingest",
+     "bus"
+    ]
+   },
+   {
+    "title": "Streaming Velocity",
+    "text": "Flink computes sliding windows and filters spam/bot accounts.",
+    "highlight": [
+     "bus",
+     "flink"
+    ]
+   },
+   {
+    "title": "Burst Ranking Cache",
+    "text": "Count-Min Sketch + Z-score ranks breaking news into Redis.",
+    "highlight": [
+     "flink",
+     "cms",
+     "redis"
+    ]
+   },
+   {
+    "title": "Isolated Delivery",
+    "text": "P0 OTP queues bypass P1 promo blasts with idempotent provider workers.",
+    "highlight": [
+     "bus",
+     "prio",
+     "prov"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "7.1",
+   "title": "Designing e-Commerce Product Listing",
+   "deleteFirst": "Try deleting Elasticsearch/OpenSearch: if your catalog has &lt;50,000 SKUs and simple category/price filters, PostgreSQL full-text search (<code>tsvector</code> + GIN) eliminates an entire search cluster and CDC sync pipeline. Add a dedicated search index only when faceted aggregations, typo tolerance, and relevance ranking saturate the DB.",
+   "assumptions": "<strong>Dropped:</strong> \"Product inventory counts belong in the search index\" (high-churn stock updates thrash Lucene segments). <strong>Kept:</strong> Separate slow-changing catalog text (search index) from hot price/inventory (transactional DB + Redis).",
+   "groundTruths": "Inverted indexes map tokens → posting lists for sub-50 ms multi-facet filtering; ACID inventory reservation requires atomic check-and-decrement to prevent overselling.",
+   "validate": "CDC (Debezium → Kafka → Search) traces to decoupling write durability from search indexing; atomic reservation traces to zero overselling. <strong>What breaks it:</strong> Deep pagination (<code>from=100000</code>) forces every search shard to sort and return 100k docs.",
+   "problem": "SQL struggles with fuzzy full-text + multi-attribute faceted search, while flash sales trigger massive overselling races when read-then-write checks run non-atomically.",
+   "solution": "<strong>Polyglot catalog + CDC + Atomic decrement:</strong> Postgres owns inventory/price truth; Elasticsearch/OpenSearch serves faceted search synced via Debezium WAL → Kafka (no dual writes). Redis caches hot PDPs; flash sales use atomic Lua decrement + reservation TTL or <code>UPDATE ... WHERE stock &gt; 0</code>.",
+   "principle": "<strong>Search can be eventually consistent; inventory deduction must be atomic:</strong> Always double-check stock on the authoritative store at checkout.",
+   "code": "if tonumber(redis.call('get', KEYS[1])) > 0 then\n  return redis.call('decr', KEYS[1])\nelse\n  return -1\nend",
+   "labLang": "Python / Go + SQLite/Redis",
+   "lab": "Build a <strong>flash-sale inventory engine + mini inverted-index facet filter</strong>: stock 100 units, fire 500 concurrent checkout threads, and support reservation TTL rollback when payment fails.",
+   "labChecks": [
+    "Prove naive read-then-write oversells (&gt;100 orders).",
+    "Switch to atomic compare-and-decrement (or Lua script); assert <strong>exactly 100</strong> orders succeed and 400 fail cleanly.",
+    "Simulate 10 abandoned reservations expiring and verify those 10 units return to available stock."
+   ],
+   "watch": [
+    {
+     "title": "DB Indexing in System Design Interviews",
+     "channel": "Hello Interview",
+     "note": "Inverted & composite indexing",
+     "url": "https://www.youtube.com/watch?v=BHCSL_ZifI0"
+    },
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Flash Sale architecture",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "7.2",
+   "title": "Designing Tinder Feed",
+   "deleteFirst": "Try deleting custom geohash/S2 spatial indexing: if all users are in one city with &lt;100k profiles, PostGIS on a single Postgres instance handles radius queries easily. Add in-memory spatial shards (S2/H3/GeoHash) + precomputed candidate queues only when global swipe QPS and radius filtering exceed DB limits.",
+   "assumptions": "<strong>Dropped:</strong> \"Query the database live on every swipe\" (creates massive read/write contention). <strong>Kept:</strong> Swipes are append-only events; pre-fetching a batch of 20–50 candidates hides ranking latency completely.",
+   "groundTruths": "2D coordinates cannot use a single 1D B-Tree range scan without space-filling curves (Geohash/S2/H3); adjacent geohash prefixes can be geographically far at boundaries, requiring 8-neighbor cell lookups.",
+   "validate": "8-neighbor cell expansion traces to boundary edge cases; idempotent swipe ledger traces to preventing duplicate match notifications. <strong>What breaks it:</strong> Dense cities (NYC/Tokyo) create hot geohash cells unless resolution adapts dynamically.",
+   "problem": "Querying live 2D distance (<code>lat/lng</code>) across millions of users on every swipe while filtering out thousands of already-swiped profiles is brutally slow.",
+   "solution": "<strong>Spatial indexing + precomputed decks + fast mutual check:</strong> Map coordinates into <strong>Geohash</strong> (cell + 8 neighbors) or <strong>Google S2</strong> (64-bit Hilbert curve integer ranges). Precompute 50–100 candidate IDs per user deck in Redis. Filter seen IDs via Bloom/Redis Set. On right swipe, check <code>SISMEMBER user:B:right_swipes A</code> and emit <code>MatchFound</code>.",
+   "principle": "<strong>Convert 2D proximity into 1D indexed prefixes:</strong> Precomputing small user decks hides expensive discovery math from swipe latency.",
+   "labLang": "Python / Go",
+   "lab": "Implement a <strong>mini Geohash encoder + neighbor finder</strong> and a swipe/match engine holding per-user candidate decks and right-swipe sets.",
+   "labChecks": [
+    "Encode 1,000 random city coordinates into geohashes and query target + 8 neighboring cells.",
+    "Verify mutual right swipes trigger a <code>MatchFound</code> event exactly once.",
+    "Confirm a user never receives a previously swiped profile across deck refills."
+   ],
+   "watch": [
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Nearby Drivers / Geospatial indexing",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    },
+    {
+     "title": "Design TikTok: Algorithmic Feed Engine",
+     "channel": "TechPrep",
+     "note": "Feed assembly & prefetching",
+     "url": "https://www.youtube.com/watch?v=c_oEJ14jW8A"
+    }
+   ],
+   "read": [
+    {
+     "title": "Tinder — Fully Explained System Design & Architecture",
+     "note": "Medium (Javarevisited)",
+     "url": "https://medium.com/javarevisited/tinder-fully-explained-system-design-and-architecture-1225ecdfe64e"
+    }
+   ]
+  },
+  {
+   "id": "7.3",
+   "title": "Designing and Scaling Notifications",
+   "deleteFirst": "Try deleting multi-channel orchestration and priority queues: if you only send transactional password resets at low volume, a single synchronous call to SES/Twilio with basic retry suffices. Add priority queues, rate limiters, and deduplication once marketing blasts risk delaying OTPs or spamming users.",
+   "assumptions": "<strong>Dropped:</strong> \"One shared queue works for all notifications\" (a 10M promo campaign will starve 2FA login codes for hours). <strong>Kept:</strong> Priority isolation (OTP/critical vs marketing) and provider-agnostic retries are mandatory.",
+   "groundTruths": "External gateways (APNs, FCM, Twilio, SES) have hard rate limits and intermittent outages; at-least-once queues will deliver duplicates unless deduplicated by a unique <code>notification_id</code>.",
+   "validate": "Separate priority topics trace to OTP SLA protection; per-user frequency caps trace to anti-spam; idempotency store traces to zero duplicate pushes. <strong>What breaks it:</strong> Unhandled vendor 429s trigger infinite retry loops that burn vendor quota.",
+   "problem": "Calling flaky third-party SMS/email/push providers inline breaks APIs; mixing promotional blasts with security OTPs starves critical 2FA codes; retries send duplicate texts.",
+   "solution": "<strong>Multi-channel priority queues + idempotency:</strong> Decouple via isolated queues (P0 OTP vs P1 promo) and per-channel worker pools (APNs/FCM, SES, Twilio). Enforce user preferences, quiet hours, and Redis frequency caps before sending. Guard every dispatch with a deterministic idempotency key.",
+   "principle": "<strong>Bulkhead by business criticality:</strong> Never let a low-value marketing blast share a queue or worker pool with security-critical OTPs.",
+   "labLang": "Python / Go",
+   "lab": "Build a <strong>priority notification dispatcher</strong> with separate P0 and P1 queues, simulated slow email provider, per-user quiet-hours/frequency-cap rules, and Redis/dict idempotency deduplication.",
+   "labChecks": [
+    "Flood P1 with 10,000 promotional notifications while sending P0 OTPs; assert P0 dispatches ahead with zero head-of-line blocking.",
+    "Enforce max 3 promo pushes per user and confirm the 4th is suppressed.",
+    "Trigger provider timeout + retry and prove the user receives the notification exactly once."
+   ],
+   "watch": [
+    {
+     "title": "System Design Interview Prep Full Course",
+     "channel": "KodeKloud",
+     "note": "Notification System walkthrough",
+     "url": "https://www.youtube.com/watch?v=oz5c88cO5P8"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "Notification System deep dive",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "Design a Notification System Guide",
+     "note": "Medium",
+     "url": "https://medium.com/@bangermadhur/design-a-notification-system-a-complete-system-design-guide-3b20d49298de"
+    },
+    {
+     "title": "Notification System Design: Architecture & Best Practices",
+     "note": "MagicBell",
+     "url": "https://www.magicbell.com/blog/notification-system-design"
+    }
+   ]
+  },
+  {
+   "id": "7.4",
+   "title": "Designing Twitter Trends",
+   "deleteFirst": "Try deleting Count-Min Sketch and stream-processing clusters: if you track &lt;100k distinct hashtags/events, an exact Redis Sorted Set (<code>ZINCRBY</code>) in RAM is exact and tiny. Add probabilistic sketches + sliding windows only when unbounded cardinality would exhaust memory.",
+   "assumptions": "<strong>Dropped:</strong> \"Trending just means highest raw count\" (evergreen tags like <code>#news</code> would permanently freeze the board). <strong>Kept:</strong> True trends measure velocity/anomaly—sharp spikes relative to a rolling baseline.",
+   "groundTruths": "Exact heavy-hitter tracking requires O(U) memory for U unique keys; Count-Min Sketch bounds frequency error within εN using fixed O((1/ε)·ln(1/δ)) space; sliding windows require time-bucketed decay.",
+   "validate": "Time-bucketed CMS + min-heap traces to bounded RAM top-K; velocity ratio (current vs historical window) traces to surfacing sudden spikes. <strong>What breaks it:</strong> Botnets flooding a single hashtag game raw velocity unless deduplicated by unique verified users.",
+   "problem": "Exact frequency counters for millions of hashtags eat memory, and ranking by raw volume keeps evergreen tags (#MondayMotivation) stuck at #1 while burying breaking news.",
+   "solution": "<strong>Sliding windows + Count-Min Sketch + Z-score anomaly:</strong> Ingest posts through Kafka into streaming sliding windows. Track approximate heavy hitters using a <strong>Count-Min Sketch + Min-Heap</strong>. Score by burst velocity relative to historical baseline: <code>Z = (C<sub>current</sub> − µ) / σ</code> while down-weighting bot/new-account noise.",
+   "principle": "<strong>Trends measure acceleration, not absolute size:</strong> Compare current rate against each topic&apos;s own baseline to surface real news.",
+   "labLang": "Python / Go",
+   "lab": "Implement a <strong>Count-Min Sketch + Top-K Min-Heap + Z-score burst ranker</strong> over a simulated stream of evergreen hashtags plus one sudden breaking-news hashtag.",
+   "labChecks": [
+    "Verify the sudden breaking-news tag jumps to #1 even while its raw count is still smaller than the evergreen tag.",
+    "Compare sketch memory footprint against an exact dict/map over 100k distinct tags.",
+    "Inject 500 identical posts from 1 fake bot user and add per-user dedup so the bot cannot hijack Trends."
+   ],
+   "watch": [
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Trending Topics architecture",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    },
+    {
+     "title": "System Design Interview Prep Full Course",
+     "channel": "KodeKloud",
+     "note": "News Feed & Fan-out",
+     "url": "https://www.youtube.com/watch?v=oz5c88cO5P8"
+    }
+   ],
+   "read": [
+    {
+     "title": "Design Twitter System Design Guide",
+     "note": "SystemDesignHandbook",
+     "url": "https://www.systemdesignhandbook.com/guides/design-twitter-system-design/"
+    },
+    {
+     "title": "System Design of Twitter: A Deep Dive",
+     "note": "Tech Interview Coach",
+     "url": "https://techinterview.coach/blog/in-depth-system-design-twitter"
+    }
+   ]
+  }
+ ]
+}

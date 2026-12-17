@@ -1,0 +1,24 @@
+{
+  "n": 2,
+  "slug": "databases",
+  "badge": "Stage 2 · Storage & Consistency",
+  "title": "Databases",
+  "question": "Where does data live, and how do we keep it correct and fast as it grows?",
+  "summary": "Make one database durable and fast, safe under concurrency, copied for reads, split for writes, and then choose the right store for each kind of data.",
+  "overview": "<p>Stage 1 made the application servers stateless, which pushed all the hard state into one box: the database. This stage opens that box and follows it as it grows. You start with a single relational database and learn the four ideas that make it work (pages, B+tree indexes, the write-ahead log and ACID transactions), then what happens when many transactions run at once and why isolation levels are both essential and widely misunderstood.</p>\n<p>Next you scale it. Read replicas, connection pooling and failover carry most applications a very long way, as long as you handle replication lag. When writes outgrow one primary, sharding splits the rows across machines, and you pay for it in cross-shard queries and migrations. Non-relational databases then show what you get when you change the underlying physics: log-structured storage for heavy writes, leaderless replication with quorums, and data models built around one access pattern.</p>\n<p>The stage ends with a decision framework. After it you should be able to look at an entity's access patterns, volume and consistency needs and say which store owns it, how it scales, and what it will cost you when something fails.</p>",
+  "diagram": {
+    "id": "stage-map",
+    "type": "architecture",
+    "title": "From one durable node to many stores",
+    "caption": "Each shard is a full relational database (2.1, 2.2) with its own replicas (2.3); a shard router splits writes (2.4); a wide-column store takes a write-heavy entity (2.5); CDC keeps derived stores such as search in sync (2.6)."
+  },
+  "topics": [
+    "2.1",
+    "2.2",
+    "2.3",
+    "2.4",
+    "2.5",
+    "2.6"
+  ],
+  "bridge": "<p>Even a well-scaled database answers every read with disk pages, locks and network hops, and the same few hot rows (a celebrity's profile, a trending product) get read millions of times between changes. Stage 3 adds caching: keeping copies of hot data in memory close to the application, and the new consistency problem that comes with it, invalidating those copies when the database changes.</p>"
+}

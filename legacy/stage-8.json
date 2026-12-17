@@ -1,0 +1,361 @@
+{
+ "id": "mod-8",
+ "badge": "Stage 8 · Infrastructure Utilities",
+ "title": "Common Utilities — Designing Utilities",
+ "sub": "Core question: How do we build sharp, reusable infrastructure tools—unique ID shorteners, distributed rate limiters, inline abuse filters, and polite crawlers?",
+ "chainQ": "How do we engineer fairness, uniqueness, safety, and polite discovery?",
+ "storyCaption": "Stage 8: Small sharp utilities power entire platforms—atomic counters, Aho-Corasick automata, Base62 ranges, and per-host politeness queues.",
+ "diagram": {
+  "title": "Distributed Web Crawler URL Frontier Architecture",
+  "viewBox": "0 0 680 220",
+  "nodes": [
+   {
+    "id": "seeds",
+    "x": 14,
+    "y": 80,
+    "w": 84,
+    "h": 56,
+    "label": "Seed URLs",
+    "sub": "Prioritizer",
+    "color": "accent",
+    "desc": "Scores URLs by PageRank, authority, and update frequency."
+   },
+   {
+    "id": "front",
+    "x": 126,
+    "y": 36,
+    "w": 108,
+    "h": 144,
+    "label": "Front Queues",
+    "sub": "Priority Q1..Qk",
+    "color": "violet",
+    "desc": "Biases scheduling so important/fresh domains are crawled more often."
+   },
+   {
+    "id": "back",
+    "x": 266,
+    "y": 36,
+    "w": 112,
+    "h": 144,
+    "label": "Back Queues",
+    "sub": "1 Queue / Host",
+    "color": "teal",
+    "desc": "Enforces politeness delay per domain so remote servers are never overwhelmed."
+   },
+   {
+    "id": "dl",
+    "x": 412,
+    "y": 80,
+    "w": 106,
+    "h": 56,
+    "label": "Downloader",
+    "sub": "DNS + robots.txt",
+    "color": "accent",
+    "desc": "Uses local DNS cache and checks cached robots.txt before HTTP GET."
+   },
+   {
+    "id": "parse",
+    "x": 548,
+    "y": 36,
+    "w": 114,
+    "h": 56,
+    "label": "Parser + SimHash",
+    "sub": "Content Dedup",
+    "color": "amber",
+    "desc": "Extracts text/links and skips near-duplicate page payloads."
+   },
+   {
+    "id": "bf",
+    "x": 548,
+    "y": 124,
+    "w": 114,
+    "h": 56,
+    "label": "URL Bloom",
+    "sub": "Seen? Check",
+    "color": "rose",
+    "desc": "Probabilistically filters already-crawled URLs before looping back to Frontier."
+   }
+  ],
+  "edges": [
+   [
+    "seeds",
+    "front"
+   ],
+   [
+    "front",
+    "back"
+   ],
+   [
+    "back",
+    "dl"
+   ],
+   [
+    "dl",
+    "parse"
+   ],
+   [
+    "dl",
+    "bf"
+   ],
+   [
+    "parse",
+    "bf"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "Priority Scoring",
+    "text": "Front queues rank newly discovered URLs by authority and freshness.",
+    "highlight": [
+     "seeds",
+     "front"
+    ]
+   },
+   {
+    "title": "Per-Host Politeness",
+    "text": "Router assigns one back queue per hostname with a strict cooldown delay.",
+    "highlight": [
+     "front",
+     "back"
+    ]
+   },
+   {
+    "title": "Polite Fetching",
+    "text": "Workers check local DNS cache + robots.txt before downloading HTML.",
+    "highlight": [
+     "back",
+     "dl"
+    ]
+   },
+   {
+    "title": "Dedup & Trap Guard",
+    "text": "SimHash skips duplicate pages; Bloom filter drops seen URLs before re-enqueue.",
+    "highlight": [
+     "dl",
+     "parse",
+     "bf"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "8.1",
+   "title": "Designing URL Shortners",
+   "deleteFirst": "Try deleting distributed ID generators and multi-region caches: if you shorten &lt;100 URLs/day for internal links, an auto-increment Postgres table + 302 redirect is 50 lines of code. Add Snowflake/range allocators, Base62 encoding, and edge caching only when global redirect QPS hits 100k+.",
+   "assumptions": "<strong>Dropped:</strong> \"Use MD5/SHA256 truncated to 7 chars without collision handling\" (birthday paradox causes collisions far earlier than expected) and \"301 is always better than 302\" (301 breaks click analytics because browsers bypass your server). <strong>Kept:</strong> Reads outnumber writes 100:1+.",
+   "groundTruths": "Base62 with 7 chars gives 62<sup>7</sup> ≈ 3.52 trillion unique codes; 301 is permanently browser-cached (lowest origin load) while 302/307 hits origin (enables analytics).",
+   "validate": "Pre-allocated ID ranges trace to zero-collision horizontal writes; aggressive Redis/CDN caching traces to 100:1 read skew. <strong>What breaks it:</strong> Sequential Base62 IDs expose business volume and allow scraping unless obfuscated/randomized.",
+   "problem": "Truncating MD5/SHA256 hashes causes collisions that require slow retry queries; single auto-increment IDs leak volume and create a write hotspot; HTTP 301 hides analytics clicks.",
+   "solution": "<strong>Key Generation Service (KGS) + Base62:</strong> 7-char Base62 gives 62<sup>7</sup> ≈ 3.52 trillion unique codes. Allocate disjoint numeric ranges to workers (or pre-generated KGS pools) for O(1) collision-free writes. Choose <strong>301</strong> (browser-cached, lower load) vs <strong>302</strong> (always hits origin for analytics).",
+   "principle": "<strong>Pre-allocate uniqueness out of band:</strong> Generating IDs in disjoint batches eliminates coordination on the hot write path.",
+   "labLang": "Python / Go + SQLite",
+   "lab": "Build a working <strong>URL Shortener with a Range-Based KGS</strong>: Base62 encoder/decoder, custom alias support, expiration TTLs, 301 vs 302 toggle, and async click-counter logging.",
+   "labChecks": [
+    "Spin up 2 app instances assigned disjoint ID ranges (e.g. 1–10k, 10k–20k); shorten 5,000 URLs concurrently with zero collisions.",
+    "Verify 302 increments click analytics on every request while returning the correct <code>Location</code> header.",
+    "Reject expired aliases with HTTP 410 Gone."
+   ],
+   "watch": [
+    {
+     "title": "System Design Interview Prep Full Course",
+     "channel": "KodeKloud",
+     "note": "URL Shortener design",
+     "url": "https://www.youtube.com/watch?v=oz5c88cO5P8"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "URL Shortener deep dive",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "URL Shortening System Design",
+     "note": "SystemDesign.one",
+     "url": "https://systemdesign.one/url-shortening-system-design/"
+    }
+   ]
+  },
+  {
+   "id": "8.2",
+   "title": "Designing API Rate Limiter",
+   "deleteFirst": "Try deleting distributed Redis rate limiting: if you run a single API gateway instance or only need coarse DDoS protection at Cloudflare/WAF, use edge/in-process limiters. Add centralized atomic rate limiters only when per-user/API-key quotas must be enforced accurately across a fleet.",
+   "assumptions": "<strong>Dropped:</strong> \"Fixed window counters enforce strict per-minute limits\" (boundary bursts allow 2× the limit across 0:59 and 1:00). <strong>Kept:</strong> Read-modify-write across nodes has race conditions unless executed atomically (Redis Lua).",
+   "groundTruths": "Network RTT prevents zero-latency global consistency across regions; Token Bucket permits controlled bursts while Leaky Bucket enforces smooth outflow; atomic execution eliminates TOCTOU races.",
+   "validate": "Redis Lua script traces to atomicity; fail-open vs fail-closed traces to availability vs security risk during Redis outage. <strong>What breaks it:</strong> Blocking every API request on a cross-region Redis call adds unacceptable tail latency—sync periodically or shard locally.",
+   "problem": "Unbounded callers cause DDoS, runaway loops, and noisy-neighbor starvation. Naive check-then-increment across distributed servers leaks under race conditions and wall-clock skew.",
+   "solution": "<strong>Atomic distributed limiter:</strong> Run the check-and-update inside a single <strong>Redis Lua script</strong> using Redis <code>TIME</code> and auto-expiring TTLs. Return <code>HTTP 429</code> with <code>Retry-After</code> and <code>X-RateLimit-*</code> headers. Choose fail-open vs fail-closed intentionally.",
+   "principle": "<strong>Read-modify-write must be atomic:</strong> A rate limiter that races under heavy load fails exactly when you need it most.",
+   "table": {
+    "headers": [
+     "Algorithm",
+     "Mechanism",
+     "Bursts",
+     "Memory",
+     "Accuracy",
+     "Best Fit"
+    ],
+    "rows": [
+     [
+      "Token Bucket",
+      "Refill r/s up to cap b",
+      "Allows up to b",
+      "O(1) (2 vals)",
+      "High",
+      "General public APIs (Stripe/AWS)"
+     ],
+     [
+      "Leaky Bucket",
+      "FIFO queue drains fixed rate",
+      "Smooths output",
+      "O(b)",
+      "High",
+      "Traffic shaping / fragile DBs"
+     ],
+     [
+      "Fixed Window",
+      "Counter per fixed interval",
+      "2× boundary spike",
+      "O(1)",
+      "Low at edge",
+      "Simple internal limits"
+     ],
+     [
+      "Sliding Log",
+      "Sorted set of timestamps",
+      "Exact rolling",
+      "O(requests)",
+      "Absolute",
+      "Low-QPS high-security routes"
+     ],
+     [
+      "Sliding Counter",
+      "Weighted prev + curr count",
+      "Smoothed",
+      "O(1) (2 ints)",
+      "~99.9%",
+      "High-QPS API gateways"
+     ]
+    ]
+   },
+   "labLang": "Python / Go + Lua Script",
+   "lab": "Implement <strong>Token Bucket</strong> and <strong>Sliding Window Counter</strong> rate limiters (plus the exact atomic Redis Lua token-bucket script with TTL cleanup).",
+   "labChecks": [
+    "Demonstrate Fixed Window allowing a 2× burst across a window boundary, then show Sliding Window Counter smoothing it.",
+    "Add cost-weighted token consumption (cheap GET costs 1 token, expensive export costs 10).",
+    "Return proper <code>429</code>, <code>X-RateLimit-Remaining</code>, and <code>Retry-After</code> headers."
+   ],
+   "watch": [
+    {
+     "title": "System Design Interview Prep Full Course",
+     "channel": "KodeKloud",
+     "note": "Rate Limiter walkthrough",
+     "url": "https://www.youtube.com/watch?v=oz5c88cO5P8"
+    },
+    {
+     "title": "Everything I'd Learn Before a System Design Interview",
+     "channel": "chalk by garv",
+     "note": "Token bucket & distributed limits",
+     "url": "https://www.youtube.com/watch?v=y2d1XW2aODg"
+    }
+   ],
+   "read": [
+    {
+     "title": "Rate Limiting Patterns",
+     "note": "SystemDesignSchool",
+     "url": "https://systemdesignschool.io/fundamentals/rate-limiting-patterns"
+    },
+    {
+     "title": "This Is How Stripe Does Rate Limiting",
+     "note": "SystemDesign.one",
+     "url": "https://newsletter.systemdesign.one/p/rate-limiter"
+    },
+    {
+     "title": "Design a Rate Limiter Guide",
+     "note": "TechScreen",
+     "url": "https://techscreen.app/articles/design-rate-limiter-system-design-interview-2026"
+    }
+   ]
+  },
+  {
+   "id": "8.3",
+   "title": "Designing Realtime Abuse Masker",
+   "deleteFirst": "Try deleting ML toxicity classifiers on the hot path: if a fast deterministic Aho-Corasick trie + normalization catches 95% of explicit slurs in &lt;2 ms, don't block every chat message on a 100 ms LLM call. Layer async ML moderation only for nuanced/contextual abuse.",
+   "assumptions": "<strong>Dropped:</strong> \"Looping through 10,000 regexes per message is fast enough\" (O(N·M) CPU explosion) and \"Exact string matching stops abusers\" (leetspeak, zero-width chars, homoglyphs trivially bypass it). <strong>Kept:</strong> Sub-5 ms deterministic filtering + Unicode normalization must run inline.",
+   "groundTruths": "Aho-Corasick scans text against K patterns simultaneously in O(L + Z) time (linear in message length L, independent of dictionary size); Unicode NFKC + homoglyph folding collapses adversarial obfuscation.",
+   "validate": "Inline trie + async ML escalation traces to the p99 chat latency budget. <strong>What breaks it:</strong> Over-aggressive substring matching causes the Scunthorpe problem (blocking benign words) without word-boundary awareness.",
+   "problem": "Regex loops against huge blocklists choke inline chat latency; naive substring matching causes <strong>Scunthorpe false positives</strong> (masking benign words); attackers evade filters with leetspeak, homoglyphs, and zero-width characters.",
+   "solution": "<strong>Multi-stage inline pipeline:</strong> (1) Normalize text (strip zero-width chars, map Cyrillic/Greek homoglyphs, leetspeak, collapse repeated chars). (2) Run an <strong>Aho-Corasick automaton</strong> scanning any dictionary size in O(M + N) + allowlist. (3) Escalate nuanced context to lightweight ML. Hot-reload tries via Pub/Sub pointer swap.",
+   "principle": "<strong>Deterministic fast path + probabilistic nuance:</strong> Layer cheap normalized automata in front of expensive models, and swap dictionaries atomically without restarts.",
+   "labLang": "Python / Go",
+   "lab": "Build a complete <strong>Normalizer + Aho-Corasick Abuse Masker</strong> with word-boundary awareness, an allowlist, and atomic hot-reload of a new dictionary.",
+   "labChecks": [
+    "Catch obfuscated evasion inputs: spaced letters, leetspeak (<code>@</code>→<code>a</code>, <code>1</code>→<code>i</code>), Cyrillic homoglyphs, zero-width joiners, and stretched chars.",
+    "Verify benign Scunthorpe words (e.g. <code>classic</code>, <code>pass</code>) remain unmasked.",
+    "Benchmark scanning a 10,000-word dictionary over 1,000 messages."
+   ],
+   "watch": [
+    {
+     "title": "Harmful Content Detection / Content Moderation ML",
+     "channel": "Hello Interview",
+     "note": "Deterministic + ML hybrid pipeline",
+     "url": "https://www.youtube.com/watch?v=9KUC_nHydZg"
+    },
+    {
+     "title": "ML System Design: Toxic Tweet Classification",
+     "channel": "Aced / Exponent",
+     "note": "Inline vs async trade-offs",
+     "url": "https://www.youtube.com/watch?v=ZjNoipQAqRM"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "8.4",
+   "title": "Designing Web Crawler",
+   "deleteFirst": "Try deleting distributed frontiers and headless browsers: if you only crawl 10 static sites you own, a single-process polite script with SQLite + <code>robots.txt</code> is enough. Add distributed politeness queues, Bloom URL dedup, and SimHash only at web scale (millions of domains).",
+   "assumptions": "<strong>Dropped:</strong> \"A single FIFO queue is sufficient for a crawler\" (100k links to one domain will hammer and DDoS that host). <strong>Kept:</strong> Per-host politeness queues and crawler-trap detection are mandatory.",
+   "groundTruths": "DNS resolution and TCP fetches are I/O-bound; web graphs contain infinite calendar/session traps; near-duplicate pages waste 30%+ of crawl bandwidth unless fingerprinted (SimHash/MinHash).",
+   "validate": "Host-sharded back queues trace to politeness (1 req/sec/host); Bloom filter + SimHash trace to bounding memory and duplicate fetches. <strong>What breaks it:</strong> Ignoring <code>robots.txt</code> crawl-delay or DNS cache bottlenecks gets your IP range banned.",
+   "problem": "Simple BFS crawling hammers single websites like a DoS attack (getting IP-banned), loops infinitely inside dynamic calendar <strong>spider traps</strong>, and re-downloads duplicate pages.",
+   "solution": "<strong>Dual-stage URL Frontier:</strong> Front queues score priority (PageRank/freshness); Back queues enforce <strong>one queue per host + politeness delay</strong>. Add local DNS caching, <code>robots.txt</code> rules, Bloom filter for seen URLs, SimHash for near-duplicate content, and max URL length/depth bounds.",
+   "principle": "<strong>Separate importance from politeness:</strong> Front queues decide <em>what matters most</em>; back queues decide <em>what is safe to hit next</em>.",
+   "labLang": "Python / Go (local mock web graph)",
+   "lab": "Build a <strong>polite multi-worker crawler</strong> running against a local mock HTTP server hosting 5 domains, duplicate pages, a <code>robots.txt</code> disallow path, and an infinite calendar spider trap.",
+   "labChecks": [
+    "Assert no single domain receives requests faster than its configured politeness cooldown.",
+    "Confirm <code>robots.txt</code> disallowed paths are never fetched.",
+    "Verify the crawler skips duplicate pages (SimHash/hash) and halts cleanly on the infinite spider trap via depth/length limits."
+   ],
+   "watch": [
+    {
+     "title": "Design a Web Crawler | System Design Ch 9",
+     "channel": "NILMANI PRASHANT",
+     "note": "Frontier, politeness & traps",
+     "url": "https://www.youtube.com/watch?v=6uj_zRUecuQ"
+    },
+    {
+     "title": "65 System Design Questions",
+     "channel": "Tech With Diagrams",
+     "note": "Web Crawler walkthrough",
+     "url": "https://www.youtube.com/watch?v=j2yIdTWl2PI"
+    }
+   ],
+   "read": [
+    {
+     "title": "Web Crawler System Design: Distributed Crawling & Frontier",
+     "note": "Medium",
+     "url": "https://medium.com/engineering-playbook/web-crawler-system-design-distributed-crawling-url-frontier-robots-txt-kafka-026bd16b9e76"
+    }
+   ]
+  }
+ ]
+}

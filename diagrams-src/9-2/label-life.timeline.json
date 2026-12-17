@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "diagram_type": "timeline",
+  "meta": {
+    "title": "Life of a fraud label",
+    "subtitle": "Illustrative: one stolen-card payment, from decision to usable training label.",
+    "output": "label-life.html",
+    "evidence": "illustrative",
+    "timezone": "UTC",
+    "quality_profile": "showcase"
+  },
+  "layout": { "breaks": "auto" },
+  "lanes": [
+    { "id": "system", "label": "Fraud system" },
+    { "id": "people", "label": "Cardholder and bank" },
+    { "id": "ml", "label": "Training data" }
+  ],
+  "events": [
+    { "id": "decide", "at": "2026-01-05T12:00:00Z", "title": "Payment allowed", "detail": "Score 0.41, under the 0.7 block threshold. Money moves.", "lane": "system", "kind": "change" },
+    { "id": "review", "at": "2026-01-05T12:30:00Z", "title": "No analyst review", "detail": "Only payments in the review band get a human look.", "lane": "system", "kind": "default" },
+    { "id": "notice", "at": "2026-02-10T09:00:00Z", "title": "Cardholder notices", "detail": "Unknown charge on the monthly statement.", "lane": "people", "kind": "alert" },
+    { "id": "dispute", "at": "2026-02-12T09:00:00Z", "title": "Dispute filed", "detail": "Filed with the issuer; usually allowed up to about 120 days after payment.", "lane": "people", "kind": "alert" },
+    { "id": "prov", "at": "2026-02-13T09:00:00Z", "title": "Provisional label", "detail": "Marked as 'disputed: fraud', not yet final.", "lane": "ml", "kind": "action" },
+    { "id": "resolved", "at": "2026-04-25T09:00:00Z", "title": "Dispute resolved", "detail": "Issuer decision, often 2 to 3 months after filing.", "lane": "people", "kind": "recovery" },
+    { "id": "mature", "at": "2026-05-06T00:00:00Z", "title": "Label matures", "detail": "About 120 days after payment, this month's data is treated as complete.", "lane": "ml", "kind": "action" },
+    { "id": "retrain", "at": "2026-05-10T00:00:00Z", "title": "Used in retraining", "detail": "The model finally learns from a January attack, in May.", "lane": "ml", "kind": "recovery" }
+  ],
+  "cards": [
+    { "dot": "amber", "title": "Why it matters", "items": ["Recent data looks cleaner than it is: its fraud has not been reported yet", "Fresh attacks must be caught by rules and anomaly alerts, not by the model"] }
+  ]
+}

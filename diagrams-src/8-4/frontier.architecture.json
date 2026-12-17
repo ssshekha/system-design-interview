@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": { "title": "Crawler loop with a Mercator-style URL frontier", "output": "frontier.html", "quality_profile": "showcase" },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "prio", "type": "backend", "label": "Prioritizer", "sublabel": "score new URLs",
+      "explanation": "Assigns each URL a priority from signals such as link popularity, site importance and how often the page changes. Seeds enter here too." },
+    { "id": "front", "type": "messagebus", "label": "Front queues", "sublabel": "F1..Fk by priority",
+      "explanation": "One FIFO per priority level. A biased random selector pulls more often from high-priority queues. Front queues decide WHAT matters." },
+    { "id": "back", "type": "messagebus", "label": "Back queues", "sublabel": "one host each",
+      "explanation": "Each back queue holds URLs of a single host. A host-to-queue table routes URLs; when a queue empties it is refilled from the front queues. Mercator used about 3 times as many back queues as fetcher threads. Back queues decide what is SAFE to fetch now." },
+    { "id": "heap", "type": "security", "label": "Next-fetch heap", "sublabel": "min by t_next(host)",
+      "explanation": "A min-heap of (earliest allowed fetch time, back queue). A worker pops the top and sleeps until that time. After the fetch, t_next = now + about 10 x fetch time (Mercator's rule), or longer after a 429 or 503." },
+    { "id": "fetch", "type": "backend", "label": "Fetchers", "sublabel": "async, thousands in flight",
+      "explanation": "Throughput comes from concurrency because each fetch spends 100 ms to seconds waiting on the network. Conditional GET (If-Modified-Since, ETag) avoids re-downloading unchanged pages." },
+    { "id": "dns", "type": "database", "label": "DNS + robots cache", "sublabel": "per host, under 24 h",
+      "explanation": "Mercator found blocking DNS lookups took 70 percent of each thread's time; an async caching resolver cut it to 14 percent. robots.txt is fetched once per host and cached for up to 24 hours (RFC 9309)." },
+    { "id": "web", "type": "external", "label": "Web servers", "sublabel": "millions of hosts",
+      "explanation": "Other people's machines. A small site may be one cheap server; overload it and you are a denial-of-service attack." },
+    { "id": "parse", "type": "backend", "label": "Parser", "sublabel": "extract + normalize links",
+      "explanation": "Extracts links, resolves relative URLs, lowercases scheme and host, drops fragments and default ports, and strips tracking parameters, so one page has one spelling." },
+    { "id": "content", "type": "security", "label": "Content-seen", "sublabel": "checksum + SimHash",
+      "explanation": "An exact checksum catches identical pages. A 64-bit SimHash catches near-duplicates (Hamming distance 3 or less, as in Google's 2007 study of 8 billion pages)." },
+    { "id": "store", "type": "database", "label": "Document store", "sublabel": "WARC files",
+      "explanation": "Raw responses are appended to large archive files for indexing and later processing." },
+    { "id": "seen", "type": "database", "label": "URL-seen", "sublabel": "Bloom or disk set",
+      "explanation": "Applied to extracted, normalized links, not to fetched pages. A Bloom filter at about 10 bits per URL gives about 1 percent false positives; a false positive means a new URL is skipped, which we accept." }
+  ],
+  "connections": [
+    { "id": "a1", "from": "prio", "to": "front", "label": "enqueue", "variant": "emphasis" },
+    { "id": "a2", "from": "front", "to": "back", "label": "route by host", "variant": "emphasis" },
+    { "id": "a3", "from": "back", "to": "heap", "label": "t_next per host" },
+    { "id": "a4", "from": "heap", "to": "fetch", "label": "ready host", "variant": "emphasis" },
+    { "id": "a5", "from": "fetch", "to": "dns", "label": "resolve, robots" },
+    { "id": "a6", "from": "fetch", "to": "web", "label": "HTTP GET", "variant": "emphasis" },
+    { "id": "a7", "from": "fetch", "to": "parse", "label": "HTML", "variant": "emphasis" },
+    { "id": "a8", "from": "parse", "to": "content", "label": "page body" },
+    { "id": "a9", "from": "content", "to": "store", "label": "new content" },
+    { "id": "a10", "from": "parse", "to": "seen", "label": "links", "variant": "emphasis" },
+    { "id": "a11", "from": "seen", "to": "prio", "label": "unseen URLs", "variant": "emphasis" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Priority vs politeness", "items": ["Front queues: what matters", "Back queues + heap: what is safe now"] },
+    { "dot": "amber", "title": "Two dedup checks", "items": ["URL-seen on parsed links", "Content-seen on fetched bodies"] }
+  ]
+}

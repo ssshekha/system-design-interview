@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": { "title": "Insert cat and dog, then query fox and owl (m = 16, k = 3)", "output": "insert-query.html", "quality_profile": "showcase" },
+  "stages": [
+    { "label": "Key" },
+    { "label": "k = 3 positions" },
+    { "label": "16-bit array" },
+    { "label": "Answer" }
+  ],
+  "nodes": [
+    { "id": "cat", "type": "frontend", "label": "insert cat", "sublabel": "write", "stage": 0, "row": 0,
+      "explanation": "Inserting never stores the key itself. It only flips bits, so the filter costs the same whether the key is 3 bytes or 3 KB." },
+    { "id": "dog", "type": "frontend", "label": "insert dog", "sublabel": "write", "stage": 0, "row": 1 },
+    { "id": "fox", "type": "external", "label": "query fox", "sublabel": "never inserted", "stage": 0, "row": 2 },
+    { "id": "owl", "type": "external", "label": "query owl", "sublabel": "never inserted", "stage": 0, "row": 3 },
+    { "id": "hcat", "type": "backend", "label": "cat: 1, 5, 12", "sublabel": "set 3 bits", "stage": 1, "row": 0 },
+    { "id": "hdog", "type": "backend", "label": "dog: 3, 5, 9", "sublabel": "bit 5 already 1", "stage": 1, "row": 1,
+      "explanation": "Two keys can share a bit. That sharing is why you can never clear a bit to delete a key: clearing bit 5 for dog would make cat look absent, a false negative." },
+    { "id": "hfox", "type": "backend", "label": "fox: 3, 9, 12", "sublabel": "check 3 bits", "stage": 1, "row": 2 },
+    { "id": "howl", "type": "backend", "label": "owl: 2, 5, 9", "sublabel": "check 3 bits", "stage": 1, "row": 3 },
+    { "id": "bits", "type": "database", "label": "bits 1 3 5 9 12 = 1", "sublabel": "11 of 16 still 0", "stage": 2, "row": 1,
+      "explanation": "After two inserts, 5 of 16 bits are set. As more keys arrive the fraction of 1s grows, and so does the chance that a random absent key finds all its bits already set." },
+    { "id": "maybe", "type": "security", "label": "fox: maybe", "sublabel": "false positive", "stage": 3, "row": 1,
+      "explanation": "Bits 3 and 9 came from dog and bit 12 from cat. Fox was never inserted, but the filter cannot tell. The caller must check the real store." },
+    { "id": "no", "type": "frontend", "label": "owl: definitely not", "sublabel": "bit 2 is 0", "stage": 3, "row": 3,
+      "explanation": "One zero bit is enough. Had owl been inserted, bit 2 would be 1. Skip the disk read." }
+  ],
+  "flows": [
+    { "id": "f1", "from": "cat", "to": "hcat", "label": "hash" },
+    { "id": "f2", "from": "dog", "to": "hdog", "label": "hash" },
+    { "id": "f3", "from": "fox", "to": "hfox", "label": "hash" },
+    { "id": "f4", "from": "owl", "to": "howl", "label": "hash" },
+    { "id": "f5", "from": "hcat", "to": "bits", "label": "set", "variant": "emphasis" },
+    { "id": "f6", "from": "hdog", "to": "bits", "label": "set", "variant": "emphasis" },
+    { "id": "f7", "from": "hfox", "to": "bits", "label": "read" },
+    { "id": "f8", "from": "howl", "to": "bits", "label": "read" },
+    { "id": "f9", "from": "bits", "to": "maybe", "label": "3, 9, 12 all 1", "variant": "security" },
+    { "id": "f10", "from": "bits", "to": "no", "label": "bit 2 is 0" }
+  ]
+}

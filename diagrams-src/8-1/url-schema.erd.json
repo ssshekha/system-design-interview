@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "diagram_type": "erd",
+  "meta": { "title": "URL shortener tables: the link, its owner, its clicks, its ID block", "locale": "en", "output": "url-schema.html", "quality_profile": "showcase" },
+  "layout": { "mode": "grid", "gapY": 40, "gapX": 72 },
+  "entities": [
+    { "id": "users", "label": "users", "tag": "accounts", "row": 0, "col": 0,
+      "attributes": [
+        { "name": "id", "type": "bigint", "key": "pk" },
+        { "name": "email", "type": "text not null", "key": "uk" },
+        { "name": "plan", "type": "text" },
+        { "name": "created_at", "type": "timestamptz" }
+      ] },
+    { "id": "urls", "label": "urls", "tag": "links", "row": 0, "col": 1,
+      "attributes": [
+        { "name": "code", "type": "varchar(10)", "key": "pk" },
+        { "name": "long_url", "type": "text not null" },
+        { "name": "owner_id", "type": "bigint", "key": "fk", "references": "users.id" },
+        { "name": "is_custom", "type": "boolean" },
+        { "name": "status", "type": "text (active|blocked)" },
+        { "name": "created_at", "type": "timestamptz" },
+        { "name": "expires_at", "type": "timestamptz null" }
+      ] },
+    { "id": "click_daily", "label": "click_daily", "tag": "links", "row": 1, "col": 1,
+      "attributes": [
+        { "name": "code", "type": "varchar(10)", "key": ["pk", "fk"], "references": "urls.code" },
+        { "name": "day", "type": "date", "key": "pk" },
+        { "name": "clicks", "type": "bigint" },
+        { "name": "unique_visitors", "type": "bigint" }
+      ] },
+    { "id": "id_blocks", "label": "id_blocks", "tag": "allocation", "row": 0, "col": 2,
+      "attributes": [
+        { "name": "block_start", "type": "bigint", "key": "pk" },
+        { "name": "block_end", "type": "bigint" },
+        { "name": "leased_by", "type": "text" },
+        { "name": "leased_at", "type": "timestamptz" }
+      ] }
+  ],
+  "relationships": [
+    { "id": "u_o", "from": "urls", "to": "users", "label": "created by", "fromCardinality": "many", "fromOptional": true, "toCardinality": "one", "toOptional": true },
+    { "id": "c_u", "from": "click_daily", "to": "urls", "label": "counts", "fromCardinality": "many", "fromOptional": true, "toCardinality": "one", "identifying": true }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Hot path reads one row", "items": ["Redirect = lookup urls by primary key code", "About 500 bytes per row: 1 B links is about 0.5 TB"] },
+    { "dot": "amber", "title": "Written off the hot path", "items": ["click_daily is filled by a stream job, never per click", "id_blocks changes once per million links"] }
+  ]
+}

@@ -1,0 +1,131 @@
+{
+ "schema_version": 1,
+ "diagram_type": "architecture",
+ "meta": {
+  "title": "A hash ring with virtual nodes: lookup, replicas and adding node D",
+  "output": "ring-vnodes.html",
+  "quality_profile": "showcase"
+ },
+ "layout": {
+  "mode": "grid",
+  "cols": 3,
+  "gapX": 140,
+  "gapY": 120
+ },
+ "components": [
+  {
+   "id": "client",
+   "type": "backend",
+   "label": "Client or router",
+   "sublabel": "hash(key) = 0x6A..",
+   "explanation": "Every client computes the same hash function, so no central directory is consulted per request. Only the small ring itself (a few thousand tokens) must be shared, usually via gossip or a config service.",
+   "row": 0,
+   "col": 0
+  },
+  {
+   "id": "ring",
+   "type": "cloud",
+   "label": "Sorted token table",
+   "sublabel": "binary search, O(log V)",
+   "explanation": "The ring is just a sorted array of vnode tokens, each mapped to a physical node, for example 0x10 A1, 0x38 B1, 0x55 C1, 0x70 A2, 0x9C B2, 0xC4 C2, 0xE8 A3. A key belongs to the first token at or after its hash, wrapping past the top back to 0. With V tokens, lookup is a binary search: about 13 steps for 8,000 tokens.",
+   "row": 0,
+   "col": 1
+  },
+  {
+   "id": "nodeA",
+   "type": "database",
+   "label": "Node A (owner)",
+   "sublabel": "tokens A1 A2 A3",
+   "explanation": "Hash 0x6A falls between C1 (0x55) and A2 (0x70), so token A2 owns it and node A is the primary. Because A also owns A1 and A3 elsewhere on the ring, its total share is the sum of three small arcs, which averages out much better than one big arc.",
+   "row": 0,
+   "col": 2
+  },
+  {
+   "id": "nodeB",
+   "type": "database",
+   "label": "Node B (replica 2)",
+   "sublabel": "tokens B1 B2 B3",
+   "explanation": "With replication factor 3, the replicas are the next tokens clockwise that belong to different physical hosts. Walking on from A2 we reach B2, so B holds the second copy. Dynamo calls the resulting list the preference list.",
+   "row": 1,
+   "col": 2
+  },
+  {
+   "id": "nodeC",
+   "type": "database",
+   "label": "Node C (replica 3)",
+   "sublabel": "tokens C1 C2 C3",
+   "explanation": "The walk continues to C2, a third distinct host. If the next token had been another A vnode, the walk would skip it: two copies on one host are one failure away from being zero copies.",
+   "row": 1,
+   "col": 1
+  },
+  {
+   "id": "nodeD",
+   "type": "database",
+   "label": "New node D",
+   "sublabel": "3 new tokens",
+   "explanation": "Adding D inserts three new tokens. Each one takes over only the arc between itself and the previous token, so roughly a quarter of all keys move, and they come in small pieces from whichever nodes owned the split arcs. Every other key stays exactly where it was. With hash mod N, going from 3 to 4 nodes would move 75% of keys.",
+   "row": 1,
+   "col": 0
+  }
+ ],
+ "connections": [
+  {
+   "id": "c1",
+   "from": "client",
+   "to": "ring",
+   "label": "find next token",
+   "variant": "emphasis"
+  },
+  {
+   "id": "c2",
+   "from": "ring",
+   "to": "nodeA",
+   "label": "A2 owns key",
+   "variant": "emphasis"
+  },
+  {
+   "id": "c3",
+   "from": "nodeA",
+   "to": "nodeB",
+   "label": "replica: next host"
+  },
+  {
+   "id": "c4",
+   "from": "nodeB",
+   "to": "nodeC",
+   "label": "replica: next host"
+  },
+  {
+   "id": "c5",
+   "from": "nodeA",
+   "to": "nodeD",
+   "label": "hands over 1 arc",
+   "variant": "dashed"
+  },
+  {
+   "id": "c6",
+   "from": "nodeC",
+   "to": "nodeD",
+   "label": "hands over 1 arc",
+   "variant": "dashed"
+  }
+ ],
+ "cards": [
+  {
+   "dot": "emerald",
+   "title": "Why vnodes",
+   "items": [
+    "Load spread shrinks roughly as 1/sqrt(v)",
+    "A failed node's arcs spread over many peers"
+   ]
+  },
+  {
+   "dot": "amber",
+   "title": "Adding a node",
+   "items": [
+    "Moves ~1/(N+1) of keys, not N/(N+1)",
+    "Only keys in arcs D now owns"
+   ]
+  }
+ ]
+}

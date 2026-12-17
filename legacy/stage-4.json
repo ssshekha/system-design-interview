@@ -1,0 +1,283 @@
+{
+ "id": "mod-4",
+ "badge": "Stage 4 · Decoupling & Streams",
+ "title": "Asynchronous Systems — Asynchronous Processing",
+ "sub": "Core question: How do we keep user APIs fast and reliable when downstream work is slow, bursty, or temporarily offline?",
+ "chainQ": "How do we absorb traffic spikes without dropping or duplicating work?",
+ "storyCaption": "Stage 4: Commit domain state and event intent atomically, buffer bursts in durable logs, and let idempotent consumers scale independently.",
+ "diagram": {
+  "title": "Transactional Outbox → Kafka Commit Log → Consumers",
+  "viewBox": "0 0 680 230",
+  "nodes": [
+   {
+    "id": "svc",
+    "x": 18,
+    "y": 84,
+    "w": 96,
+    "h": 58,
+    "label": "Order Svc",
+    "sub": "API Request",
+    "color": "accent",
+    "desc": "Commits domain row + outbox event inside one atomic local PostgreSQL transaction."
+   },
+   {
+    "id": "pg",
+    "x": 146,
+    "y": 84,
+    "w": 100,
+    "h": 58,
+    "label": "PG + Outbox",
+    "sub": "1 Atomic Txn",
+    "color": "teal",
+    "desc": "Avoids dual-write bugs. Guarantees no order commits without its event record."
+   },
+   {
+    "id": "cdc",
+    "x": 278,
+    "y": 84,
+    "w": 96,
+    "h": 58,
+    "label": "Debezium",
+    "sub": "WAL / CDC",
+    "color": "amber",
+    "desc": "Streams committed outbox rows into Kafka with at-least-once delivery."
+   },
+   {
+    "id": "kafka",
+    "x": 406,
+    "y": 42,
+    "w": 112,
+    "h": 142,
+    "label": "Kafka Topic",
+    "sub": "P0 · P1 · P2",
+    "color": "violet",
+    "desc": "Immutable append-only partitions ordered by key (e.g., user_id). RF=3, acks=all."
+   },
+   {
+    "id": "cg1",
+    "x": 552,
+    "y": 34,
+    "w": 112,
+    "h": 46,
+    "label": "Billing Group",
+    "sub": "Idempotent",
+    "color": "teal",
+    "desc": "Processes payments effectively once using idempotency keys."
+   },
+   {
+    "id": "cg2",
+    "x": 552,
+    "y": 92,
+    "w": 112,
+    "h": 46,
+    "label": "WS Pub/Sub",
+    "sub": "Push Gateway",
+    "color": "accent",
+    "desc": "Fans out live order status updates to connected WebSocket clients."
+   },
+   {
+    "id": "dlq",
+    "x": 552,
+    "y": 150,
+    "w": 112,
+    "h": 46,
+    "label": "DLQ",
+    "sub": "Poison Pills",
+    "color": "rose",
+    "desc": "Quarantines repeatedly failing messages after max retries for inspection."
+   }
+  ],
+  "edges": [
+   [
+    "svc",
+    "pg"
+   ],
+   [
+    "pg",
+    "cdc"
+   ],
+   [
+    "cdc",
+    "kafka"
+   ],
+   [
+    "kafka",
+    "cg1"
+   ],
+   [
+    "kafka",
+    "cg2"
+   ],
+   [
+    "kafka",
+    "dlq"
+   ]
+  ],
+  "steps": [
+   {
+    "title": "Atomic Local Commit",
+    "text": "Write domain state and outbox row in the same DB transaction—no 2PC needed.",
+    "highlight": [
+     "svc",
+     "pg"
+    ]
+   },
+   {
+    "title": "CDC Relay to Log",
+    "text": "Debezium tails the WAL and publishes partitioned events into Kafka.",
+    "highlight": [
+     "pg",
+     "cdc",
+     "kafka"
+    ]
+   },
+   {
+    "title": "Parallel Consumer Groups",
+    "text": "Independent groups read at their own offsets with zero interference.",
+    "highlight": [
+     "kafka",
+     "cg1",
+     "cg2"
+    ]
+   },
+   {
+    "title": "Poison-Pill Isolation",
+    "text": "After backoff retries exhaust, broken events land in the DLQ.",
+    "highlight": [
+     "kafka",
+     "dlq"
+    ]
+   }
+  ]
+ },
+ "topics": [
+  {
+   "id": "4.1",
+   "title": "Message Queues",
+   "deleteFirst": "Try deleting the message queue: if the downstream task finishes in &lt;20 ms and the caller needs the result immediately, a synchronous RPC/HTTP call is simpler and easier to trace. Add a queue only to absorb burst spikes or decouple slow/flaky side effects.",
+   "assumptions": "<strong>Dropped:</strong> \"Exactly-once delivery is solved by picking the right queue\" (network acks can always drop after processing). <strong>Kept:</strong> At-least-once delivery + idempotent consumers is the practical invariant.",
+   "groundTruths": "Producers and consumers operate at mismatched speeds; network packets can be duplicated or lost; without backpressure or dead-letter queues (DLQ), poison pills block all subsequent work.",
+   "validate": "Visibility timeouts trace to crash recovery; idempotency keys trace to duplicate redelivery; DLQs trace to poison-pill isolation. <strong>What breaks it:</strong> Unbounded queue depth during a downstream outage exhausts broker disk/RAM and causes OOM crashes.",
+   "problem": "Synchronous HTTP chains couple availability and amplify spikes: if the email or fulfillment service goes down, checkout stalls—and publishing to DB + broker separately risks silent lost events.",
+   "solution": "<strong>Durable work queues + Outbox + Idempotency:</strong> Use visibility timeouts, exponential retries, and a <strong>Dead Letter Queue (DLQ)</strong> for poison pills. Pair at-least-once delivery with idempotent consumers (effectively-once). Use the <strong>Transactional Outbox</strong> so DB state and event row commit atomically.",
+   "principle": "<strong>In distributed networks, assume at-least-once delivery:</strong> Design every consumer so processing the same message twice yields the exact same state.",
+   "labLang": "Python / Go + SQLite",
+   "lab": "Build a working <strong>in-memory + SQLite Work Queue</strong> supporting visibility timeout, ACK/NACK, max retry count → DLQ routing, and an outbox relay loop with idempotent worker deduplication.",
+   "labChecks": [
+    "Crash a worker before ACK; confirm the message becomes visible again after timeout and another worker finishes it.",
+    "Inject a malformed poison-pill payload; confirm it routes cleanly to the DLQ after 3 attempts without blocking valid jobs.",
+    "Redeliver a duplicate <code>event_id</code> and assert side effects execute only once."
+   ],
+   "watch": [
+    {
+     "title": "Message Queues Explained: Kafka, Pub/Sub, At-Least-Once, DLQ",
+     "channel": "agentic-times",
+     "note": "Core mechanics & interview Q&A",
+     "url": "https://www.youtube.com/watch?v=iGM_Mgvre5Y"
+    },
+    {
+     "title": "Distributed Messaging Queue",
+     "channel": "Concept && Coding",
+     "note": "Queues & RabbitMQ internals",
+     "url": "https://www.youtube.com/watch?v=oVZtzZVe9Dg"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  },
+  {
+   "id": "4.2",
+   "title": "Message Streams and Kafka Essentials",
+   "deleteFirst": "Try deleting Kafka: if you only need simple work-queue fan-out to one worker pool with no replay or multi-consumer history, SQS/RabbitMQ or even Postgres <code>SKIP LOCKED</code> is far simpler to operate. Adopt Kafka only when multiple independent consumers need durable, ordered, replayable event streams.",
+   "assumptions": "<strong>Dropped:</strong> \"Kafka guarantees global ordering across an entire topic\" (ordering holds only within a single partition). <strong>Kept:</strong> Partition count caps consumer-group parallelism.",
+   "groundTruths": "Sequential append-only disk I/O + OS page cache + <code>sendfile()</code> zero-copy matches network line rate; immutable offset-indexed logs allow O(1) multi-consumer reads without deleting data.",
+   "validate": "Partitioning by entity key traces to per-entity ordering; ISR + <code>acks=all</code> traces to durability across broker loss. <strong>What breaks it:</strong> Hot partition keys (e.g., one mega-tenant) overload a single broker while other partitions sit idle.",
+   "problem": "Traditional queues delete messages after consumption—so if a new analytics service launches later, or a bug corrupts downstream state, you cannot replay historical events or fan out to independent consumers easily.",
+   "solution": "<strong>Append-only partitioned commit log:</strong> Kafka keeps immutable segments on disk, achieves massive throughput via sequential I/O, zero-copy <code>sendfile</code>, batching, and LZ4/ZSTD compression. Ordering holds strictly <em>within a single partition</em>. Consumer groups track offsets independently; durability relies on <code>RF=3</code>, <code>acks=all</code>, and <code>min.insync.replicas=2</code>.",
+   "principle": "<strong>Turn queues into replayable facts:</strong> Separate log retention from consumer progress so multiple systems evolve independently over the same event stream.",
+   "labLang": "Python / Go Mini-Kafka",
+   "lab": "Build a mini <strong>partitioned commit-log broker</strong> storing append-only segment files per partition on disk, with key-based hashing (<code>hash(key) % P</code>), per-consumer-group offset files, and offset replay.",
+   "labChecks": [
+    "Publish 10,000 keyed events across 4 partitions; assert every event for the same <code>user_id</code> lands in the exact same partition in strict order.",
+    "Attach 2 distinct consumer groups (A and B); prove resetting group B&apos;s offset to 0 replays all history without affecting group A.",
+    "Print live consumer lag (<code>latest_offset − committed_offset</code>) per partition."
+   ],
+   "watch": [
+    {
+     "title": "Kafka System Design Deep Dive",
+     "channel": "Hello Interview",
+     "note": "Ex-Meta staff engineer walkthrough",
+     "url": "https://www.youtube.com/watch?v=DU8o-OTeoCc"
+    },
+    {
+     "title": "Apache Kafka: Distributed Messaging for Log Processing",
+     "channel": "Gaurav Sen",
+     "note": "Log processing paper & zero-copy",
+     "url": "https://www.youtube.com/watch?v=hNDjd9I_VGA"
+    },
+    {
+     "title": "Apache Kafka Fundamentals",
+     "channel": "ByteByteGo",
+     "note": "Concise visual overview",
+     "url": "https://www.youtube.com/watch?v=-RDyEFvnTXI"
+    }
+   ],
+   "read": [
+    {
+     "title": "Consistent Hashing in Kafka: Why Configuration Matters",
+     "note": "Medium",
+     "url": "https://medium.com/@rajatgupta_35998/consistent-hashing-in-kafka-why-proper-configuration-matters-42601def4553"
+    },
+    {
+     "title": "Scaling Stateful Processing with Kafka & Consistent Hashing",
+     "note": "Medium",
+     "url": "https://medium.com/@dinesharney/scaling-stateful-processing-with-kafka-and-consistent-hashing-in-legacy-systems-52721f95d5cc"
+    }
+   ]
+  },
+  {
+   "id": "4.3",
+   "title": "Real-time PubSub",
+   "deleteFirst": "Try deleting WebSockets and real-time PubSub: if users can tolerate a 10–30 second delay, plain HTTP polling with ETag/CDN caching is stateless and vastly cheaper. Add persistent push connections only when sub-second interactivity (chat, live scores, collaborative cursors) is core to the product.",
+   "assumptions": "<strong>Dropped:</strong> \"WebSockets scale just like stateless REST servers\" (each server holds tens of thousands of stateful TCP sockets). <strong>Kept:</strong> Cross-node fan-out requires a lightweight pub/sub routing layer (e.g., Redis Pub/Sub or NATS).",
+   "groundTruths": "Each TCP connection consumes file descriptors and kernel socket buffers; mobile networks drop silently, requiring heartbeats and sequence-number gap recovery on reconnect.",
+   "validate": "Dedicated connection gateways + pub/sub backplane trace to decoupling stateful sockets from stateless business logic. <strong>What breaks it:</strong> Broadcast storms (1M subscribers in one room) saturate gateway outbound NICs unless fan-out is batched or hierarchical.",
+   "problem": "Polling an API every second wastes server CPU and mobile battery, while pushing directly from backend services to millions of clients fails whenever sockets drop or consumers slow down.",
+   "solution": "<strong>Edge connection gateways + Pub/Sub backplane:</strong> Terminate persistent WebSocket or SSE connections on stateful edge gateways; keep a shared session registry (<code>user_id → gateway_node</code>). Choose ephemeral (Redis Pub/Sub) for disposable presence vs durable (Kafka / SNS+SQS) when reconnect replay matters.",
+   "principle": "<strong>Decouple socket termination from event routing:</strong> Backpressure and heartbeat pruning prevent one slow client from exhausting gateway memory.",
+   "labLang": "Node / Python / Go WebSockets",
+   "lab": "Build a <strong>multi-topic Pub/Sub + SSE/WebSocket server</strong> supporting subscribe/unsubscribe, per-client bounded outbound queue (drop/disconnect slow consumer), and ping/pong heartbeat eviction.",
+   "labChecks": [
+    "Connect 20 simulated clients across 2 topics; confirm broadcasts isolate strictly to subscribers.",
+    "Simulate a brief disconnect and reconnect using a <code>last_event_id</code> cursor to replay missed durable events.",
+    "Stop responding to pings on 1 client and confirm the gateway reclaims its socket automatically."
+   ],
+   "watch": [
+    {
+     "title": "What is the Publisher Subscriber Model?",
+     "channel": "Gaurav Sen",
+     "note": "Decoupling trade-offs",
+     "url": "https://www.youtube.com/watch?v=FMhbR_kQeHw"
+    },
+    {
+     "title": "Distributed Messaging Queue",
+     "channel": "Concept && Coding",
+     "note": "Point2Point vs Pub/Sub",
+     "url": "https://www.youtube.com/watch?v=oVZtzZVe9Dg"
+    }
+   ],
+   "read": [
+    {
+     "title": "The System Design Primer",
+     "note": "GitHub",
+     "url": "https://github.com/donnemartin/system-design-primer"
+    }
+   ]
+  }
+ ]
+}
